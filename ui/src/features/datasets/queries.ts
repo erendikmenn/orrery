@@ -22,7 +22,7 @@ export const PAGE_SIZE = 50;
 
 export const datasetKey = (workspaceId: string, datasetId: string) =>
   workspaceKey(workspaceId, "dataset", datasetId);
-const datasetsKey = (workspaceId: string) => workspaceKey(workspaceId, "datasets");
+export const datasetsKey = (workspaceId: string) => workspaceKey(workspaceId, "datasets");
 const examplesKey = (workspaceId: string, datasetId: string) =>
   workspaceKey(workspaceId, "examples", datasetId);
 const versionsKey = (workspaceId: string, datasetId: string) =>

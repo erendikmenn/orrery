@@ -1,0 +1,512 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import { DATASET_ID, dataset } from "../../test/dataset-fixtures.ts";
+import { CREDENTIAL_ID, credential } from "../../test/evaluator-fixtures.ts";
+import {
+  EXPERIMENT_ID,
+  aggregates,
+  comparison,
+  comparisonRow,
+  comparisonRun,
+  progress,
+  runnerExperiment,
+  sdkExperiment,
+} from "../../test/experiment-fixtures.ts";
+import { ApiFailure, RawReply, type FakeRoutes } from "../../test/fake-api.ts";
+import { WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+const LIST = `/w/${WORKSPACE_ID}/experiments`;
+const PAGE = `${LIST}/${EXPERIMENT_ID}`;
+
+const routes = (extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /datasets": () => ({ items: [dataset()], next_cursor: null }),
+    "GET /datasets/{dataset_id}": () => dataset(),
+    "GET /experiments": () => ({ items: [sdkExperiment()], next_cursor: null }),
+    "GET /experiments/{experiment_id}": () => sdkExperiment(),
+    "POST /experiments/compare": () => comparison([comparisonRow([comparisonRun()])]),
+    "GET /provider-credentials": () => ({ items: [credential()] }),
+    ...extra,
+  }) satisfies FakeRoutes;
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1000, 440);
+});
+
+afterEach(() => {
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("an experiment of the SDK", () => {
+  it("shows its facts, scores and how many examples of those planned", async () => {
+    renderApp(PAGE, routes());
+    expect(await screen.findByRole("heading", { name: "nightly run", level: 1 })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "golden answers" })).toBeTruthy();
+    const examples = screen.getByText("Examples").parentElement as HTMLElement;
+    expect(examples.textContent).toContain("4");
+    expect(examples.textContent).toContain("of 5");
+    expect(screen.getByText("1 (25.0%)")).toBeTruthy();
+    const feedback = screen.getByRole("region", { name: "Feedback" });
+    expect(within(feedback).getByText("correct")).toBeTruthy();
+    expect(within(feedback).getByText("0.75")).toBeTruthy();
+  });
+
+  it("hides Cancel and Retry, and has no progress", async () => {
+    renderApp(PAGE, routes());
+    await screen.findByRole("heading", { name: "nightly run", level: 1 });
+    expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Progress" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "See this experiment's jobs" })).toBeNull();
+  });
+
+  it("says a running status is derived", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => sdkExperiment({ status: "running" }),
+      }),
+    );
+    expect(await screen.findByText(/worked out from its runs/)).toBeTruthy();
+  });
+
+  it("shows summary feedback apart", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          sdkExperiment({
+            aggregates: aggregates({ summary_feedback_stats: { f1: { n: 1, avg: 0.5 } } }),
+          }),
+      }),
+    );
+    const summary = await screen.findByRole("region", { name: "Summary feedback" });
+    expect(within(summary).getByText("f1")).toBeTruthy();
+  });
+});
+
+describe("an experiment of orrery's runner", () => {
+  const running = () => routes({ "GET /experiments/{experiment_id}": () => runnerExperiment() });
+
+  it("shows progress: planned, pending, and targets and evaluations by status", async () => {
+    renderApp(PAGE, running());
+    const panel = await screen.findByRole("region", { name: "Progress" });
+    const fact = (label: string) =>
+      within(panel).getAllByText(label)[0]?.parentElement?.textContent;
+    expect(fact("Planned runs")).toContain("8");
+    expect(fact("Not queued yet")).toContain("3");
+    expect(within(panel).getByRole("heading", { name: "Targets" })).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: "Evaluations" })).toBeTruthy();
+    expect(within(panel).getByText(/waits until a worker takes it/)).toBeTruthy();
+  });
+
+  it("marks failed jobs, and only those", async () => {
+    renderApp(PAGE, running());
+    const panel = await screen.findByRole("region", { name: "Progress" });
+    const failed = within(panel).getAllByText("Failed");
+    expect(failed[0]?.parentElement?.querySelector(".text-accent")).toBeNull();
+    expect(failed[1]?.parentElement?.querySelector(".text-accent")).not.toBeNull();
+  });
+
+  it("says what it runs, with the target's numbers as stored", async () => {
+    const stored = runnerExperiment();
+    const text = JSON.stringify(stored).replace(
+      '"model":"gpt-4o-mini"',
+      '"model":"gpt-4o-mini","seed":12345678901234567890',
+    );
+    renderApp(PAGE, routes({ "GET /experiments/{experiment_id}": () => new RawReply(text) }));
+    const panel = await screen.findByRole("region", { name: "What it runs" });
+    expect(within(panel).getByRole("region", { name: "Target" }).textContent).toContain(
+      "12345678901234567890",
+    );
+    expect(await within(panel).findByText("openrouter main")).toBeTruthy();
+    expect(
+      within(panel).getByRole("link", { name: "correctness, revision 2" }).getAttribute("href"),
+    ).toContain("revision=2");
+  });
+
+  it("links to its jobs", async () => {
+    renderApp(PAGE, running());
+    const link = await screen.findByRole("link", { name: "See this experiment's jobs" });
+    expect(link.getAttribute("href")).toContain(`experiment_id=${EXPERIMENT_ID}`);
+  });
+
+  it("states a deleted dataset in words", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            status: "finished",
+            progress: progress({ state: "finished", stop_reason: "dataset_deleted" }),
+          }),
+        "GET /datasets/{dataset_id}": () => new ApiFailure(404, "not_found", "no such dataset"),
+      }),
+    );
+    expect(await screen.findByText(/Its dataset was deleted/)).toBeTruthy();
+    expect(await screen.findByText("deleted")).toBeTruthy();
+  });
+
+  it("offers no Cancel once it has stopped", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({ status: "finished", progress: progress({ state: "finished" }) }),
+      }),
+    );
+    await screen.findByRole("button", { name: "Retry failed" });
+    expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+  });
+
+  it("offers neither once cancelled", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({ status: "finished", progress: progress({ state: "cancelled" }) }),
+      }),
+    );
+    await screen.findByRole("region", { name: "Progress" });
+    expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
+  });
+});
+
+describe("cancelling", () => {
+  it("asks, posts, says so and hands focus on when Cancel goes away", async () => {
+    let cancelled = false;
+    const current = () =>
+      cancelled
+        ? runnerExperiment({ status: "finished", progress: progress({ state: "cancelled" }) })
+        : runnerExperiment();
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": current,
+        "POST /experiments/{experiment_id}/cancel": () => {
+          cancelled = true;
+          return current();
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel run" });
+    // A press leaves focus on what was pressed, which fireEvent alone does not do.
+    const confirm = within(dialog).getByRole("button", { name: "Cancel run" });
+    confirm.focus();
+    fireEvent.click(confirm);
+    expect(await screen.findByText(/Runs already written stay/)).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/{experiment_id}/cancel")).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
+  });
+
+  it("shows a 409's message where the action was", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "POST /experiments/{experiment_id}/cancel": () =>
+          new ApiFailure(409, "conflict", "the experiment has finished"),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel run" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel run" }));
+    expect(await within(dialog).findByText("the experiment has finished")).toBeTruthy();
+  });
+});
+
+describe("retrying", () => {
+  it("says it spends money, then posts", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "POST /experiments/{experiment_id}/retry": () => runnerExperiment(),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
+    expect(within(dialog).getByText(/spends money through the credential/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
+    expect(await screen.findByText("Failed items are queued again.")).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/{experiment_id}/retry")).toHaveLength(1);
+  });
+
+  it("shows a 409's message where the action was", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "POST /experiments/{experiment_id}/retry": () =>
+          new ApiFailure(409, "conflict", "the experiment was cancelled"),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
+    expect(await within(dialog).findByText("the experiment was cancelled")).toBeTruthy();
+  });
+});
+
+describe("deleting", () => {
+  it("deletes the project of that id and returns to the list", async () => {
+    const { api, router } = renderApp(
+      PAGE,
+      routes({ "DELETE /projects/{project_id}": () => undefined }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete experiment" });
+    expect(within(dialog).getByText(/stay readable by run and trace id/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete experiment" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(LIST));
+    expect(api.requestsTo("DELETE /projects/{project_id}")[0]?.path).toBe(
+      `/projects/${EXPERIMENT_ID}`,
+    );
+  });
+});
+
+describe("the results of an experiment", () => {
+  it("reads them with this one id, in pages of 50 and with no time range", async () => {
+    const { api } = renderApp(PAGE, routes());
+    await screen.findByRole("table", { name: "Results" });
+    expect(api.requestsTo("POST /experiments/compare")[0]?.body).toEqual({
+      experiment_ids: [EXPERIMENT_ID],
+      cursor: null,
+      limit: 50,
+    });
+  });
+
+  it("shows input, reference, output and scores, and links to the trace", async () => {
+    renderApp(PAGE, routes());
+    const table = await screen.findByRole("table", { name: "Results" });
+    const row = await within(table).findByRole("row", { name: /six times seven/ });
+    const inRow = within(row);
+    expect(inRow.getByText('{"answer":"42"}')).toBeTruthy();
+    expect(inRow.getByText('{"output":"forty-two"}')).toBeTruthy();
+    expect(inRow.getByText("ok")).toBeTruthy();
+    expect(inRow.getByText("1")).toBeTruthy();
+    const link = inRow.getByRole("link", { name: /six times seven/ });
+    expect(link.getAttribute("href")).toContain("/traces/");
+  });
+
+  it("reads a target's error as an error row, not a failed experiment", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([
+            comparisonRow([
+              comparisonRun({
+                status: "error",
+                outputs_preview: null,
+                error_preview: "missing variable inputs.q",
+              }),
+            ]),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Results" });
+    const row = await within(table).findByRole("row", { name: /six times seven/ });
+    expect(within(row).getByText("error").className).toContain("text-accent");
+    expect(within(row).getByText("missing variable inputs.q").className).toContain("text-accent");
+    expect(screen.queryByText("failed")).toBeNull();
+  });
+
+  it("reads a pending run as running", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([
+            comparisonRow([
+              comparisonRun({ status: "pending", latency_ms: null, outputs_preview: null }),
+            ]),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Results" });
+    expect(await within(table).findByText("running")).toBeTruthy();
+  });
+
+  it("gives each repetition its own line, numbered", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => sdkExperiment({ repetitions: 2 }),
+        "POST /experiments/compare": () =>
+          comparison([
+            comparisonRow([comparisonRun({ run_id: "a" }), comparisonRun({ run_id: "b" })]),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Results" });
+    expect(await within(table).findByText("1 of 2")).toBeTruthy();
+    expect(within(table).getByText("2 of 2")).toBeTruthy();
+  });
+
+  it("says when an input is not available, which is not an empty one", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([comparisonRow([comparisonRun()], { inputs_preview: null })]),
+      }),
+    );
+    expect(await screen.findByText("not available")).toBeTruthy();
+  });
+
+  it("cuts a long preview", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([comparisonRow([comparisonRun()], { inputs_preview: "x".repeat(2000) })]),
+      }),
+    );
+    const link = await screen.findByRole("link", { name: /^x+ \.\.\.$/ });
+    expect(link.textContent?.length).toBeLessThan(210);
+  });
+
+  it("states that feedback was left out", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([comparisonRow([comparisonRun()])], { feedback_truncated: true }),
+      }),
+    );
+    expect(await screen.findByText(/feedback was left out/)).toBeTruthy();
+  });
+
+  it("first says it is loading", async () => {
+    renderApp(PAGE, routes({ "POST /experiments/compare": () => new Promise(() => {}) }));
+    const results = await screen.findByRole("region", { name: "Results" });
+    expect(within(results).getByText("Loading ...")).toBeTruthy();
+  });
+
+  it("says results will come while it runs, and that none did once it has ended", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "POST /experiments/compare": () => comparison([]),
+      }),
+    );
+    expect(await screen.findByText(/appear here as its runs finish/)).toBeTruthy();
+  });
+
+  it("says when there were none", async () => {
+    renderApp(PAGE, routes({ "POST /experiments/compare": () => comparison([]) }));
+    expect(await screen.findByText("It has no runs of an example.")).toBeTruthy();
+  });
+
+  it("shows a failure in place, and retries", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken")
+            : comparison([comparisonRow([comparisonRun()])]),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    const retry = await within(results).findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("heading", { name: "nightly run", level: 1 })).toBeTruthy();
+    failing = false;
+    fireEvent.click(retry);
+    expect(await within(results).findByRole("table", { name: "Results" })).toBeTruthy();
+  });
+
+  it("keeps rows through a failed refresh and says they may be stale", async () => {
+    let failing = false;
+    renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken")
+            : comparison([comparisonRow([comparisonRun()])]),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    await within(results).findByRole("table", { name: "Results" });
+    failing = true;
+    fireEvent.click(within(results).getByRole("button", { name: "Refresh" }));
+    expect(await within(results).findByText(/may be out of date/)).toBeTruthy();
+    expect(within(results).getByRole("table", { name: "Results" })).toBeTruthy();
+  });
+
+  it("reads the rows again on Refresh, and only then", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({ "GET /experiments/{experiment_id}": () => runnerExperiment() }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    await within(results).findByRole("table", { name: "Results" });
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
+    fireEvent.click(within(results).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2));
+  });
+});
+
+describe("reading an experiment", () => {
+  it("first says it is loading", async () => {
+    renderApp(PAGE, routes({ "GET /experiments/{experiment_id}": () => new Promise(() => {}) }));
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+  });
+
+  it("says when it is not in this workspace", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          new ApiFailure(404, "not_found", "no such experiment"),
+      }),
+    );
+    expect(await screen.findByText("no such experiment")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "All experiments" })).toBeTruthy();
+  });
+
+  it("shows the id of a dataset it could not read, with Try again", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /datasets/{dataset_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken") : dataset(),
+      }),
+    );
+    expect(await screen.findByText(DATASET_ID)).toBeTruthy();
+    failing = false;
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("link", { name: "golden answers" })).toBeTruthy();
+  });
+
+  it("names the credential by its id when it is not listed", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "GET /provider-credentials": () => ({ items: [] }),
+      }),
+    );
+    expect(await screen.findByText(CREDENTIAL_ID)).toBeTruthy();
+  });
+});

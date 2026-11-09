@@ -79,7 +79,7 @@ function goneField(error: unknown): "evaluator_id" | "project_id" | "dataset_id"
   return /project|experiment/i.test(error.message) ? "project_id" : null;
 }
 
-function Picker({
+export function Picker({
   label,
   list,
   value,
