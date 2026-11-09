@@ -79,7 +79,7 @@ function HeaderCell<Row>({
     <div
       role="columnheader"
       aria-sort={sorted && sort ? ARIA_SORT[sort.direction] : undefined}
-      className={alignment}
+      className={`min-w-0 ${alignment}`}
     >
       {sortField !== undefined && onSort ? (
         <button
@@ -94,7 +94,10 @@ function HeaderCell<Row>({
         </button>
       ) : (
         <span className={`flex min-h-11 items-center ${align === "right" ? "justify-end" : ""}`}>
-          {header}
+          {/* A head can be free text, such as a feedback key: cut, and named in full on hover. */}
+          <span title={header} className="truncate">
+            {header}
+          </span>
         </span>
       )}
     </div>

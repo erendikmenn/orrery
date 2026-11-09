@@ -318,6 +318,18 @@ describe("sorting", () => {
     ).not.toContain("justify-end");
   });
 
+  it("cuts a long head that cannot be sorted and names it in full on hover", () => {
+    const long = "retrieval_context_precision_score";
+    renderTable(items(1), {
+      columns: [...COLUMNS, { ...PLAIN_NUMBER, id: "long", header: long }],
+    });
+
+    const head = screen.getByRole("columnheader", { name: long });
+    expect(head.className).toContain("min-w-0");
+    expect(head.querySelector("span[title]")?.getAttribute("title")).toBe(long);
+    expect(head.querySelector("span[title]")?.className).toContain("truncate");
+  });
+
   it("offers no control on a column the server cannot sort", () => {
     renderTable(items(1), { onSort: () => {} });
 
