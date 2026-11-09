@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -76,6 +76,7 @@ afterEach(() => {
   removeSize();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("a rule's page", () => {
@@ -276,6 +277,35 @@ describe("a rule's page", () => {
 });
 
 describe("rule statistics polling", () => {
+  const pollTick = () => act(() => vi.advanceTimersByTimeAsync(5000));
+  const startClock = (at: string) =>
+    vi.useFakeTimers({
+      now: new Date(at),
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+
+  it("measures its relative times at the latest answer, not when the page opened", async () => {
+    startClock("2026-11-01T00:00:20Z");
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({ backfill: { ...running, started_at: "2026-11-01T00:00:15.000000Z" } }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Keeping up" });
+    const lastScan = async () =>
+      (await within(panel).findByText("Last scan")).parentElement?.textContent;
+    expect(await lastScan()).toContain("just now");
+
+    vi.setSystemTime(new Date("2026-11-01T02:00:20Z"));
+    await pollTick();
+    await waitFor(async () => expect(await lastScan()).toContain("2 h ago"));
+    const backfill = screen.getByRole("region", { name: "Backfill" });
+    expect(within(backfill).getByText("Started").parentElement?.textContent).toContain("2 h ago");
+  });
+
   it("polls every 5 s while a backfill runs", () => {
     expect(
       statsPollInterval(

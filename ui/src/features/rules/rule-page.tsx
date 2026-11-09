@@ -153,8 +153,15 @@ function ErrorBlock({ text, current }: { text: string; current: boolean }) {
   );
 }
 
-function BackfillFacts({ backfill, stats }: { backfill: RuleBackfill; stats?: RuleStats }) {
-  const [now] = useState(() => Date.now());
+function BackfillFacts({
+  backfill,
+  stats,
+  now,
+}: {
+  backfill: RuleBackfill;
+  stats?: RuleStats;
+  now: number;
+}) {
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-3">
       <Fact label="State">
@@ -190,7 +197,9 @@ function StatsPanel({
   rule: Rule;
 }) {
   const stats = useRuleStats(workspaceId, ruleId);
-  const [now] = useState(() => Date.now());
+  const [opened] = useState(() => Date.now());
+  // Polling moves these times on: a scheduler that has stopped must read older and older.
+  const now = Math.max(opened, stats.dataUpdatedAt, stats.errorUpdatedAt);
   const data = stats.data;
   const backfill = data ? data.backfill : rule.backfill;
   return (
@@ -264,7 +273,7 @@ function StatsPanel({
       <section aria-label="Backfill" className="flex flex-col gap-2">
         <h2 className="text-label font-medium text-muted">Backfill</h2>
         {backfill ? (
-          <BackfillFacts backfill={backfill} stats={data} />
+          <BackfillFacts backfill={backfill} stats={data} now={now} />
         ) : (
           <p className="text-muted">
             No backfill has run. A rule sees runs received from now on, and Backfill reaches past
