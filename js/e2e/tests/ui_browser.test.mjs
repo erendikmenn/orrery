@@ -1340,6 +1340,11 @@ test("a model price is added, and the server's refusal marks its pattern", { ski
   assert.match(await row.textContent(), /in cache_read \$0\.5/);
   assert.match(await row.textContent(), /this workspace/);
   await shot(page, "prices-list");
+  // Each row holds a button, so the wide table needs no unnamed Tab stop of its own.
+  await page.getByRole("button", { name: "New price" }).focus();
+  await page.keyboard.press("Tab");
+  const firstStop = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  assert.match(firstStop ?? "", /^View /, "Tab goes from New price to the first row's View");
   await closePage(page);
 
   // At phone width the wide table scrolls by itself and the page does not.
