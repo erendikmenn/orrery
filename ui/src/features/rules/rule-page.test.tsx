@@ -559,11 +559,26 @@ describe("backfill", () => {
     renderApp(
       PAGE,
       routes({
-        "GET /evaluator-rules/{rule_id}": () => projectRule({ backfill: running }),
+        "GET /evaluator-rules/{rule_id}/stats": () => stats({ backfill: running }),
       }),
     );
+    await screen.findByText("Backfill jobs queued");
     const dialog = await openDialog();
     expect(within(dialog).getByText(/Starting this one replaces it/)).toBeTruthy();
+  });
+
+  it("reads the warning from the polled statistics, not the rule it read first", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}": () => projectRule({ backfill: running }),
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({ backfill: { ...running, status: "done" } }),
+      }),
+    );
+    await screen.findByText("done");
+    const dialog = await openDialog();
+    expect(within(dialog).queryByText(/Starting this one replaces it/)).toBeNull();
   });
 
   it("reads the statistics again once it has started", async () => {

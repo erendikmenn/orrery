@@ -292,17 +292,20 @@ function StatsPanel({
 function BackfillDialog({
   workspaceId,
   ruleId,
-  running,
+  storedBackfill,
   onStarted,
   onClose,
 }: {
   workspaceId: string;
   ruleId: string;
-  running: boolean;
+  /** The rule's own backfill, until the polled statistics have answered. */
+  storedBackfill: RuleBackfill | null | undefined;
   onStarted: () => void;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
+  const stats = useRuleStats(workspaceId, ruleId);
+  const running = (stats.data ? stats.data.backfill : storedBackfill)?.status === "running";
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [fromMissing, setFromMissing] = useState(false);
@@ -562,7 +565,7 @@ export function RulePage() {
         <BackfillDialog
           workspaceId={workspaceId}
           ruleId={ruleId}
-          running={value?.backfill?.status === "running"}
+          storedBackfill={value?.backfill}
           onStarted={() => {
             setBackfilling(false);
             setNotice("Backfill started.");
