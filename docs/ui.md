@@ -908,8 +908,8 @@ evaluator's run.
 - Large data: `value` and `correction` are any JSON and stay collapsed. `is_error`
   entries read in accent.
 
-The form is `ui/src/features/feedback/feedback-form.tsx`. It settles three things the
-rule above leaves open:
+The form is `ui/src/features/feedback/feedback-form.tsx`. It settles what the rule above
+leaves open:
 
 - A continuous key is a number field with its bounds in the label, not a slider: a
   bound is optional, and an entry may have no score at all.
@@ -917,11 +917,25 @@ rule above leaves open:
   number keeps a Score field when it is edited, so a score without a config can still be
   corrected.
 - A `value` or `correction` that is JSON other than a string is read here and not
-  edited, in the panel where `getFeedback` keeps its numbers exact. When a category's
-  score changes and the entry's value named the old category, the value moves with it.
+  edited, in the panel where `getFeedback` keeps its numbers exact, bare numbers included.
+  When a category's score changes and the entry's value named the old category, by label
+  or by number, the value moves with it.
+- The fields a key's config decides wait for `listFeedbackConfigs`. While it is unread
+  or has failed the form offers neither Score nor Value and sends neither, so a key with
+  a config cannot be written as free text; the failure says so in their place, with Try
+  again. Key and Comment stay, and an edit keeps only the Comment.
+- A stored score the bounds no longer allow is not re-checked by an edit that leaves it
+  alone: the number field only carries its bounds once the score itself is changed.
+- A 400 marks the field in accent, 2 px, and the field's `aria-describedby` names the
+  message. A refusal moves the focused submit button into view at phone width.
 
 An entry opens in a panel beside the list, below it at phone width, and the selection
-stays out of the URL, whose params are `key` and `source`. On this page Add feedback
+stays out of the URL, whose params are `key` and `source`. So the row opens by a button,
+not a link, stretched over the row as a row's link is: a click on any other value opens
+it too, unless it ended a selection, and its focus ring is the row's. A Target link stays
+above it with a ring of its own. The open row is marked with `aria-current` as well as its
+surface. An `is_error` entry also says `error` in the row. A filter or a refresh that
+drops the open row closes the panel for good: it does not come back when the row does. On this page Add feedback
 writes a project entry, the one target it has; the step panel and the thread page add
 theirs. The key filter and the form suggest the keys of the workspace's configs and those
 seen in the project's stats over the last 30 days, a read made once per visit.

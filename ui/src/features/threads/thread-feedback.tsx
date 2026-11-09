@@ -43,7 +43,8 @@ export function ThreadFeedback({
   stats,
 }: ThreadRef & { stats: FeedbackStats | undefined }) {
   const feedback = useThreadFeedback(workspaceId, projectId, threadId);
-  const configs = useFeedbackConfigs(workspaceId);
+  // Read ahead, so the form opens with the fields its key's config decides.
+  useFeedbackConfigs(workspaceId);
   const [adding, setAdding] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const handBack = useRef(false);
@@ -142,7 +143,6 @@ export function ThreadFeedback({
           target={{ project_id: projectId, thread_id: threadId }}
           listKey={threadFeedbackKey(workspaceId, projectId, threadId)}
           statsKey={threadKey(workspaceId, projectId, threadId)}
-          configs={configs.data?.items ?? []}
           onDone={closeForm}
         />
       ) : (

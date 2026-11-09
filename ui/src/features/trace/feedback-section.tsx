@@ -10,7 +10,8 @@ type SectionProps = { workspaceId: string; traceId: string; runId: string };
 /** The feedback on one step, with its add form. docs/ui.md section 7.4. */
 export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
   const feedback = useTraceFeedback(workspaceId, traceId);
-  const configs = useFeedbackConfigs(workspaceId);
+  // Read ahead, so the form opens with the fields its key's config decides.
+  useFeedbackConfigs(workspaceId);
   const [adding, setAdding] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const focusAddAfterForm = useRef(false);
@@ -27,7 +28,6 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
   const entries = (feedback.data?.pages.flatMap((page) => page.items) ?? []).filter(
     (entry) => entry.run_id === runId,
   );
-  const configItems = configs.data?.items ?? [];
 
   return (
     <section className="flex flex-col gap-2">
@@ -50,7 +50,6 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
               <FeedbackEntry
                 workspaceId={workspaceId}
                 entry={entry}
-                configs={configItems}
                 listKey={feedbackKey(workspaceId, traceId)}
                 readAt={feedback.dataUpdatedAt}
                 onRemoved={() => addButton.current?.focus()}
@@ -75,7 +74,6 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
           workspaceId={workspaceId}
           target={{ run_id: runId, trace_id: traceId }}
           listKey={feedbackKey(workspaceId, traceId)}
-          configs={configItems}
           onDone={closeForm}
         />
       ) : (

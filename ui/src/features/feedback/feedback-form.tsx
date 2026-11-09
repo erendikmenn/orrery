@@ -11,10 +11,16 @@ import { FIELD, Field } from "../../design/field.tsx";
 import { MISSING } from "../../design/format.ts";
 import { JsonView } from "../../design/json-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
-import { Refusal, Sending, useFirstFieldFocus } from "../trace/write-state.tsx";
+import { useFeedbackConfigs } from "../trace/use-trace.ts";
+import {
+  Refusal,
+  Sending,
+  useFirstFieldFocus,
+  useSubmitStaysInView,
+} from "../trace/write-state.tsx";
 
 export type Feedback = components["schemas"]["Feedback"];
-export type FeedbackConfig = components["schemas"]["FeedbackConfig"];
+type FeedbackConfig = components["schemas"]["FeedbackConfig"];
 type FeedbackBody = components["schemas"]["FeedbackCreate"];
 type FeedbackUpdate = components["schemas"]["FeedbackUpdate"];
 type ConfigBody = FeedbackConfig["config"];
@@ -71,19 +77,55 @@ function fieldKind(config: ConfigBody | undefined): "score" | "text" {
   return config?.type === "continuous" || config?.type === "categorical" ? "score" : "text";
 }
 
+/** Names a field the server refused, and ties it to the message saying why. */
+type FieldMark = { "aria-invalid": true; "aria-describedby": string };
+
+const markOf = (refused: boolean, messageId: string): FieldMark | undefined =>
+  refused ? { "aria-invalid": true, "aria-describedby": messageId } : undefined;
+
+/**
+ * Stands in for the fields a key's config decides while the configs are unread. Guessing
+ * would offer free text on a key whose config asks for a score, and the server would store it.
+ */
+function ConfigsUnread({
+  configs,
+  focusAfter,
+}: {
+  configs: ReturnType<typeof useFeedbackConfigs>;
+  focusAfter: () => HTMLElement | null;
+}) {
+  if (!configs.isError) {
+    return <span className="text-muted">Loading ...</span>;
+  }
+  return (
+    <Refusal
+      error={configs.error}
+      lead="The score and value fields depend on this key's config, which could not be read."
+      onRetry={() => {
+        // Try again goes away once its read works, so the keyboard waits on the submit button.
+        focusAfter()?.focus();
+        void configs.refetch();
+      }}
+    />
+  );
+}
+
 function ScoreField({
   config,
   value,
   onChange,
-  invalid,
+  mark,
   isBoolean = false,
+  bounded = true,
 }: {
   config: ConfigBody | undefined;
   value: string;
   onChange: (value: string) => void;
-  invalid: boolean;
+  mark: FieldMark | undefined;
   /** A score stored as true or false, which no number field can show. */
   isBoolean?: boolean;
+  /** Off for a stored score left alone: an edit of the comment does not check it. */
+  bounded?: boolean;
 }) {
   if (isBoolean) {
     return (
@@ -91,7 +133,7 @@ function ScoreField({
         <select
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          aria-invalid={invalid || undefined}
+          {...mark}
           className={FIELD}
         >
           <option value="true">true</option>
@@ -110,7 +152,7 @@ function ScoreField({
         <select
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          aria-invalid={invalid || undefined}
+          {...mark}
           className={FIELD}
         >
           <option value="">No score</option>
@@ -129,11 +171,11 @@ function ScoreField({
       <input
         type="number"
         step="any"
-        min={config?.min ?? undefined}
-        max={config?.max ?? undefined}
+        min={bounded ? (config?.min ?? undefined) : undefined}
+        max={bounded ? (config?.max ?? undefined) : undefined}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        aria-invalid={invalid || undefined}
+        {...mark}
         className={FIELD}
       />
     </Field>
@@ -143,18 +185,18 @@ function ScoreField({
 function ValueField({
   value,
   onChange,
-  invalid,
+  mark,
 }: {
   value: string;
   onChange: (value: string) => void;
-  invalid: boolean;
+  mark: FieldMark | undefined;
 }) {
   return (
     <Field label="Value">
       <input
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        aria-invalid={invalid || undefined}
+        {...mark}
         autoComplete="off"
         className={FIELD}
       />
@@ -168,7 +210,6 @@ export function FeedbackForm({
   target,
   listKey,
   statsKey,
-  configs,
   suggestions = [],
   onDone,
 }: {
@@ -176,7 +217,6 @@ export function FeedbackForm({
   target: FeedbackTarget;
   listKey: QueryKey;
   statsKey?: QueryKey;
-  configs: FeedbackConfig[];
   /** Keys in use beyond those with a config. */
   suggestions?: string[];
   onDone: () => void;
@@ -190,8 +230,12 @@ export function FeedbackForm({
   // One id per entry, so a Try again cannot record it twice: the write is idempotent by id.
   const [entryId] = useState(newEntryId);
   const keysId = useId();
+  const blankId = useId();
+  const refusalId = useId();
   const submitButton = useRef<HTMLButtonElement>(null);
   const form = useFirstFieldFocus();
+  const configs = useFeedbackConfigs(workspaceId);
+  const configItems = configs.data?.items;
 
   const create = useMutation({
     mutationFn: (body: FeedbackBody) => inWorkspace(workspaceId).post("/feedback", { body }),
@@ -204,12 +248,17 @@ export function FeedbackForm({
     onSuccess: onDone,
   });
 
-  const configFor = (name: string) => configs.find((item) => item.feedback_key === name.trim());
+  const configFor = (name: string) =>
+    configItems?.find((item) => item.feedback_key === name.trim());
   const config = configFor(key)?.config;
-  const kind = fieldKind(config);
+  // Until the configs are read, neither field is offered and neither is sent.
+  const kind = configItems === undefined ? "unread" : fieldKind(config);
   const refusedField =
     create.error instanceof ApiError && create.error.status === 400 ? create.error.field : null;
-  const keys = [...new Set([...configs.map((item) => item.feedback_key), ...suggestions])].sort();
+  const keys = [
+    ...new Set([...(configItems ?? []).map((item) => item.feedback_key), ...suggestions]),
+  ].sort();
+  useSubmitStaysInView(submitButton, create.error);
 
   const changeKey = (next: string) => {
     // A score picked for one key means nothing on another key's scale.
@@ -255,7 +304,7 @@ export function FeedbackForm({
           onChange={(event) => changeKey(event.target.value)}
           list={keysId}
           aria-required="true"
-          aria-invalid={blank || refusedField === "key" || undefined}
+          {...(blank ? markOf(true, blankId) : markOf(refusedField === "key", refusalId))}
           autoComplete="off"
           className={FIELD}
         />
@@ -268,30 +317,37 @@ export function FeedbackForm({
         </datalist>
       </Field>
       {blank ? (
-        <p role="alert" className="font-medium text-accent">
+        <p id={blankId} role="alert" className="font-medium text-accent">
           Feedback needs a key.
         </p>
       ) : null}
-      {kind === "score" ? (
+      {kind === "unread" ? (
+        <ConfigsUnread configs={configs} focusAfter={() => submitButton.current} />
+      ) : kind === "score" ? (
         <ScoreField
           config={config}
           value={score}
           onChange={setScore}
-          invalid={refusedField === "score"}
+          mark={markOf(refusedField === "score", refusalId)}
         />
       ) : (
-        <ValueField value={text} onChange={setText} invalid={refusedField === "value"} />
+        <ValueField
+          value={text}
+          onChange={setText}
+          mark={markOf(refusedField === "value", refusalId)}
+        />
       )}
       <Field label="Comment">
         <input
           value={comment}
           onChange={(event) => setComment(event.target.value)}
-          aria-invalid={refusedField === "comment" || undefined}
+          {...markOf(refusedField === "comment", refusalId)}
           className={FIELD}
         />
       </Field>
       {create.isError ? (
         <Refusal
+          id={refusalId}
           error={create.error}
           onRetry={() => {
             // Try again goes away once pressed, so the keyboard waits on the submit button.
@@ -319,10 +375,31 @@ export function FeedbackForm({
   );
 }
 
-/** The label or value a category's entry carries, when a score moves to another category. */
-function categoryValue(config: ConfigBody | undefined, score: string): string | number | undefined {
-  const category = config?.categories?.find((item) => String(item.value) === score);
-  return category ? (category.label ?? category.value) : undefined;
+/**
+ * What an entry's value becomes when its score moves to another category. Undefined leaves
+ * the value alone: only a value naming the old category, by label or by number, moves.
+ */
+function movedValue(
+  config: ConfigBody | undefined,
+  value: unknown,
+  from: string,
+  to: string,
+): string | number | null | undefined {
+  const categoryOf = (score: string) =>
+    config?.categories?.find((category) => String(category.value) === score);
+  const old = categoryOf(from);
+  if (config?.type !== "categorical" || !old || value === undefined || value === null) {
+    return undefined;
+  }
+  const byNumber = value === old.value;
+  if (!byNumber && value !== (old.label ?? old.value)) {
+    return undefined;
+  }
+  if (to === "") {
+    return null;
+  }
+  const next = categoryOf(to);
+  return next && (byNumber ? next.value : (next.label ?? next.value));
 }
 
 /** Corrects an entry: the fields of its key's config, and any score it already holds. */
@@ -330,28 +407,31 @@ export function FeedbackEditForm({
   workspaceId,
   entry,
   listKey,
-  configs,
   onDone,
 }: {
   workspaceId: string;
   entry: Feedback;
   listKey: QueryKey;
-  configs: FeedbackConfig[];
   onDone: () => void;
 }) {
   const queryClient = useQueryClient();
   const initialScore = entry.score === null || entry.score === undefined ? "" : String(entry.score);
   const isBoolean = typeof entry.score === "boolean";
-  const config = configs.find((item) => item.feedback_key === entry.key)?.config;
-  const kind = fieldKind(config);
+  const configs = useFeedbackConfigs(workspaceId);
+  const configItems = configs.data?.items;
+  const config = configItems?.find((item) => item.feedback_key === entry.key)?.config;
+  // Unread configs leave only the comment: a score cannot be checked, nor a value moved.
+  const kind = configItems === undefined ? "unread" : fieldKind(config);
   // An entry that already has a score keeps its score field, or it could not be corrected.
-  const showScore = kind === "score" || isBoolean || typeof entry.score === "number";
+  const showScore =
+    kind !== "unread" && (kind === "score" || isBoolean || typeof entry.score === "number");
   // JSON that is not text is read in full and is not edited here.
   const textValue = entry.value === undefined || entry.value === null ? "" : entry.value;
   const canEditText = kind === "text" && typeof textValue === "string";
   const [score, setScore] = useState(initialScore);
   const [text, setText] = useState(typeof textValue === "string" ? textValue : "");
   const [comment, setComment] = useState(entry.comment ?? "");
+  const refusalId = useId();
   const submitButton = useRef<HTMLButtonElement>(null);
   const form = useFirstFieldFocus();
 
@@ -368,18 +448,16 @@ export function FeedbackEditForm({
 
   const refusedField =
     update.error instanceof ApiError && update.error.status === 400 ? update.error.field : null;
+  useSubmitStaysInView(submitButton, update.error);
 
   const send = () => {
     const body: FeedbackUpdate = {};
     if (score !== initialScore) {
       body.score = score === "" ? null : isBoolean ? score === "true" : Number(score);
       // A value naming the old category would otherwise contradict the new score.
-      if (
-        config?.type === "categorical" &&
-        categoryValue(config, initialScore) !== undefined &&
-        categoryValue(config, initialScore) === entry.value
-      ) {
-        body.value = score === "" ? null : categoryValue(config, score);
+      const moved = movedValue(config, entry.value, initialScore, score);
+      if (moved !== undefined) {
+        body.value = moved;
       }
     }
     if (canEditText && text !== textValue) {
@@ -412,22 +490,31 @@ export function FeedbackEditForm({
           value={score}
           onChange={setScore}
           isBoolean={isBoolean}
-          invalid={refusedField === "score"}
+          bounded={score !== initialScore}
+          mark={markOf(refusedField === "score", refusalId)}
         />
       ) : null}
+      {kind === "unread" ? (
+        <ConfigsUnread configs={configs} focusAfter={() => submitButton.current} />
+      ) : null}
       {canEditText ? (
-        <ValueField value={text} onChange={setText} invalid={refusedField === "value"} />
+        <ValueField
+          value={text}
+          onChange={setText}
+          mark={markOf(refusedField === "value", refusalId)}
+        />
       ) : null}
       <Field label="Comment">
         <input
           value={comment}
           onChange={(event) => setComment(event.target.value)}
-          aria-invalid={refusedField === "comment" || undefined}
+          {...markOf(refusedField === "comment", refusalId)}
           className={FIELD}
         />
       </Field>
       {update.isError ? (
         <Refusal
+          id={refusalId}
           error={update.error}
           onRetry={() => {
             submitButton.current?.focus();
@@ -465,7 +552,9 @@ function CollapsedValue({
   /** The value as read with its numbers exact, where a screen has read it so. */
   lines?: JsonLine[];
 }) {
-  const text = valueText(value);
+  // A bare number read exactly: valueText would print `value`, which JSON.parse has rounded.
+  const exact = typeof value === "number" && lines?.length === 1 ? lines[0]?.text : undefined;
+  const text = exact ?? valueText(value);
   if (text === null) {
     return null;
   }
@@ -507,7 +596,8 @@ export function FeedbackFacts({
   valueLines?: JsonLine[];
   correctionLines?: JsonLine[];
 }) {
-  const evaluatorRun = workspaceId !== undefined ? entry.source_run_id : null;
+  const evaluatorRun =
+    workspaceId !== undefined && entry.source_type === "model" ? entry.source_run_id : null;
   return (
     <>
       <div className="flex flex-wrap items-baseline gap-x-3">
@@ -546,7 +636,6 @@ export function FeedbackFacts({
 export function FeedbackEntry({
   workspaceId,
   entry,
-  configs,
   listKey,
   readAt,
   valueLines,
@@ -555,7 +644,6 @@ export function FeedbackEntry({
 }: {
   workspaceId: string;
   entry: Feedback;
-  configs: FeedbackConfig[];
   /** What a write of this entry invalidates. */
   listKey: QueryKey;
   readAt: number;
@@ -603,7 +691,6 @@ export function FeedbackEntry({
         workspaceId={workspaceId}
         entry={entry}
         listKey={listKey}
-        configs={configs}
         onDone={() => leave("edit")}
       />
     );

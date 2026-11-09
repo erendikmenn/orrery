@@ -5,13 +5,14 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
 import { Button } from "../../design/button.tsx";
-import { DataTable, type DataColumn } from "../../design/data-table.tsx";
+import { DataTable, type DataColumn, ROW_LINK } from "../../design/data-table.tsx";
 import { FIELD } from "../../design/field.tsx";
 import { MISSING } from "../../design/format.ts";
 import { PageHeader } from "../../design/page-header.tsx";
@@ -19,13 +20,7 @@ import { SearchBox } from "../../design/search-box.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { useFeedbackConfigs } from "../trace/use-trace.ts";
-import {
-  type Feedback,
-  type FeedbackConfig,
-  FeedbackEntry,
-  FeedbackForm,
-  scoreText,
-} from "./feedback-form.tsx";
+import { type Feedback, FeedbackEntry, FeedbackForm, scoreText } from "./feedback-form.tsx";
 import { type FeedbackSource, type FeedbackSearch, SOURCES } from "./search.ts";
 import {
   allFeedbackKey,
@@ -67,6 +62,13 @@ function valuePreview(value: unknown): string {
   }
   const text = String(value);
   return text.length > PREVIEW_LIMIT ? `${text.slice(0, PREVIEW_LIMIT)}...` : text;
+}
+
+/** A scalar's full text, for the tooltip of a cut cell. JSON is read in the panel. */
+function valueTitle(value: unknown): string | undefined {
+  return value === undefined || value === null || typeof value === "object"
+    ? undefined
+    : String(value);
 }
 
 /**
@@ -111,18 +113,26 @@ function Target({ entry, workspaceId }: { entry: Feedback; workspaceId: string }
 
 /** Opens a row, reaching its cell around the table as `ReadAt` does. */
 const OpenEntry = createContext<(entry: Feedback, button: HTMLElement) => void>(() => {});
+/** The id of the entry the panel shows. */
+const OpenedEntry = createContext<string | undefined>(undefined);
 
+/** The whole row opens the entry, in a button: the selection stays out of the URL. */
 function KeyButton({ row }: { row: Feedback }) {
   const open = useContext(OpenEntry);
+  const opened = useContext(OpenedEntry);
+  const failed = row.is_error === true;
   return (
     <button
       type="button"
       onClick={(event) => open(row, event.currentTarget)}
-      aria-label={`Open ${row.key}, ${row.source_type}`}
+      aria-label={`Open ${row.key}, ${row.source_type}${failed ? ", error" : ""}`}
+      aria-current={row.id === opened ? "true" : undefined}
       title={row.key}
-      className={`min-h-11 max-w-full truncate rounded-md text-left font-medium ${row.is_error === true ? "text-accent" : ""}`}
+      className={`${ROW_LINK} flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md text-left ${failed ? "text-accent" : ""}`}
     >
-      {row.key}
+      <span className="min-w-0 truncate">{row.key}</span>
+      {/* Status is always a word, never colour alone: section 2.6. */}
+      {failed ? <span className="shrink-0">error</span> : null}
     </button>
   );
 }
@@ -132,18 +142,27 @@ function columnsFor(workspaceId: string): DataColumn<Feedback>[] {
     {
       id: "key",
       header: "Key",
+      opensRow: true,
       cell: (row) => <KeyButton row={row} />,
     },
     {
       id: "score",
       header: "Score",
       align: "right",
-      cell: (row) => <MonoValue>{scoreText(row.score)}</MonoValue>,
+      cell: (row) => (
+        <span title={scoreText(row.score)}>
+          <MonoValue>{scoreText(row.score)}</MonoValue>
+        </span>
+      ),
     },
     {
       id: "value",
       header: "Value",
-      cell: (row) => <MonoValue>{valuePreview(row.value)}</MonoValue>,
+      cell: (row) => (
+        <span title={valueTitle(row.value)}>
+          <MonoValue>{valuePreview(row.value)}</MonoValue>
+        </span>
+      ),
     },
     {
       id: "comment",
@@ -199,26 +218,37 @@ function NothingHere({ search, onClear }: { search: FeedbackSearch; onClear: () 
 function EntryPanel({
   workspaceId,
   entry,
-  configs,
   readAt,
   onClose,
   onRemoved,
+  onFocusLost,
 }: {
   workspaceId: string;
   entry: Feedback;
-  configs: FeedbackConfig[];
   readAt: number;
   onClose: () => void;
   onRemoved: () => void;
+  /** The panel went away with the keyboard still inside it. */
+  onFocusLost: () => void;
 }) {
   const read = useFeedbackEntry(workspaceId, entry.id);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus();
   }, []);
+  const panel = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = panel.current;
+    return () => {
+      if (element?.contains(document.activeElement)) {
+        onFocusLost();
+      }
+    };
+  }, [onFocusLost]);
   const shown = read.data?.entry ?? entry;
   return (
     <aside
+      ref={panel}
       aria-label="Feedback entry"
       className="flex min-w-0 flex-col gap-3 bg-panel p-5 @min-[860px]:flex-[1_1_340px] @min-[860px]:overflow-y-auto"
     >
@@ -239,7 +269,6 @@ function EntryPanel({
       <FeedbackEntry
         workspaceId={workspaceId}
         entry={shown}
-        configs={configs}
         listKey={allFeedbackKey(workspaceId)}
         readAt={read.dataUpdatedAt || readAt}
         valueLines={read.data?.valueLines}
@@ -312,13 +341,26 @@ export function FeedbackPage() {
     }
   };
 
+  const toTable = useCallback(
+    () => (tableElement.current ?? document.querySelector<HTMLElement>("main h1"))?.focus(),
+    [],
+  );
+
   const removed = () => {
     setPanel(null);
-    (tableElement.current ?? document.querySelector<HTMLElement>("main h1"))?.focus();
+    toTable();
   };
+
+  // After the commit that drops the panel, so the table is what is on the page by then.
+  const panelTookFocus = useCallback(() => queueMicrotask(toTable), [toTable]);
 
   const hasRows = rows.length > 0;
   const openEntry = panel?.kind === "entry" ? rows.find((row) => row.id === panel.id) : undefined;
+  // A filter or a refresh that drops the row closes its panel for good, or the panel would
+  // come back when the row did and take the keyboard from wherever it has gone.
+  if (panel?.kind === "entry" && openEntry === undefined) {
+    setPanel(null);
+  }
   const panelOpen = panel?.kind === "add" || openEntry !== undefined;
   const suggestedKeys = [
     ...new Set([...(configs.data?.items ?? []).map((item) => item.feedback_key), ...suggestions]),
@@ -402,21 +444,25 @@ export function FeedbackPage() {
             {hasRows ? (
               <OpenEntry value={onOpen}>
                 <ReadAt value={readAt}>
-                  <DataTable
-                    label="Feedback"
-                    columns={columns}
-                    data={rows}
-                    getRowId={getRowId}
-                    template={GRID}
-                    minWidth={MIN_WIDTH}
-                    selectedRowId={panel?.kind === "entry" ? panel.id : undefined}
-                    rowHasAttention={(row) => row.is_error === true}
-                    hasMore={feedback.hasNextPage}
-                    loadingMore={feedback.isFetchingNextPage}
-                    onLoadMore={feedback.isFetchNextPageError ? undefined : feedback.fetchNextPage}
-                    listKey={listKey}
-                    tableRef={tableElement}
-                  />
+                  <OpenedEntry value={panel?.kind === "entry" ? panel.id : undefined}>
+                    <DataTable
+                      label="Feedback"
+                      columns={columns}
+                      data={rows}
+                      getRowId={getRowId}
+                      template={GRID}
+                      minWidth={MIN_WIDTH}
+                      selectedRowId={panel?.kind === "entry" ? panel.id : undefined}
+                      rowHasAttention={(row) => row.is_error === true}
+                      hasMore={feedback.hasNextPage}
+                      loadingMore={feedback.isFetchingNextPage}
+                      onLoadMore={
+                        feedback.isFetchNextPageError ? undefined : feedback.fetchNextPage
+                      }
+                      listKey={listKey}
+                      tableRef={tableElement}
+                    />
+                  </OpenedEntry>
                 </ReadAt>
               </OpenEntry>
             ) : feedback.isPending || feedback.isPlaceholderData ? (
@@ -436,10 +482,10 @@ export function FeedbackPage() {
               key={openEntry.id}
               workspaceId={workspaceId}
               entry={openEntry}
-              configs={configs.data?.items ?? []}
               readAt={readAt}
               onClose={closeEntry}
               onRemoved={removed}
+              onFocusLost={panelTookFocus}
             />
           ) : null}
           {panel?.kind === "add" ? (
@@ -452,7 +498,6 @@ export function FeedbackPage() {
                 workspaceId={workspaceId}
                 target={{ project_id: projectId }}
                 listKey={allFeedbackKey(workspaceId)}
-                configs={configs.data?.items ?? []}
                 suggestions={suggestions}
                 onDone={() => {
                   handBack.current = true;

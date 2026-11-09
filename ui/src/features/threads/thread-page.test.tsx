@@ -863,6 +863,16 @@ describe("feedback and review queue", () => {
     expect(section.textContent).toMatch(/labels - \(2\)/);
   });
 
+  it("reads the feedback configs ahead, before the form opens", async () => {
+    const { api } = renderApp(
+      AT(),
+      routes(() => detail([turn()])),
+    );
+    await screen.findByRole("region", { name: "Feedback" });
+    await waitFor(() => expect(api.requestsTo("GET /feedback-configs").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
   it("shows a failed feedback read in place, and the page keeps working", async () => {
     renderApp(
       AT(),

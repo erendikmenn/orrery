@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 
 /** A text input or select of a form panel. */
-export const FIELD = "h-11 w-full rounded-md border border-muted bg-panel px-3 text-body text-ink";
+export const FIELD =
+  "h-11 w-full rounded-md border border-muted bg-panel px-3 text-body text-ink aria-invalid:border-2 aria-invalid:border-accent";
 
 /** A control and the label that names it. */
 export function Field({
