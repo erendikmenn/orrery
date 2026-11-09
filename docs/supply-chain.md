@@ -147,6 +147,13 @@ count. `--all-vulns` and disabled call analysis prevent automatic reachability
 filtering; the reviewed entries below are the only human exception.
 License checks remain exclusively with `check_licenses.py`.
 
+A package can stay out of the build and still be locked. `sqlx-sqlite` and its
+`libsqlite3-sys` were locked only because `sqlx` names them as optional, and
+orrery compiles no SQLite. [`vendor/sqlx-sqlite-absent`](../vendor/sqlx-sqlite-absent/README.md)
+replaces `sqlx-sqlite` through `[patch.crates-io]`, so they are not in `Cargo.lock`
+and anything that starts building SQLite fails to compile. This is not a suppression:
+the gate is unchanged and still scans the whole lock.
+
 There is one exact false-positive classification, reviewed 2026-10-29:
 `crates.io / block-buffer / 0.10.4 / GHSA-qwgh-2vcv-g2f7`. The
 [maintainer's advisory](https://github.com/RustCrypto/utils/security/advisories/GHSA-qwgh-2vcv-g2f7)
