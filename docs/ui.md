@@ -811,7 +811,8 @@ The thread's page also reads `listFeedbackConfigs`, so its add form is the step'
 and `listAnnotationQueues`, to pick a review queue. It shows `feedback_stats` above the
 entries, because they cover the thread and its turns, while the entries are the
 thread's own (`listFeedback` with `thread_id`). Entries are read and added here; editing
-them is not one of this screen's operations. Each turn is a block as tall as its previews,
+them is not one of this screen's operations. An add re-reads the thread as well as the
+entries, so `feedback_stats` counts the new one. Each turn is a block as tall as its previews,
 which read as sent and whole, so turns are not virtualized. They load 50 at a time when
 the user presses Load more turns, which keeps Thread feedback within reach at the end
 however long the thread is; when the last page has come, the keyboard moves to its first

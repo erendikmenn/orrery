@@ -124,17 +124,19 @@ function ScoreField({
   );
 }
 
-/** A new entry on `target`: the list it shows up in is `listKey`. */
+/** A new entry on `target`: the list it shows up in is `listKey`, a read of its scores `statsKey`. */
 export function FeedbackForm({
   workspaceId,
   target,
   listKey,
+  statsKey,
   configs,
   onDone,
 }: {
   workspaceId: string;
   target: FeedbackTarget;
   listKey: QueryKey;
+  statsKey?: QueryKey;
   configs: FeedbackConfig[];
   onDone: () => void;
 }) {
@@ -151,7 +153,12 @@ export function FeedbackForm({
 
   const create = useMutation({
     mutationFn: (body: FeedbackBody) => inWorkspace(workspaceId).post("/feedback", { body }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: listKey }),
+    onSettled: () =>
+      Promise.all(
+        [listKey, statsKey].map((queryKey) =>
+          queryKey ? queryClient.invalidateQueries({ queryKey }) : undefined,
+        ),
+      ),
     onSuccess: onDone,
   });
 

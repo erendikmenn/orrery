@@ -4,12 +4,12 @@ import { inWorkspace } from "../../api/client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button } from "../../design/button.tsx";
 import { MISSING } from "../../design/format.ts";
-import { StateView } from "../../design/state-view.tsx";
+import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
 import { FeedbackFacts, FeedbackForm } from "../trace/feedback-section.tsx";
 import { ActionForm, REVIEW_QUEUES } from "../trace/step-actions.tsx";
 import { useFeedbackConfigs } from "../trace/use-trace.ts";
-import { threadFeedbackKey, useThreadFeedback } from "./use-thread.ts";
+import { threadFeedbackKey, threadKey, useThreadFeedback } from "./use-thread.ts";
 
 type FeedbackStats = components["schemas"]["FeedbackStats"];
 type ThreadRef = { workspaceId: string; projectId: string; threadId: string };
@@ -47,12 +47,21 @@ export function ThreadFeedback({
   const [adding, setAdding] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const handBack = useRef(false);
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = feedback;
+  // The form and Load more go away, and the keyboard's place must not go with them.
   useEffect(() => {
     if (!adding && handBack.current) {
       addButton.current?.focus();
       handBack.current = false;
     }
   }, [adding]);
+  const loading = useRef(false);
+  useEffect(() => {
+    if (loading.current && !hasNextPage && !isFetchingNextPage) {
+      addButton.current?.focus();
+      loading.current = false;
+    }
+  }, [hasNextPage, isFetchingNextPage]);
   const closeForm = () => {
     handBack.current = true;
     setAdding(false);
@@ -65,7 +74,17 @@ export function ThreadFeedback({
       <h2 className="text-label font-medium text-muted">Feedback</h2>
       <Scores stats={stats} />
       {feedback.isPending ? <span className="text-muted">Loading ...</span> : null}
-      {feedback.isError ? (
+      {feedback.isError && entries.length > 0 ? (
+        <div className="-mx-5">
+          <StaleNote
+            error={feedback.error}
+            onRetry={() =>
+              void (isFetchNextPageError ? feedback.fetchNextPage() : feedback.refetch())
+            }
+          />
+        </div>
+      ) : null}
+      {feedback.isError && entries.length === 0 ? (
         <StateView kind="error" error={feedback.error} onRetry={() => void feedback.refetch()} />
       ) : null}
       {feedback.isSuccess && entries.length === 0 ? (
@@ -80,14 +99,17 @@ export function ThreadFeedback({
           ))}
         </ul>
       ) : null}
-      {feedback.hasNextPage ? (
+      {hasNextPage ? (
         <div>
           <Button
             className="-ml-2.5"
-            waiting={feedback.isFetchingNextPage}
-            onClick={() => void feedback.fetchNextPage()}
+            waiting={isFetchingNextPage}
+            onClick={() => {
+              loading.current = true;
+              void feedback.fetchNextPage();
+            }}
           >
-            {feedback.isFetchingNextPage ? "Loading ..." : "Load more feedback"}
+            {isFetchingNextPage ? "Loading ..." : "Load more feedback"}
           </Button>
         </div>
       ) : null}
@@ -96,6 +118,7 @@ export function ThreadFeedback({
           workspaceId={workspaceId}
           target={{ project_id: projectId, thread_id: threadId }}
           listKey={threadFeedbackKey(workspaceId, projectId, threadId)}
+          statsKey={threadKey(workspaceId, projectId, threadId)}
           configs={configs.data?.items ?? []}
           onDone={closeForm}
         />

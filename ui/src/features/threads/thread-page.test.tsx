@@ -582,6 +582,99 @@ describe("feedback and review queue", () => {
     );
   });
 
+  it("re-reads the thread after an add, so its summary counts the new entry", async () => {
+    let added = false;
+    const { api } = renderApp(
+      AT(),
+      routes(
+        () =>
+          detail(
+            [turn()],
+            null,
+            summary({ feedback_stats: { helpful: { n: added ? 2 : 1, avg: 0.5 } } }),
+          ),
+        {
+          "POST /feedback": () => {
+            added = true;
+            return entry();
+          },
+        },
+      ),
+    );
+    const section = await screen.findByRole("region", { name: "Feedback" });
+    await waitFor(() => expect(section.textContent).toMatch(/helpful 0\.50 \(1\)/));
+    const before = reads(api).length;
+    fireEvent.click(screen.getByRole("button", { name: "Add feedback" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: /Key/ }), {
+      target: { value: "helpful" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add feedback" }));
+    await waitFor(() => expect(section.textContent).toMatch(/helpful 0\.50 \(2\)/));
+    expect(reads(api).length).toBeGreaterThan(before);
+  });
+
+  it("does not re-read the thread when an add is cancelled", async () => {
+    const { api } = renderApp(
+      AT(),
+      routes(() => detail([turn()])),
+    );
+    await screen.findByText("No feedback on this thread yet.");
+    const before = reads(api).length;
+    fireEvent.click(screen.getByRole("button", { name: "Add feedback" }));
+    await screen.findByRole("combobox", { name: /Key/ });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add feedback" })),
+    );
+    expect(reads(api)).toHaveLength(before);
+  });
+
+  it("hands the keyboard to Add feedback when Load more feedback goes away", async () => {
+    const { api } = renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": (request) =>
+          request.query.get("cursor") === "page-2"
+            ? { items: [entry({ id: "00000000-0000-4000-8000-0000000000e2" })], next_cursor: null }
+            : { items: [entry()], next_cursor: "page-2" },
+      }),
+    );
+    const more = await screen.findByRole("button", { name: "Load more feedback" });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Load more feedback" })).toBeNull(),
+    );
+    expect(api.requestsTo("GET /feedback").at(-1)?.query.get("cursor")).toBe("page-2");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add feedback" }));
+  });
+
+  it("keeps the entries and a retry when the next feedback page fails", async () => {
+    let refused = true;
+    const { api } = renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": (request) => {
+          if (request.query.get("cursor") !== "page-2") {
+            return { items: [entry({ comment: "first page" })], next_cursor: "page-2" };
+          }
+          return refused
+            ? new ApiFailure(500, "internal", "feedback failed")
+            : { items: [entry({ id: "00000000-0000-4000-8000-0000000000e2" })], next_cursor: null };
+        },
+      }),
+    );
+    const section = await screen.findByRole("region", { name: "Feedback" });
+    fireEvent.click(await screen.findByRole("button", { name: "Load more feedback" }));
+    await within(section).findByText("What is shown may be out of date.");
+    expect(section.textContent).toMatch(/first page/);
+    refused = false;
+    fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(section).getAllByRole("listitem")).toHaveLength(2));
+    expect(api.requestsTo("GET /feedback").at(-1)?.query.get("cursor")).toBe("page-2");
+    expect(within(section).queryByText("What is shown may be out of date.")).toBeNull();
+  });
+
   it("adds this thread to a review queue as a thread target", async () => {
     const { api } = renderApp(
       AT(),
