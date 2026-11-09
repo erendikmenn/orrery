@@ -1482,6 +1482,13 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
     score: 0.4,
     value: { detail: { nested: true } },
   });
+  await send({
+    ...onRun,
+    key: `judge-${suffix}`,
+    source_type: "model",
+    extra: { error: true },
+    comment: "the judge timed out",
+  });
 
   const focused = (page) =>
     page.evaluate(() => {
@@ -1495,6 +1502,12 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
   const focusRing = (page) =>
     page.evaluate(() => {
       const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  // A row's opener hands its ring to the row; any other link in the row keeps its own.
+  const rowRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement.closest('[role="row"]'));
       return `${style.outlineStyle} ${style.outlineWidth}`;
     });
   const pressUntil = async (page, key, check, what) => {
@@ -1523,6 +1536,18 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
       score: 0.5,
       comment: "first thought",
     });
+    // Stored before its key's config got a bound: an edit of the comment alone must still land.
+    const stray = await send({
+      ...onRun,
+      key: `limit-${theme}-${suffix}`,
+      score: 9,
+      comment: "stored before the bound",
+    });
+    await fetch(`${endpoint}/api/v1/feedback-configs/limit-${theme}-${suffix}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({ config: { type: "continuous", min: 0, max: 5 } }),
+    }).then((response) => assert.equal(response.status, 200));
     const page = await openPage(endpoint, {
       viewport: { width: 360, height: 740 },
       colorScheme,
@@ -1534,6 +1559,18 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
     await assertNoSidewaysScroll(page);
     assert.match(await table.textContent(), /not-stored-yet/);
     await shot(page, `feedback-phone-${theme}`);
+
+    // An error entry says so in a word, and any value of a row opens it.
+    const failedRow = table.getByRole("row").filter({ hasText: `judge-${suffix}` });
+    assert.equal(await failedRow.getByText("error", { exact: true }).isVisible(), true);
+    await table.getByRole("button", { name: `Open judge-${suffix}, model, error` }).waitFor();
+    await failedRow.getByText("the judge timed out").click();
+    const fromValue = page.getByRole("complementary", { name: "Feedback entry" });
+    await fromValue.waitFor();
+    await fromValue.getByRole("button", { name: "Close" }).click();
+    await until(async () => (await fromValue.count()) === 0, "the panel closes");
+    await page.reload();
+    await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
 
     // Add by keyboard alone, on a key with categories: the server takes the score it chose.
     await pressUntil(page, "Tab", (now) => now.text === "Add feedback", "Add feedback");
@@ -1580,6 +1617,43 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
       "the keyboard returns to Add feedback again",
     );
 
+    // A field the server refuses is marked for the eye and tied to its message, and the
+    // button that was pressed is still on screen, however far the message moved it.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the form takes the keyboard");
+    await page.keyboard.type("k".repeat(257));
+    await pressUntil(
+      page,
+      "Tab",
+      (now) => now.tag === "BUTTON" && now.text === "Add feedback",
+      "the form's submit button",
+    );
+    await page.keyboard.press("Enter");
+    const adding = page.getByRole("complementary", { name: "Add feedback" });
+    await adding.getByRole("alert").waitFor();
+    const refusedKey = await adding.getByLabel(/^Key/).evaluate((field) => ({
+      invalid: field.getAttribute("aria-invalid"),
+      message: document
+        .getElementById(field.getAttribute("aria-describedby"))
+        ?.getAttribute("role"),
+      width: getComputedStyle(field).borderTopWidth,
+    }));
+    assert.deepEqual(refusedKey, { invalid: "true", message: "alert", width: "2px" });
+    assert.equal(
+      await adding
+        .getByLabel("Comment")
+        .evaluate((field) => getComputedStyle(field).borderTopWidth),
+      "1px",
+    );
+    const submit = await page.evaluate(() => {
+      const box = document.activeElement.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom, height: window.innerHeight };
+    });
+    // Scrolling lands on fractions of a pixel: one is the rounding, and the button is on screen.
+    assert.ok(submit.top >= 0 && submit.bottom <= submit.height + 1, JSON.stringify(submit));
+    await assertNoSidewaysScroll(page);
+    await adding.getByRole("button", { name: "Cancel" }).click();
+
     // Open the row by keyboard: the panel takes the keyboard, below the table at this width.
     await page.reload();
     await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
@@ -1589,7 +1663,7 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
       (now) => now.label === `Open review-${theme}, api`,
       "the row's button",
     );
-    assert.equal(await focusRing(page), "solid 2px");
+    assert.equal(await rowRing(page), "solid 2px");
     await page.keyboard.press("Enter");
     const panel = page.getByRole("complementary", { name: "Feedback entry" });
     await panel.waitFor();
@@ -1633,6 +1707,18 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
       "the keyboard stays on the page",
     );
     await assertNoSidewaysScroll(page);
+
+    // A Target link is that cell's only: its ring is its own, and the row draws none.
+    await page.reload();
+    await table.getByRole("link", { name: /^run / }).first().waitFor();
+    await pressUntil(
+      page,
+      "Tab",
+      (now) => now.text.startsWith("run ") && now.tag === "A",
+      "a Target link",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    assert.equal((await rowRing(page)).split(" ")[0], "none");
     await closePage(page);
 
     // Beside the list when there is room, with JSON still collapsed.
@@ -1646,6 +1732,30 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
     assert.equal(await beside.locator("details").first().getAttribute("open"), null);
     await assertNoSidewaysScroll(desktop);
     await shot(desktop, `feedback-desktop-${theme}`);
+
+    // The open row says so on its button, which assistive technology reads, not only its tint.
+    assert.equal(
+      await desktop
+        .getByRole("button", { name: "Open evaluation, api" })
+        .getAttribute("aria-current"),
+      "true",
+    );
+
+    // The comment of an entry whose stored score has left the bounds can still be corrected.
+    await desktop.goto(
+      `${endpoint}/w/${first.id}/p/${project.id}/feedback?key=limit-${theme}-${suffix}`,
+    );
+    await desktop.getByRole("button", { name: `Open limit-${theme}-${suffix}, api` }).click();
+    const strayPanel = desktop.getByRole("complementary", { name: "Feedback entry" });
+    await strayPanel.getByRole("button", { name: "Edit" }).click();
+    await strayPanel.getByLabel("Comment").fill("still corrected");
+    await strayPanel.getByLabel("Comment").press("Enter");
+    await until(
+      async () =>
+        (await api(endpoint, `/feedback/${stray.id}`, { workspaceId: first.id })).comment ===
+        "still corrected",
+      "a comment-only edit reaches the server",
+    );
     await closePage(desktop);
   }
 });
