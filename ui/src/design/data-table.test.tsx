@@ -388,6 +388,41 @@ describe("loading more", () => {
   });
 });
 
+describe("a row with no link of its own", () => {
+  it("does nothing on a click on a value, unlike a row that opens something", () => {
+    const opened = vi.fn<() => void>();
+    render(
+      <DataTable
+        label="Results"
+        columns={[
+          { id: "name", header: "Name", cell: (item: Item) => item.name },
+          {
+            id: "link",
+            header: "Link",
+            cell: () => (
+              <a
+                href="/somewhere"
+                onClick={(event) => {
+                  event.preventDefault();
+                  opened();
+                }}
+              >
+                go
+              </a>
+            ),
+          },
+        ]}
+        data={[{ id: "1", name: "alpha", tokens: 1 }]}
+        getRowId={(item) => item.id}
+        template="1fr 1fr"
+        minWidth={100}
+      />,
+    );
+    fireEvent.click(screen.getByText("alpha"));
+    expect(opened).not.toHaveBeenCalled();
+  });
+});
+
 describe("rowSurface", () => {
   it("uses sel for a selected row", () => {
     expect(rowSurface({ selected: true })).toBe("bg-sel");

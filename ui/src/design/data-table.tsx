@@ -159,6 +159,8 @@ export function DataTable<Row extends RowData>({
     getRowId: (row) => getRowId(row),
   });
   const rows = table.getRowModel().rows;
+  // A row with no link of its own has nothing for a click on a value to open.
+  const opensRow = columns.some((column) => column.opensRow);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line react/incompatible-library -- no React Compiler in this build
@@ -233,7 +235,7 @@ export function DataTable<Row extends RowData>({
               <div
                 key={row.id}
                 role="row"
-                onClick={openRowFromValue}
+                onClick={opensRow ? openRowFromValue : undefined}
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}
