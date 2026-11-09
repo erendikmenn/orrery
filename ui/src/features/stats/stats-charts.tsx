@@ -192,11 +192,11 @@ const Charts = memo(function Charts({ buckets }: { buckets: StatsBucket[] }) {
 function TimeAxis({ ticks }: { ticks: AxisTick[] }) {
   return (
     <div aria-hidden="true" className="relative mt-1 h-4 font-mono text-axis text-muted">
-      {ticks.map((tick, index) => (
+      {ticks.map((tick) => (
         <span
           key={tick.percent}
           style={tick.edge === "end" ? { right: 0 } : { left: `${tick.percent}%` }}
-          className={`absolute top-0 whitespace-nowrap ${tick.edge === null ? "-translate-x-1/2" : ""} ${index % 2 === 1 ? "hidden wide:inline" : ""}`}
+          className={`absolute top-0 whitespace-nowrap ${tick.edge === null ? "-translate-x-1/2" : ""} ${tick.minor ? "hidden wide:inline" : ""}`}
         >
           {tick.label}
         </span>

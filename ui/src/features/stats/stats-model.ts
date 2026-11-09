@@ -84,8 +84,25 @@ export const formatBucketStart = (start: string): string => {
 
 const FORTY_EIGHT_HOURS = 172_800_000;
 
-/** Where to mark the shared time axis: edges and quarters of the range. */
-export type AxisTick = { percent: number; label: string; edge: "start" | "end" | null };
+/**
+ * Where to mark the shared time axis: edges and quarters of the range. A quarter is
+ * `minor`, shown only when the width has room for it.
+ */
+export type AxisTick = {
+  percent: number;
+  label: string;
+  edge: "start" | "end" | null;
+  minor: boolean;
+};
+
+/** In the order they claim a place: with few buckets, not all five can have one. */
+const TICKS = [
+  { fraction: 0, edge: "start", minor: false },
+  { fraction: 1, edge: "end", minor: false },
+  { fraction: 0.5, edge: null, minor: false },
+  { fraction: 0.25, edge: null, minor: true },
+  { fraction: 0.75, edge: null, minor: true },
+] as const;
 
 export function axisTicks(buckets: StatsBucket[], interval: string): AxisTick[] {
   const count = buckets.length;
@@ -98,13 +115,16 @@ export function axisTicks(buckets: StatsBucket[], interval: string): AxisTick[] 
   const end = Date.parse(last.start) + intervalMs(interval);
   const span = end - start;
   const format = (at: number) => (span < FORTY_EIGHT_HOURS ? TIME.format(at) : DAY.format(at));
-  return [0, 0.25, 0.5, 0.75, 1].map((fraction, tick) => {
+  const taken = new Set<number>();
+  return TICKS.flatMap(({ fraction, edge, minor }) => {
     const index = Math.round(fraction * count);
+    if (taken.has(index)) {
+      return [];
+    }
+    taken.add(index);
     const at = index >= count ? end : Date.parse(buckets[index]?.start ?? last.start);
-    return {
-      percent: (index / count) * 100,
-      label: Number.isNaN(at) ? "" : format(at),
-      edge: tick === 0 ? "start" : tick === 4 ? "end" : null,
-    };
-  });
+    return [
+      { percent: (index / count) * 100, label: Number.isNaN(at) ? "" : format(at), edge, minor },
+    ];
+  }).sort((one, other) => one.percent - other.percent);
 }

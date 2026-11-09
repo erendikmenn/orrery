@@ -61,6 +61,30 @@ describe("the time axis", () => {
     );
   });
 
+  it.each([1, 2, 3])("gives %i buckets ticks at distinct places, edges first", (count) => {
+    const buckets = Array.from({ length: count }, (_, index) =>
+      bucket(new Date(Date.UTC(2026, 10, 7, index)).toISOString()),
+    );
+    const ticks = axisTicks(buckets, "1h");
+    const places = ticks.map((tick) => tick.percent);
+    expect(new Set(places).size).toBe(places.length);
+    expect(places[0]).toBe(0);
+    expect(places.at(-1)).toBe(100);
+    expect(ticks[0]?.edge).toBe("start");
+    expect(ticks.at(-1)?.edge).toBe("end");
+    // The end is always shown: at phone width only the minor quarters are hidden.
+    expect(ticks.filter((tick) => tick.edge !== null).every((tick) => !tick.minor)).toBe(true);
+  });
+
+  it("keeps the middle before a quarter when two would share a place", () => {
+    const buckets = Array.from({ length: 2 }, (_, index) =>
+      bucket(new Date(Date.UTC(2026, 10, 7, index)).toISOString()),
+    );
+    const ticks = axisTicks(buckets, "1h");
+    expect(ticks.map((tick) => tick.percent)).toEqual([0, 50, 100]);
+    expect(ticks[1]?.minor).toBe(false);
+  });
+
   it("names days once the range passes two days", () => {
     const buckets = Array.from({ length: 4 }, (_, index) =>
       bucket(new Date(Date.UTC(2026, 10, 7 + index)).toISOString()),

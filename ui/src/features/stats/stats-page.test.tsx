@@ -216,6 +216,24 @@ describe("reading the stats", () => {
     expect(router.state.location.search).toMatchObject({ root_only: false });
   });
 
+  it.each([1, 2, 3])("draws the time axis of %i buckets with one mark per place", async (count) => {
+    const noise = vi.spyOn(console, "error");
+    renderApp(
+      STATS,
+      routes(() =>
+        answer({
+          buckets: Array.from({ length: count }, (_, index) =>
+            bucket(new Date(Date.UTC(2026, 10, 8, index)).toISOString(), { run_count: 1 }),
+          ),
+        }),
+      ),
+    );
+    await totals();
+    expect(noise.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual(
+      [],
+    );
+  });
+
   it("moves through the buckets by keyboard, and speaks each one", async () => {
     renderApp(
       STATS,
