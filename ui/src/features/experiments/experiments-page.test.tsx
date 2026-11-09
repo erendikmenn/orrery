@@ -255,6 +255,33 @@ describe("the dataset filter", () => {
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: /Dataset/ }));
   });
 
+  it("says when the datasets could not be read, keeps the list, and retries", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /datasets": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken datasets")
+            : { items: [dataset()], next_cursor: null },
+      }),
+    );
+    expect(await screen.findByText("broken datasets")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Experiments" })).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "Try again" });
+    failing = false;
+    retry.focus();
+    fireEvent.click(retry);
+    const select = screen.getByRole("combobox", { name: /Dataset/ });
+    await within(select).findByRole("option", { name: "golden answers" });
+    await waitFor(() => expect(document.activeElement).toBe(select));
+  });
+
+  it("says the datasets are loading", async () => {
+    renderApp(PAGE, routes({ "GET /datasets": () => new Promise(() => {}) }));
+    expect(await screen.findByText("Loading datasets ...")).toBeTruthy();
+  });
+
   it("keeps a filtered id the loaded datasets do not include", async () => {
     renderApp(
       `${PAGE}?dataset=older`,

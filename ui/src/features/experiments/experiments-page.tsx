@@ -146,6 +146,7 @@ function DatasetFilter({
   const missing = value !== undefined && !options.some((item) => item.id === value);
   const pressed = useRef(false);
   const last = !query.hasNextPage;
+  const retrying = useRetryFocus(!query.isFetching, () => selectRef.current);
 
   // Load more goes away with the last page: section 2.6 of docs/ui.md.
   useEffect(() => {
@@ -172,6 +173,9 @@ function DatasetFilter({
           </option>
         ))}
       </SelectField>
+      {query.isPending ? (
+        <span className="min-h-11 content-center">Loading datasets ...</span>
+      ) : null}
       {query.hasNextPage ? (
         <Button
           aria-disabled={query.isFetchingNextPage}
@@ -184,6 +188,19 @@ function DatasetFilter({
         >
           {query.isFetchingNextPage ? "Loading ..." : "Load more datasets"}
         </Button>
+      ) : null}
+      {query.isError ? (
+        <div className="-mx-5 basis-full">
+          {query.data === undefined ? (
+            <StateView kind="error" error={query.error} onRetry={retrying(() => query.refetch())} />
+          ) : (
+            // Load more stays and retries the next page itself.
+            <StaleNote
+              error={query.error}
+              onRetry={query.isFetchNextPageError ? undefined : retrying(() => query.refetch())}
+            />
+          )}
+        </div>
       ) : null}
     </div>
   );
