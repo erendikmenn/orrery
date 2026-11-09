@@ -243,6 +243,31 @@ describe("focus after a retry", () => {
   });
 });
 
+describe("a retry that fails again", () => {
+  it("leaves focus on the Try again that is still there", async () => {
+    let page2Reads = 0;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules": ({ query }) => {
+          if (!query.has("cursor")) {
+            return { items: [rule()], next_cursor: "page-2" };
+          }
+          page2Reads += 1;
+          return new ApiFailure(500, "internal", "broken");
+        },
+      }),
+    );
+    await screen.findByText(/may be out of date/);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(page2Reads).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" }));
+  });
+});
+
 describe("the links that reach rules", () => {
   it("an evaluator with no rule offers one made from it", async () => {
     renderApp(
