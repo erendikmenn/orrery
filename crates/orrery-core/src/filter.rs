@@ -438,8 +438,8 @@ impl ValueCondition {
 /// Atomic predicates are two-valued: a comparison with a field that is
 /// null is false, except `neq`, which is true (a missing value is not equal
 /// to any value). So `not(eq(f, v))` and `neq(f, v)` agree.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "RawFilter", into = "RawFilter")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(into = "RawFilter")]
 pub enum RunFilter {
     /// All sub-filters match.
     And(Vec<RunFilter>),
@@ -513,7 +513,65 @@ enum RawValue {
 /// The key under which `serde_json`'s `arbitrary_precision` hands over a
 /// number read from text: a map of this one entry, holding its digits as a
 /// string. A number from a `serde_json::Value` may come as a plain number.
+/// The tagged decoding of [`RawFilter`] buffers its input, after which a number
+/// and an object spelling this key look the same, so [`RunFilter`]'s decoder
+/// clears such objects first ([`clear_spelled_numbers`]).
 const NUMBER_KEY: &str = "$serde_json::private::Number";
+
+/// The deepest JSON nesting of a filter accepted: what `serde_json` reads
+/// by default, and twice what [`MAX_FILTER_DEPTH`] levels of `and` take.
+const MAX_FILTER_JSON_DEPTH: usize = 128;
+
+/// Empties every object that is the single key [`NUMBER_KEY`]: in a parsed
+/// tree a number is a `Value::Number`, so such an object is only ever an object.
+/// Emptied, it decodes as no number and the field it was given to refuses it.
+fn clear_spelled_numbers(value: &mut serde_json::Value) {
+    use serde_json::Value as Json;
+    match value {
+        Json::Object(map) if map.len() == 1 && map.contains_key(NUMBER_KEY) => map.clear(),
+        Json::Object(map) => map.values_mut().for_each(clear_spelled_numbers),
+        Json::Array(items) => items.iter_mut().for_each(clear_spelled_numbers),
+        _ => {}
+    }
+}
+
+impl<'de> Deserialize<'de> for RunFilter {
+    /// Reads the filter as text, so a number and an object spelling one stay
+    /// apart, and decodes the tree only after clearing what spells a number.
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let text = Box::<serde_json::value::RawValue>::deserialize(decoder)?;
+        if crate::json::nesting_depth(text.get().as_bytes()) > MAX_FILTER_JSON_DEPTH {
+            return Err(D::Error::custom(format!(
+                "must be at most {MAX_FILTER_DEPTH} levels deep"
+            )));
+        }
+        let mut tree = crate::json::parse(text.get()).map_err(D::Error::custom)?;
+        clear_spelled_numbers(&mut tree);
+        let raw = RawFilter::deserialize(tree).map_err(D::Error::custom)?;
+        Self::try_from(raw).map_err(D::Error::custom)
+    }
+}
+
+/// A filter inside another, decoded from the tree [`RunFilter`]'s decoder
+/// has already checked (its own decoding would need text it no longer has).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RawFilter")]
+struct NestedFilter(RunFilter);
+
+impl TryFrom<RawFilter> for NestedFilter {
+    type Error = ValidationError;
+
+    fn try_from(raw: RawFilter) -> Result<Self, Self::Error> {
+        RunFilter::try_from(raw).map(Self)
+    }
+}
+
+impl Serialize for NestedFilter {
+    fn serialize<S: serde::Serializer>(&self, encoder: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(encoder)
+    }
+}
 
 impl RawValue {
     fn number(digits: &str) -> Self {
@@ -635,13 +693,13 @@ impl RawValue {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum RawFilter {
     And {
-        filters: Vec<RunFilter>,
+        filters: Vec<NestedFilter>,
     },
     Or {
-        filters: Vec<RunFilter>,
+        filters: Vec<NestedFilter>,
     },
     Not {
-        filter: Box<RunFilter>,
+        filter: Box<NestedFilter>,
     },
     Eq {
         field: RunField,
@@ -805,6 +863,14 @@ pub(crate) fn membership(
     }
 }
 
+fn unnest(filters: Vec<NestedFilter>) -> Vec<RunFilter> {
+    filters.into_iter().map(|filter| filter.0).collect()
+}
+
+fn nest(filters: Vec<RunFilter>) -> Vec<NestedFilter> {
+    filters.into_iter().map(NestedFilter).collect()
+}
+
 impl TryFrom<RawFilter> for RunFilter {
     type Error = ValidationError;
 
@@ -813,9 +879,9 @@ impl TryFrom<RawFilter> for RunFilter {
             RawFilter::And { filters } | RawFilter::Or { filters } if filters.is_empty() => {
                 Err(ValidationError::new("filters", "must not be empty"))
             }
-            RawFilter::And { filters } => Ok(Self::And(filters)),
-            RawFilter::Or { filters } => Ok(Self::Or(filters)),
-            RawFilter::Not { filter } => Ok(Self::Not(filter)),
+            RawFilter::And { filters } => Ok(Self::And(unnest(filters))),
+            RawFilter::Or { filters } => Ok(Self::Or(unnest(filters))),
+            RawFilter::Not { filter } => Ok(Self::Not(Box::new(filter.0))),
             RawFilter::Eq { field, value } => compare(CompareOp::Eq, field, &value.scalar(field)?),
             RawFilter::Neq { field, value } => {
                 compare(CompareOp::Neq, field, &value.scalar(field)?)
@@ -900,9 +966,15 @@ impl TryFrom<RawFilter> for RunFilter {
 impl From<RunFilter> for RawFilter {
     fn from(filter: RunFilter) -> Self {
         match filter {
-            RunFilter::And(filters) => Self::And { filters },
-            RunFilter::Or(filters) => Self::Or { filters },
-            RunFilter::Not(filter) => Self::Not { filter },
+            RunFilter::And(filters) => Self::And {
+                filters: nest(filters),
+            },
+            RunFilter::Or(filters) => Self::Or {
+                filters: nest(filters),
+            },
+            RunFilter::Not(filter) => Self::Not {
+                filter: Box::new(NestedFilter(*filter)),
+            },
             RunFilter::Compare { op, field, value } => {
                 let value = RawValue::Scalar(value.to_scalar());
                 match op {
@@ -1216,6 +1288,65 @@ mod tests {
         let filter = json!({"op": "in", "field": "model", "values": {raw: "[\"a\"]"}});
         let error = parse_text(&filter.to_string()).unwrap_err();
         assert!(error.contains("model takes a list of values"), "{error}");
+    }
+
+    #[test]
+    fn an_object_spelling_a_number_is_refused_by_the_field_it_was_given_to() {
+        let number = "$serde_json::private::Number";
+        let spelled = json!({number: "5"});
+        let inner = json!({"op": "eq", "field": "total_tokens", "value": spelled});
+        for filter in [
+            inner.clone(),
+            json!({"op": "and", "filters": [inner]}),
+            json!({"op": "not", "filter": inner}),
+        ] {
+            let error = parse_text(&filter.to_string()).unwrap_err();
+            assert!(error.contains("total_tokens takes a number"), "{error}");
+            let error = parse(filter).unwrap_err();
+            assert!(error.contains("total_tokens takes a number"), "{error}");
+        }
+        let among = json!({"op": "in", "field": "total_tokens", "values": [1, spelled]});
+        let error = parse_text(&among.to_string()).unwrap_err();
+        assert!(
+            error.contains("values[1]: total_tokens takes a number"),
+            "{error}"
+        );
+        let values = json!({"op": "in", "field": "total_tokens", "values": spelled});
+        let error = parse_text(&values.to_string()).unwrap_err();
+        assert!(
+            error.contains("total_tokens takes a list of values"),
+            "{error}"
+        );
+        // Spelled with an escape, it is the same key.
+        let escaped = r#"{"op":"eq","field":"total_tokens","value":{"$serde_json::private::Numb\u0065r":"5"}}"#;
+        let error = parse_text(escaped).unwrap_err();
+        assert!(error.contains("total_tokens takes a number"), "{error}");
+        // A score and a feedback value have no field; both still refuse.
+        let score = json!({"op": "feedback", "key": "k", "score_op": "gt", "score": spelled});
+        assert!(parse_text(&score.to_string()).is_err(), "a spelled score");
+        let value = json!({"op": "feedback", "key": "k", "value_op": "eq", "value": spelled});
+        assert!(parse_text(&value.to_string()).is_err(), "a spelled value");
+    }
+
+    #[test]
+    fn a_filter_past_the_json_depth_is_refused_without_recursing() {
+        // Deep enough to overflow a recursive decoder's stack.
+        let depth = 200_000;
+        let text = format!(
+            "{}{{\"op\":\"exists\",\"field\":\"id\"}}{}",
+            "{\"op\":\"not\",\"filter\":".repeat(depth),
+            "}".repeat(depth)
+        );
+        let error = parse_text(&text).unwrap_err();
+        assert!(error.contains("levels deep"), "{error}");
+        // At the limit it decodes, and is left for `check_limits` to bound.
+        let at_limit = format!(
+            "{}{{\"op\":\"exists\",\"field\":\"id\"}}{}",
+            "{\"op\":\"not\",\"filter\":".repeat(MAX_FILTER_JSON_DEPTH - 1),
+            "}".repeat(MAX_FILTER_JSON_DEPTH - 1)
+        );
+        let filter = parse_text(&at_limit).unwrap();
+        assert!(filter.check_limits().is_err());
     }
 
     #[test]

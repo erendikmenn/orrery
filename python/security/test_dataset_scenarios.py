@@ -556,16 +556,12 @@ def test_qy01_an_object_spelling_a_private_serde_key_names_the_field(
     assert names(answer, "model"), answer.text[:200]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open decision, expires 2027-06-01: with arbitrary_precision serde_json hands over a "
-    "number as this very object, so nothing past the parser can tell them apart; refusing it "
-    "takes a change to how bodies are parsed",
-)
 def test_qy01_an_object_spelling_the_private_number_key_is_refused(stack: Stack) -> None:
     value = {"$serde_json::private::Number": "5"}
     answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
     assert answer.status_code == 400
+    assert names(answer, "total_tokens"), answer.text[:200]
+    assert "serde_json" not in answer.text
 
 
 @pytest.mark.parametrize("wrapper", ["and", "or", "not"])

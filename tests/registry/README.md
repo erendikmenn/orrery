@@ -41,7 +41,7 @@ and `existing_coverage.priorities`.
 
 | Measure | Result |
 | --- | --- |
-| Named scenarios | 180: 169 exercised, 10 partly, 1 not exercised |
+| Named scenarios | 180: 170 exercised, 9 partly, 1 not exercised |
 | P0 criteria with an assertion | 411 of 414: 348 both polarities, 46 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
@@ -52,7 +52,7 @@ grep '^| P0 ' target/registry/summary.md
 ```
 
 These count assertion presence and a reviewed reading, not passing runs. Of the
-169 exercised scenarios, 139 rest on a static reading of test bodies, which is
+170 exercised scenarios, 139 rest on a static reading of test bodies, which is
 an upper figure, and the rest name their tests in
 [scenarios.jsonl](scenarios.jsonl). A scenario marked partly says in `missing`
 what it lacks.
@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,609** runner-discovered cases in
-the root test suites: 1,271 Rust, 3,320 pytest (including 2,501 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,815 tests and retains 794 with empty mappings. One connection-limit case is compiled on
+[existing-tests/](existing-tests/) records **4,611** runner-discovered cases in
+the root test suites: 1,273 Rust, 3,320 pytest (including 2,501 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,817 tests and retains 794 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -248,6 +248,8 @@ RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name
 rootless turns. Cases of real stores and the SDK map to those criteria; its unit,
 oracle model and cursor cases stay unmapped.
+The QY-01 residue decision adds two filter-decoding cases, one mapped to QRY-003
+and one unmapped, and turns its strict expected failure into a mapped regression.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original
