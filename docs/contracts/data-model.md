@@ -1616,10 +1616,11 @@ n=0 returns null. The values are the exact durations in whole microseconds,
 and the arithmetic is exact: an answer is that value rounded to 1 µs, three
 decimals of a millisecond, half away from zero. Rounding resolves the binary
 floating point an engine computes in, so any engine, including a future one
-behind the storage trait, may differ from the exact value by at most 1 µs at a
-rounding tie, and in no other case. Latency p50/p99 share their sample. Totals
-compute their own sample across the selected range, not an aggregate of bucket
-percentiles.
+behind the storage trait, may differ from the exact value by at most 1 µs, and
+only where the exact value is a rounding tie or within the binary64 error of
+one: within `2^-52*(n*|b-a|+4*(|a|+|b|))` ms of it, for the two values a and b
+interpolated. Latency p50/p99 share their sample. Totals compute their own
+sample across the selected range, not an aggregate of bucket percentiles.
 This accepted change replaces the prior ClickHouse-specific deterministic
 reservoir at rollout; existing events and archive mappings do not change.
 See [ADR 0027](../adr/0027-portable-quantile-sampling.md).

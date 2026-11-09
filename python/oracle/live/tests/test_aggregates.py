@@ -66,7 +66,7 @@ def test_quantiles_interpolate_and_empty_cost_remains_unknown():
     assert result["latency_p50_ms"] is None
 
 
-def test_a_quantile_is_rounded_to_a_microsecond_and_only_a_tie_allows_a_neighbour():
+def test_a_quantile_is_rounded_to_a_microsecond_and_only_near_a_tie_allows_a_neighbour():
     exact = quantile([Decimal(100), Decimal(100), Decimal(100), Decimal(600100)], Decimal("0.99"))
     assert exact == 582100
     assert within_contract({"p": exact}, {"p": 582100.0}) == {"p": 582100.0}
@@ -82,6 +82,21 @@ def test_a_quantile_is_rounded_to_a_microsecond_and_only_a_tie_allows_a_neighbou
     assert within_contract({"p": tie}, {"p": 1.0005}) == {"p": 1.0005}
     # None and other fields pass through.
     assert within_contract({"p": None, "q": 1}, {"p": None, "q": 2}) == {"p": None, "q": 2}
+
+
+def test_a_near_tie_within_binary64_error_allows_a_neighbour_and_no_wider():
+    # 7048 runs of 2249.884 ms and 72 of 19661935.255 ms: the exact p99 is
+    # 15926595.03451, and ClickHouse answers 15926595.034499986 (data-model 13).
+    near = quantile([Decimal("2249.884")] * 7048 + [Decimal("19661935.255")] * 72, Decimal("0.99"))
+    assert near == 15926595.035
+    assert within_contract({"p": near}, {"p": 15926595.034}) == {"p": 15926595.035}
+    assert within_contract({"p": near}, {"p": 15926595.035}) == {"p": 15926595.035}
+    # Not the neighbour of the tie: beyond what the sentence allows.
+    assert within_contract({"p": near}, {"p": 15926595.036}) == {"p": 15926595.036}
+    assert within_contract({"p": near}, {"p": 15926595.033}) == {"p": 15926595.033}
+    # A small sample near a tie, but outside binary64 error of it, keeps one answer.
+    far = quantile([Decimal(0), Decimal("2.0009999")], Decimal("0.5"))
+    assert within_contract({"p": far}, {"p": 1.001}) == {"p": 1.001}
 
 
 def test_thread_counts_roots_and_rolls_up_model_children_once():

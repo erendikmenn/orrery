@@ -27,22 +27,30 @@ MICROSECOND = Decimal("0.001")
 class Quantile(float):
     """A quantile as the model predicts it: the exact R-7 value rounded to 1 us.
 
-    Data-model 13: "an answer is that value rounded to 1 us ... any engine ... may differ
-    from the exact value by at most 1 us at a rounding tie, and in no other case." `answers`
-    are the values that sentence allows: the rounded value, and at a tie its other neighbour.
+    Data-model 13: "any engine ... may differ from the exact value by at most 1 us, and
+    only where the exact value is a rounding tie or within the binary64 error of one."
+    `error` is that binary64 error in ms; `answers` are the values the sentence allows:
+    the rounded value and, at or within `error` of a tie, its other neighbour.
     """
 
     answers: frozenset[float]
 
-    def __new__(cls, exact: Decimal) -> "Quantile":
+    def __new__(cls, exact: Decimal, error: Decimal = Decimal(0)) -> "Quantile":
         rounded = exact.quantize(MICROSECOND, rounding=ROUND_HALF_UP)
         self = super().__new__(cls, float(rounded))
-        if (exact / MICROSECOND) % 1 == Decimal("0.5"):
+        fraction = (exact / MICROSECOND) % 1
+        if abs(fraction - Decimal("0.5")) * MICROSECOND <= error:
             below = exact.quantize(MICROSECOND, rounding=ROUND_FLOOR)
-            self.answers = frozenset({float(rounded), float(below)})
+            above = below + MICROSECOND
+            self.answers = frozenset({float(rounded), float(below), float(above)})
         else:
             self.answers = frozenset({float(rounded)})
         return self
+
+
+def binary64_error(n: int, left: Decimal, right: Decimal) -> Decimal:
+    """The data-model 13 bound on the binary64 error of interpolating `left` and `right`."""
+    return (Decimal(2) ** -52) * (n * abs(right - left) + 4 * (abs(left) + abs(right)))
 
 
 def quantile(values: list[Decimal], fraction: Decimal) -> Json:
@@ -55,7 +63,10 @@ def quantile(values: list[Decimal], fraction: Decimal) -> Json:
     index = (len(ordered) - 1) * fraction
     left = int(index)
     right = min(left + 1, len(ordered) - 1)
-    return Quantile(ordered[left] + (ordered[right] - ordered[left]) * (index - left))
+    return Quantile(
+        ordered[left] + (ordered[right] - ordered[left]) * (index - left),
+        binary64_error(len(ordered), ordered[left], ordered[right]),
+    )
 
 
 def within_contract(expected: dict[str, Any], observed: dict[str, Json]) -> dict[str, Json]:
