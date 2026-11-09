@@ -240,6 +240,9 @@ describe("reading the stats", () => {
     expect(noise.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual(
       [],
     );
+    // The end stays when the width has room only for the marks that matter.
+    const axis = document.querySelector(".font-mono.h-4") as HTMLElement;
+    expect(axis.lastElementChild?.className).not.toContain("hidden");
   });
 
   it("moves through the buckets by keyboard, and speaks each one", async () => {
