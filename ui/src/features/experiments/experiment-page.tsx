@@ -323,7 +323,6 @@ function resultColumns(
 }
 
 const lineId = (line: ResultLine) => line.id;
-const lineFailed = (line: ResultLine) => line.run?.status === "error";
 
 function ResultsPanel({
   workspaceId,
@@ -407,7 +406,6 @@ function ResultsPanel({
             getRowId={lineId}
             template={template}
             minWidth={minWidth}
-            rowHasAttention={lineFailed}
             hasMore={results.hasNextPage}
             loadingMore={results.isFetchingNextPage}
             onLoadMore={results.isFetchNextPageError ? undefined : results.fetchNextPage}
