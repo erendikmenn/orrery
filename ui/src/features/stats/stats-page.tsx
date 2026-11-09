@@ -267,9 +267,11 @@ export function StatsPage() {
         >
           Root runs only
         </Button>
-        <Button ref={refreshButton} onClick={() => void stats.refetch()}>
-          Refresh
-        </Button>
+        {interval !== null ? (
+          <Button ref={refreshButton} onClick={() => void stats.refetch()}>
+            Refresh
+          </Button>
+        ) : null}
         {/* Always there: a live region only speaks when text changes inside it. */}
         <output className="empty:-mr-3">{stats.isFetching && holding ? <Reading /> : null}</output>
       </div>

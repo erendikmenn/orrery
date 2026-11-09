@@ -384,6 +384,8 @@ describe("empty", () => {
     expect(await screen.findByText("This range is too long to chart")).toBeTruthy();
     expect(requests(api)).toHaveLength(0);
     expect(screen.queryByLabelText("Interval")).toBeNull();
+    // A read that would be refused has no business being one press away.
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
   });
 });
 

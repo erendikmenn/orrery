@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, skipToken, useQuery } from "@tanstack/react-query";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -32,21 +32,24 @@ export function useStats(
       interval,
       rootOnly,
     }),
-    enabled: interval !== null,
-    queryFn: async ({ signal }): Promise<WindowedStats> => {
-      const window = statsWindow(search, Date.now());
-      const stats = await inWorkspace(workspaceId).get("/projects/{project_id}/stats", {
-        path: { project_id: projectId },
-        query: {
-          from: window.from,
-          to: window.to,
-          interval: interval ?? "1h",
-          root_only: rootOnly,
-        },
-        signal,
-      });
-      return { ...stats, window };
-    },
+    // A range no interval fits reads nothing, whoever asks: docs/ui.md section 7.6.
+    queryFn:
+      interval === null
+        ? skipToken
+        : async ({ signal }): Promise<WindowedStats> => {
+            const window = statsWindow(search, Date.now());
+            const stats = await inWorkspace(workspaceId).get("/projects/{project_id}/stats", {
+              path: { project_id: projectId },
+              query: {
+                from: window.from,
+                to: window.to,
+                interval,
+                root_only: rootOnly,
+              },
+              signal,
+            });
+            return { ...stats, window };
+          },
     // Another project's numbers are not this project's.
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[0] === workspaceId && previousQuery.queryKey[2] === projectId
