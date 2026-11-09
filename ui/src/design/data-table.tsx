@@ -93,7 +93,9 @@ function HeaderCell<Row>({
           ) : null}
         </button>
       ) : (
-        <span className="flex min-h-11 items-center">{header}</span>
+        <span className={`flex min-h-11 items-center ${align === "right" ? "justify-end" : ""}`}>
+          {header}
+        </span>
       )}
     </div>
   );

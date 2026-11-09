@@ -19,6 +19,13 @@ const COLUMNS: DataColumn<Item>[] = [
   { id: "plain", header: "Plain", cell: () => "x" },
 ];
 
+const PLAIN_NUMBER: DataColumn<Item> = {
+  id: "plain-number",
+  header: "Plain tokens",
+  align: "right",
+  cell: (item) => item.tokens,
+};
+
 const items = (count: number): Item[] =>
   Array.from({ length: count }, (_, index) => ({
     id: `item-${index}`,
@@ -299,6 +306,16 @@ describe("sorting", () => {
     const head = screen.getByRole("columnheader", { name: /Name/ });
     expect(head.getAttribute("aria-sort")).toBe("ascending");
     expect(head.textContent).toBe("Name ↑");
+  });
+
+  it("right aligns the head of a number that cannot be sorted", () => {
+    renderTable(items(1), { columns: [...COLUMNS, PLAIN_NUMBER] });
+
+    const head = screen.getByRole("columnheader", { name: "Plain tokens" });
+    expect(head.firstElementChild?.className).toContain("justify-end");
+    expect(
+      screen.getByRole("columnheader", { name: "Plain" }).firstElementChild?.className,
+    ).not.toContain("justify-end");
   });
 
   it("offers no control on a column the server cannot sort", () => {
