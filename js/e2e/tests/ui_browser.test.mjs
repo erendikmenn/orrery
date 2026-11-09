@@ -1410,3 +1410,242 @@ test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async ()
     await closePage(page);
   }
 });
+
+test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const name = `ui-feedback-${suffix}`;
+  const client = new Client({
+    apiUrl: `${endpoint}/langsmith`,
+    apiKey: undefined,
+  });
+  await sendTrace(client, name, {
+    name: "fb-trace",
+    tokens: 10,
+    agoMs: 5000,
+    latencyMs: 100,
+  });
+  await client.awaitPendingTraceBatches();
+  const project = await until(
+    () => projectByName(endpoint, first.id, name),
+    "the feedback project is created",
+  );
+  const to = new Date(Date.now() + 60_000).toISOString();
+  const from = new Date(Date.now() - 3_600_000).toISOString();
+  const run = await until(async () => {
+    const page = await api(endpoint, "/runs/query", {
+      workspaceId: first.id,
+      body: {
+        project_ids: [project.id],
+        time_range: { from, to },
+        root_only: true,
+        limit: 10,
+      },
+    });
+    return page.items[0];
+  }, "the run can be read");
+  const send = async (body) => {
+    const response = await fetch(`${endpoint}/api/v1/feedback`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({ source_type: "api", ...body }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    return response.json();
+  };
+  const onRun = { run_id: run.id, trace_id: run.trace_id };
+  await fetch(`${endpoint}/api/v1/feedback-configs/verdict-${suffix}`, {
+    method: "PUT",
+    headers: {
+      "content-type": "application/json",
+      "x-workspace-id": first.id,
+    },
+    body: JSON.stringify({
+      config: {
+        type: "categorical",
+        categories: [
+          { value: 0, label: "bad" },
+          { value: 1, label: "good" },
+        ],
+      },
+    }),
+  }).then((response) => assert.equal(response.status, 200));
+  // Feedback may name a run that is not stored yet: its row must read like any other.
+  await send({
+    run_id: "00000000-0000-4000-8000-00000000dead",
+    project_id: project.id,
+    key: "not-stored-yet",
+    score: 1,
+  });
+  await send({
+    ...onRun,
+    key: "evaluation",
+    score: 0.4,
+    value: { detail: { nested: true } },
+  });
+
+  const focused = (page) =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      return {
+        text: element?.textContent?.trim() ?? "",
+        label: element?.getAttribute?.("aria-label") ?? "",
+        tag: element?.tagName ?? "",
+      };
+    });
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const pressUntil = async (page, key, check, what) => {
+    for (let presses = 0; presses < 80; presses += 1) {
+      if (await check(await focused(page))) {
+        return;
+      }
+      await page.keyboard.press(key);
+    }
+    assert.fail(`${key} did not reach ${what}`);
+  };
+  const entries = async () =>
+    (
+      await api(endpoint, `/feedback?project_id=${project.id}&limit=100`, {
+        workspaceId: first.id,
+      })
+    ).items;
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const target = await send({
+      ...onRun,
+      key: `review-${theme}`,
+      score: 0.5,
+      comment: "first thought",
+    });
+    const page = await openPage(endpoint, {
+      viewport: { width: 360, height: 740 },
+      colorScheme,
+    });
+    await page.goto(`${endpoint}/w/${first.id}/p/${project.id}/feedback`);
+    const table = page.getByRole("table", { name: "Feedback" });
+    await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await assertNoSidewaysScroll(page);
+    assert.match(await table.textContent(), /not-stored-yet/);
+    await shot(page, `feedback-phone-${theme}`);
+
+    // Add by keyboard alone, on a key with categories: the server takes the score it chose.
+    await pressUntil(page, "Tab", (now) => now.text === "Add feedback", "Add feedback");
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the form takes the keyboard");
+    await page.keyboard.type(`verdict-${suffix}`);
+    await page.getByLabel("Score").waitFor();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(`kept-${theme}`);
+    await page.keyboard.press("Enter");
+    await until(
+      async () => (await focused(page)).text === "Add feedback",
+      "the keyboard returns to Add feedback",
+    );
+    await assertNoSidewaysScroll(page);
+    await until(
+      async () =>
+        (await entries()).some(
+          (item) =>
+            item.comment === `kept-${theme}` && item.score === 0 && item.source_type === "app",
+        ),
+      "the categorical entry is stored with its score",
+    );
+
+    // A key with no config is free text, sent as the value.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the form takes the keyboard");
+    await page.keyboard.type(`note-${theme}`);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("in plain words");
+    await page.keyboard.press("Enter");
+    await until(
+      async () =>
+        (await entries()).some(
+          (item) => item.key === `note-${theme}` && item.value === "in plain words",
+        ),
+      "the free-text entry is stored as a value",
+    );
+    await until(
+      async () => (await focused(page)).text === "Add feedback",
+      "the keyboard returns to Add feedback again",
+    );
+
+    // Open the row by keyboard: the panel takes the keyboard, below the table at this width.
+    await page.reload();
+    await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
+    await pressUntil(
+      page,
+      "Tab",
+      (now) => now.label === `Open review-${theme}, api`,
+      "the row's button",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("complementary", { name: "Feedback entry" });
+    await panel.waitFor();
+    await until(async () => (await focused(page)).text === "Entry", "the panel takes the keyboard");
+    await assertNoSidewaysScroll(page);
+    await shot(page, `feedback-entry-phone-${theme}`);
+
+    // Edit by keyboard, against the real merge patch.
+    await pressUntil(page, "Tab", (now) => now.text === "Edit", "Edit");
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the edit form opens");
+    await pressUntil(page, "Tab", (now) => now.tag === "INPUT" && now.label === "", "a field");
+    await page.getByLabel("Comment").fill("second thought");
+    await page.getByLabel("Comment").press("Enter");
+    await until(
+      async () =>
+        (
+          await api(endpoint, `/feedback/${target.id}`, {
+            workspaceId: first.id,
+          })
+        ).comment === "second thought",
+      "the correction is stored",
+    );
+    await until(async () => (await focused(page)).text === "Edit", "the keyboard returns to Edit");
+
+    // Delete asks first, with the keyboard on the safe answer.
+    await pressUntil(page, "Tab", (now) => now.text === "Delete", "Delete");
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).text === "Keep it", "the safe answer has focus");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal((await focused(page)).text, "Delete");
+    await page.keyboard.press("Enter");
+    await until(async () => {
+      const response = await fetch(`${endpoint}/api/v1/feedback/${target.id}`, {
+        headers: { "x-workspace-id": first.id },
+      });
+      return response.status === 404;
+    }, "the entry is deleted");
+    await until(
+      async () => (await panel.count()) === 0 && (await focused(page)).tag !== "BODY",
+      "the keyboard stays on the page",
+    );
+    await assertNoSidewaysScroll(page);
+    await closePage(page);
+
+    // Beside the list when there is room, with JSON still collapsed.
+    const desktop = await openPage(endpoint, { colorScheme });
+    await desktop.goto(`${endpoint}/w/${first.id}/p/${project.id}/feedback?key=evaluation`);
+    await desktop.getByRole("button", { name: "Open evaluation, api" }).click();
+    const beside = desktop.getByRole("complementary", {
+      name: "Feedback entry",
+    });
+    await beside.getByText("Value").waitFor();
+    assert.equal(await beside.locator("details").first().getAttribute("open"), null);
+    await assertNoSidewaysScroll(desktop);
+    await shot(desktop, `feedback-desktop-${theme}`);
+    await closePage(desktop);
+  }
+});
