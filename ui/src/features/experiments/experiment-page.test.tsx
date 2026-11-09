@@ -112,6 +112,44 @@ describe("an experiment of orrery's runner", () => {
     expect(within(panel).getByText(/waits until a worker takes it/)).toBeTruthy();
   });
 
+  it("says a worker is needed when only evaluator jobs wait", async () => {
+    const none = { queued: 0, leased: 0, succeeded: 0, failed: 0, cancelled: 0 };
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            progress: progress({
+              pending_runs: 0,
+              targets: { ...none, succeeded: 8 },
+              evaluations: { ...none, queued: 8 },
+            }),
+          }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Progress" });
+    expect(within(panel).getByText(/waits until a worker takes it/)).toBeTruthy();
+  });
+
+  it("does not say a worker is needed once nothing is queued", async () => {
+    const none = { queued: 0, leased: 0, succeeded: 0, failed: 0, cancelled: 0 };
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            progress: progress({
+              pending_runs: 0,
+              targets: { ...none, succeeded: 8 },
+              evaluations: { ...none, succeeded: 8 },
+            }),
+          }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Progress" });
+    expect(within(panel).queryByText(/waits until a worker takes it/)).toBeNull();
+  });
+
   it("marks failed jobs, and only those", async () => {
     renderApp(PAGE, running());
     const panel = await screen.findByRole("region", { name: "Progress" });

@@ -105,7 +105,10 @@ function ProgressPanel({ experiment, now }: { experiment: Experiment; now: numbe
   if (!progress) {
     return null;
   }
-  const waitingForWorker = progress.state === "running" && progress.targets.queued > 0;
+  // Section 9.1, gap S1: no operation says whether a worker is alive.
+  const waitingForWorker =
+    progress.state === "running" &&
+    (progress.targets.queued > 0 || progress.evaluations.queued > 0);
   return (
     <section aria-label="Progress" className="flex flex-col gap-3">
       <h2 className="text-label font-medium text-muted">Progress</h2>
