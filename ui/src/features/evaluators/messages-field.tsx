@@ -72,6 +72,7 @@ export function MessagesField({
             label={`Content of message ${index + 1}`}
             value={row.content}
             rows={4}
+            aria-required={row.role === "user"}
             error={fieldError(error, `${fieldPrefix}[${sentRows.indexOf(row.rowId)}].content`)}
             onChange={(event) => setMessage(row.rowId, { content: event.target.value })}
           />

@@ -65,6 +65,20 @@ describe("the new experiment form", () => {
     expect(within(await form()).getByRole("button", { name: START })).toBeTruthy();
   });
 
+  it("ties what is required, and each limit, to its field", async () => {
+    renderApp(READY, routes());
+    await form();
+    expect(screen.getByLabelText("Model").getAttribute("aria-required")).toBe("true");
+    expect(screen.getByLabelText("Content of message 1").getAttribute("aria-required")).toBe(
+      "true",
+    );
+    const described = (name: string) =>
+      document.getElementById(screen.getByLabelText(name).getAttribute("aria-describedby") ?? "")
+        ?.textContent;
+    expect(described("Repetitions")).toBe("1 to 10 per example.");
+    expect(described("Concurrency")).toBe("1 to 100 at once.");
+  });
+
   it("puts Messages under Chat target in the outline", async () => {
     renderApp(READY, routes());
     const inForm = within(await form());

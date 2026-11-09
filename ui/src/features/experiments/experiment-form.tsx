@@ -435,6 +435,7 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
         <TextField
           label="Model"
           mono
+          aria-required
           autoComplete="off"
           spellCheck={false}
           value={draft.model}
@@ -488,6 +489,7 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
       <div className="flex flex-wrap gap-3">
         <TextField
           label="Repetitions"
+          hint="1 to 10 per example."
           className="min-w-40 flex-[1_1_180px]"
           inputMode="numeric"
           mono
@@ -498,6 +500,7 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
         />
         <TextField
           label="Concurrency"
+          hint="1 to 100 at once."
           className="min-w-40 flex-[1_1_180px]"
           inputMode="numeric"
           mono
@@ -507,7 +510,6 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
           onChange={(event) => change({ max_concurrency: event.target.value })}
         />
       </div>
-      <p className="text-muted">Repetitions 1 to 10 per example. Concurrency 1 to 100 at once.</p>
       {pointedAt ? <RequestLine error={error} /> : <FormFailure error={error} />}
       <div className="flex flex-wrap justify-end gap-2">
         <Button aria-disabled={save.isPending} onClick={() => !save.isPending && onCancel()}>
