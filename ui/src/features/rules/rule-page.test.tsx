@@ -564,7 +564,8 @@ describe("backfill", () => {
     );
     await screen.findByText("Backfill jobs queued");
     const dialog = await openDialog();
-    expect(within(dialog).getByText(/Starting this one replaces it/)).toBeTruthy();
+    const warning = within(dialog).getByText(/Starting this one replaces it/);
+    expect(dialog.getAttribute("aria-describedby")).toBe(warning.id);
   });
 
   it("reads the warning from the polled statistics, not the rule it read first", async () => {

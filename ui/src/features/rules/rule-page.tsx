@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError, describeError } from "../../api/errors.ts";
@@ -311,6 +311,7 @@ function BackfillDialog({
   const [fromMissing, setFromMissing] = useState(false);
   const [toUnfinished, setToUnfinished] = useState(false);
   const toField = useRef<HTMLInputElement>(null);
+  const warning = useId();
   const start = useMutation({
     mutationFn: () =>
       inWorkspace(workspaceId).post("/evaluator-rules/{rule_id}/backfill", {
@@ -343,7 +344,12 @@ function BackfillDialog({
   const canRetry = start.error !== null && describeError(start.error).canRetry;
 
   return (
-    <Dialog title="Backfill" busy={start.isPending} onClose={onClose}>
+    <Dialog
+      title="Backfill"
+      busy={start.isPending}
+      describedBy={running ? warning : undefined}
+      onClose={onClose}
+    >
       <form onSubmit={submit} className="flex flex-col gap-3" noValidate>
         <p>
           Evaluates runs that started in this range, with the rule's filter and sampling. At most
@@ -351,7 +357,9 @@ function BackfillDialog({
           again.
         </p>
         {running ? (
-          <p className="font-medium">A backfill is running. Starting this one replaces it.</p>
+          <p id={warning} className="font-medium">
+            A backfill is running. Starting this one replaces it.
+          </p>
         ) : null}
         <TextField
           label="From"
