@@ -1250,3 +1250,134 @@ test("Threads by keyboard alone at 360 px, in paper and night", { skip }, async 
     await closePage(open);
   }
 });
+
+test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const list = await api(endpoint, "/runs/query", {
+    workspaceId: first.id,
+    body: {
+      project_ids: [mainProjectId],
+      time_range: {
+        from: new Date(Date.now() - 3_600_000).toISOString(),
+        to: new Date(Date.now() + 60_000).toISOString(),
+      },
+      root_only: true,
+      limit: 1,
+    },
+  });
+  const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+  await client.createFeedback(list.items[0].id, "ui-stats-helpful", { score: 1 });
+  await until(async () => {
+    const to = new Date(Date.now() + 60_000).toISOString();
+    const from = new Date(Date.now() - 86_400_000).toISOString();
+    const stats = await api(
+      endpoint,
+      `/projects/${mainProjectId}/stats?from=${from}&to=${to}&interval=1h`,
+      { workspaceId: first.id },
+    );
+    return stats.totals.run_count === ALL_TRACES && stats.feedback_stats["ui-stats-helpful"]?.n > 0;
+  }, "the stats can be read");
+
+  const url = `${endpoint}/w/${first.id}/p/${mainProjectId}/stats`;
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const pressTabUntil = async (page, check, what) => {
+    for (let presses = 0; presses < 40; presses += 1) {
+      if (await check()) {
+        return;
+      }
+      await page.keyboard.press("Tab");
+    }
+    assert.fail(`Tab did not reach ${what}`);
+  };
+
+  for (const [theme, colorScheme, viewport] of [
+    ["paper", "light", { width: 360, height: 740 }],
+    ["night", "dark", { width: 360, height: 740 }],
+  ]) {
+    const page = await openPage(endpoint, { viewport, colorScheme });
+    await page.goto(url);
+    await page.getByRole("heading", { level: 1, name: "Stats" }).waitFor();
+    await page.getByText("Runs", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+
+    const main = page.locator("main");
+    assert.match(await main.textContent(), new RegExp(`Runs${ALL_TRACES}`));
+    assert.match(await main.textContent(), new RegExp(`Errors${FAILED_TRACES}`));
+    assert.equal(await page.locator("figure").count(), 6);
+    assert.equal(await page.getByRole("heading", { name: /Feedback on runs/ }).count(), 1);
+    assert.match(
+      await page.getByRole("table", { name: /Feedback on runs/ }).textContent(),
+      /ui-stats-helpful/,
+    );
+    await assertNoSidewaysScroll(page);
+    await shot(page, `stats-phone-${theme}`);
+    await main.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await shot(page, `stats-phone-bottom-${theme}`);
+    await main.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+
+    // Keyboard alone: Tab reaches the chart reader, with the ring, and arrows read buckets.
+    const slider = page.getByRole("slider", { name: "Read one interval" });
+    await pressTabUntil(
+      page,
+      () => slider.evaluate((node) => node === document.activeElement),
+      "the chart reader",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Home");
+    const start = await slider.getAttribute("aria-valuetext");
+    assert.match(start, /runs \d+/);
+    await page.keyboard.press("End");
+    const end = await slider.getAttribute("aria-valuetext");
+    assert.notEqual(end, start);
+    assert.match(end, /runs \d+/);
+    await shot(page, `stats-reading-phone-${theme}`);
+
+    await pressTabUntil(
+      page,
+      () =>
+        page
+          .getByRole("group", { name: /Feedback on runs in this range, scrollable/ })
+          .evaluate((node) => node === document.activeElement),
+      "the scrollable feedback table",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+
+    await page.evaluate(() => document.querySelector("main h1")?.focus());
+    await page.getByRole("button", { name: "Root runs only" }).focus();
+    await page.keyboard.press("Enter");
+    await until(
+      async () =>
+        (await page.getByRole("button", { name: "Root runs only" }).getAttribute("aria-pressed")) ===
+        "false",
+      "the toggle turns off",
+    );
+    await closePage(page);
+  }
+
+  // Desktop, both themes: the page, with a pointer reading one bucket.
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { colorScheme });
+    await page.goto(`${url}?range=1h`);
+    await page.getByText("Runs", { exact: true }).waitFor();
+    const slider = page.getByRole("slider", { name: "Read one interval" });
+    const box = await slider.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + 40);
+    await until(
+      async () => /runs \d+/.test((await slider.getAttribute("aria-valuetext")) ?? ""),
+      "a pointer reads a bucket",
+    );
+    await shot(page, `stats-desktop-${theme}`);
+    await closePage(page);
+  }
+});
