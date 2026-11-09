@@ -12,7 +12,9 @@
 # shell of the pinned playwright-core is downloaded once into target/ui-browser/browsers.
 # Shared libraries the machine lacks can be unpacked under target/ui-browser/libs (as
 # `apt-get download` and `dpkg -x` give them without root); they are put on
-# LD_LIBRARY_PATH. No model is called and no key of a provider is read.
+# LD_LIBRARY_PATH. No model is called and no key of a provider is read: a test that needs
+# a provider serves one itself on loopback, which the local process is allowed to reach
+# (ORRERY_LLM_ALLOWED_HOSTS), and its credential is stored under a master key made here.
 #
 # Extra arguments go to `node --test`. Screenshots land in ORRERY_UI_E2E_SHOTS (default
 # target/ui-e2e/shots), the logs in target/ui-e2e.
@@ -74,8 +76,10 @@ done
 "${compose[@]}" up -d --wait
 
 orrery="${PWD}/target/release/orrery"
+master_key="$(head -c 32 /dev/urandom | base64)"
 # A code evaluator's test needs a worker; the supervised one is what `just run` starts.
-ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
+ORRERY_MASTER_KEY="${master_key}" ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1 \
+  ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
   "${orrery}" --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &
 local_pid=$!
