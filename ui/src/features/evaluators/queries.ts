@@ -19,8 +19,11 @@ const PAGE_SIZE = 50;
 export const evaluatorsKey = (workspaceId: string) => workspaceKey(workspaceId, "evaluators");
 export const evaluatorKey = (workspaceId: string, evaluatorId: string) =>
   workspaceKey(workspaceId, "evaluator", evaluatorId);
+/** Every evaluator's rule list, for what changes a rule. */
+export const evaluatorRulesKey = (workspaceId: string) =>
+  workspaceKey(workspaceId, "evaluator-rules");
 const rulesKey = (workspaceId: string, evaluatorId: string) =>
-  workspaceKey(workspaceId, "evaluator-rules", evaluatorId);
+  [...evaluatorRulesKey(workspaceId), evaluatorId] as const;
 
 export function useEvaluatorList(workspaceId: string) {
   const query = useInfiniteQuery({

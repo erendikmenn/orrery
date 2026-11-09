@@ -120,6 +120,9 @@ export function EvaluatorsPage() {
         >
           New evaluator
         </Link>
+        <Link to="/w/$workspaceId/rules" params={{ workspaceId }} className={STANDALONE_LINK}>
+          Rules
+        </Link>
       </div>
       {evaluators.isError && hasRows ? (
         <div className="pt-2">

@@ -105,7 +105,12 @@ function RulesPanel({ workspaceId, evaluatorId }: { workspaceId: string; evaluat
       ) : (
         <div className="-mx-5">
           <StateView kind="empty" title="No rule uses this evaluator">
-            <Link to="/w/$workspaceId/rules" params={{ workspaceId }} className={STANDALONE_LINK}>
+            <Link
+              to="/w/$workspaceId/rules"
+              params={{ workspaceId }}
+              search={{ create: true, evaluator: evaluatorId }}
+              className={STANDALONE_LINK}
+            >
               Create a rule
             </Link>
           </StateView>

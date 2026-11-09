@@ -89,7 +89,7 @@ function goneCredential(error: unknown): string | null {
 }
 
 /** The id every error view shows, under a refusal already shown beside its control. */
-function RequestLine({ error }: { error: unknown }) {
+export function RequestLine({ error }: { error: unknown }) {
   const { requestId } = describeError(error);
   return requestId ? (
     <p className="text-muted">
