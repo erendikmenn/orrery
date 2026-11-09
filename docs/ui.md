@@ -229,7 +229,8 @@ particular.
   duration, in `bar`, or in `accent` for an error.
 - **Trace page.** Steps `flex: 999 1 520px` beside the detail panel
   `flex: 1 1 340px` on `panel`, padding 20 px, gap 16 px. When they do not fit, the
-  panel wraps below the steps.
+  panel wraps below the steps, which keep 55% of the window's height (at least 256 px)
+  however long the panel is, so a step scrolled into view stays there.
 - **Detail panel.** Title and kind; three-column facts (Duration, Tokens, Model);
   an error block when there is one (`soft`, accent mono text, radius 6 px, padding
   10 px 12 px); then Input, Output and Feedback.

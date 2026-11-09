@@ -128,7 +128,7 @@ export function TracePage() {
         <div className="flex min-h-0 flex-1 flex-col @min-[860px]:flex-row">
           <section
             aria-label="Steps"
-            className="flex h-[55dvh] min-h-64 min-w-0 flex-col @min-[860px]:h-auto @min-[860px]:flex-[999_1_520px]"
+            className="flex h-[55dvh] min-h-64 min-w-0 shrink-0 flex-col @min-[860px]:h-auto @min-[860px]:flex-[999_1_520px]"
           >
             {tree.isPending ? (
               <StateView kind="loading" />

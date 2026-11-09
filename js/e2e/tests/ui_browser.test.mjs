@@ -1002,11 +1002,23 @@ test(
       const id = await page.evaluate(() => document.activeElement?.getAttribute("data-step"));
       return id && Number(id.slice(-12)) > 13;
     }, "PageDown keeps the focus on a row further down");
-    assertWhole(await placeOf("[data-step]:focus"), "after PageDown");
+    // The focus moves before the scroll has landed, so what must end whole is awaited.
+    await until(async () => {
+      const place = await placeOf("[data-step]:focus");
+      return place.above <= 0.5 && place.below <= 0.5;
+    }, "the row PageDown focused is whole");
 
     // A deep link opens with the step's row whole.
     await page.goto(`${url}?step=${idOf(300)}`);
     await page.locator(`[data-step="${idOf(300)}"]`).waitFor();
+    // Whatever the panel below shows, the tree keeps its height: 55% of this 740 px window.
+    await detailPanel(page).locator("h2, [role=alert]").first().waitFor();
+    assert.equal(
+      await page.evaluate(
+        () => document.querySelector('[role="treegrid"]').parentElement.clientHeight,
+      ),
+      407,
+    );
     await until(async () => {
       const place = await placeOf(`[data-step="${idOf(300)}"]`);
       return place.above <= 0.5 && place.below <= 0.5;
