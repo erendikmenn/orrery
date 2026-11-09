@@ -238,7 +238,7 @@ export function ExperimentsPage() {
           onChange={choose}
         />
         <output className="min-h-11 content-center">
-          {experiments.isSuccess || hasRows ? (
+          {(experiments.isSuccess && !experiments.isPlaceholderData) || hasRows ? (
             <>
               <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
               {experiments.hasNextPage ? ", more to load" : ""}
@@ -271,7 +271,7 @@ export function ExperimentsPage() {
           onLoadMore={experiments.isFetchNextPageError ? undefined : experiments.fetchNextPage}
           listKey={search.dataset ?? ""}
         />
-      ) : experiments.isPending ? (
+      ) : experiments.isPending || experiments.isPlaceholderData ? (
         <StateView kind="loading" />
       ) : experiments.isError ? (
         <StateView

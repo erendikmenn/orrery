@@ -199,6 +199,21 @@ describe("the experiments list", () => {
 });
 
 describe("the dataset filter", () => {
+  it("does not say nothing was found while another filter's answer is on its way", async () => {
+    renderApp(
+      `${PAGE}?dataset=${DATASET_ID}`,
+      routes({
+        "GET /experiments": ({ query }) =>
+          query.has("dataset_id") ? { items: [], next_cursor: null } : new Promise(() => {}),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filter" }));
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+    expect(screen.queryByText("No experiments yet")).toBeNull();
+    expect(screen.queryByText("No experiments on this dataset")).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
   it("reads one dataset's experiments, from the URL", async () => {
     const { api } = renderApp(`${PAGE}?dataset=${DATASET_ID}`, routes());
     await screen.findByRole("row", { name: /nightly run/ });
