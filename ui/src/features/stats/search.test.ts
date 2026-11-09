@@ -30,6 +30,17 @@ describe("the search params", () => {
 });
 
 describe("the default interval", () => {
+  it("goes to the shorter interval on a tie", () => {
+    // 60 h is 240 buckets of 15 min and 60 of 1 h, each a factor of two from 120.
+    expect(
+      chooseInterval({
+        range: "custom",
+        from: "2026-11-01T00:00:00.000Z",
+        to: "2026-11-03T12:00:00.000Z",
+      }),
+    ).toBe("15m");
+  });
+
   it("is the one closest to 120 buckets", () => {
     expect(chooseInterval({ range: "1h" })).toBe("1m");
     expect(chooseInterval({})).toBe("15m");

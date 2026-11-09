@@ -4,7 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
-import { PROJECT_ID, WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
+import {
+  OTHER_PROJECT_ID,
+  OTHER_WORKSPACE_ID,
+  PROJECT_ID,
+  WORKSPACE_ID,
+  project,
+  workspace,
+} from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
@@ -19,6 +26,7 @@ function bucket(start: string, fields: Partial<StatsBucket> = {}): StatsBucket {
 
 const START = "2026-11-08T10:00:00Z";
 const NEXT = "2026-11-08T11:00:00Z";
+const LATER = "2026-11-08T12:00:00Z";
 
 function answer(fields: Partial<ProjectStats> = {}): ProjectStats {
   return {
@@ -255,6 +263,28 @@ describe("reading the stats", () => {
     await waitFor(() => expect(input.getAttribute("aria-valuetext")).toContain("runs 3"));
   });
 
+  it("forgets the reader's place when a shorter list of buckets arrives", async () => {
+    let reply = answer({
+      buckets: [
+        bucket(START, { run_count: 1 }),
+        bucket(NEXT, { run_count: 2 }),
+        bucket(LATER, { run_count: 3 }),
+      ],
+    });
+    renderApp(
+      STATS,
+      routes(() => reply),
+    );
+    const input = await slider();
+    fireEvent.keyDown(input, { key: "End" });
+    await waitFor(() => expect(input.getAttribute("aria-valuetext")).toContain("runs 3"));
+    expect(document.querySelector(".pointer-events-none.w-px")).not.toBeNull();
+    reply = answer({ buckets: [bucket(START, { run_count: 1 })] });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(input.getAttribute("aria-valuetext")).toBe("No interval selected"));
+    expect(document.querySelector(".pointer-events-none.w-px")).toBeNull();
+  });
+
   it("reads a bucket with ArrowUp and ArrowDown too, from the first press", async () => {
     renderApp(
       STATS,
@@ -354,6 +384,40 @@ describe("reading the stats", () => {
     expect(requests(api)).toHaveLength(1);
   });
 
+  it("moves a preset's end to now on every read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = renderApp(
+      STATS,
+      routes(() => answer()),
+    );
+    await totals();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(requests(api)).toHaveLength(2));
+    const firstTo = Date.parse(requests(api)[0]?.query.get("to") ?? "");
+    const secondTo = Date.parse(requests(api)[1]?.query.get("to") ?? "");
+    expect(secondTo - firstTo).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it("states the top of an all-zero chart as 0, not 1", async () => {
+    renderApp(
+      STATS,
+      routes(() =>
+        answer({
+          totals: bucket(START, { run_count: 2, error_count: 0, error_rate: 0 }),
+          buckets: [bucket(START, { run_count: 2, error_rate: 0, total_tokens: 0 })],
+          feedback_stats: {},
+          project_feedback_stats: {},
+        }),
+      ),
+    );
+    await totals();
+    expect(screen.getAllByText("max 0").length).toBeGreaterThan(0);
+    expect(screen.queryByText("max 1")).toBeNull();
+  });
+
   it("re-reads on Refresh, keeping what it shows until the answer", async () => {
     let reply = answer();
     const { api } = renderApp(
@@ -409,6 +473,45 @@ describe("the feedback tables", () => {
     );
     const table = await screen.findByRole("table", { name: "Feedback on runs in this range" });
     expect(within(table).getByTitle(longKey).textContent).toBe(longKey);
+  });
+
+  it("orders keys and value labels by entries, then by name", async () => {
+    renderApp(
+      STATS,
+      routes(() =>
+        answer({
+          feedback_stats: {
+            alpha: { n: 1 },
+            beta: { n: 9, values: { no: 1, yes: 5, maybe: 1 } },
+            gamma: { n: 9 },
+          },
+        }),
+      ),
+    );
+    const table = await screen.findByRole("table", { name: "Feedback on runs in this range" });
+    const keys = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0]?.textContent);
+    expect(keys).toEqual(["beta", "gamma", "alpha"]);
+    expect(table.textContent).toContain("yes 5, maybe 1, no 1");
+  });
+
+  it("says when the value labels of a key are capped, at 20 and not before", async () => {
+    const labels = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`label-${index}`, 1]));
+    let count = 19;
+    const { queryClient } = renderApp(
+      STATS,
+      routes(() => answer({ feedback_stats: { key: { n: 5, values: labels(count) } } })),
+    );
+    await screen.findByRole("table", { name: "Feedback on runs in this range" });
+    expect(screen.queryByText(/At most 100 keys/)).toBeNull();
+    count = 20;
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    expect(await screen.findByText(/At most 100 keys/)).toBeTruthy();
   });
 
   it("says when the feedback is capped", async () => {
@@ -565,6 +668,60 @@ describe("loading", () => {
   });
 });
 
+describe("while another read is on the way", () => {
+  const navigateTo = async (
+    router: ReturnType<typeof renderApp>["router"],
+    params: { workspaceId: string; projectId: string },
+    search = {},
+  ) => {
+    await act(async () => {
+      await router.navigate({ to: "/w/$workspaceId/p/$projectId/stats", params, search });
+    });
+  };
+
+  const onceThenWaits = () => {
+    let calls = 0;
+    return () => {
+      calls += 1;
+      return calls === 1 ? answer() : new Promise<ProjectStats>(() => {});
+    };
+  };
+
+  it("keeps the numbers while a changed filter reads, with no flicker", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { router } = renderApp(STATS, routes(onceThenWaits()));
+    await totals();
+    await navigateTo(router, { workspaceId: WORKSPACE_ID, projectId: PROJECT_ID }, { range: "7d" });
+    expect(await screen.findByText("Reading ...")).toBeTruthy();
+    expect(await totalsText()).toContain("Runs1,204");
+    expect(screen.queryByText("Loading ...")).toBeNull();
+  });
+
+  it.each([
+    ["project", WORKSPACE_ID, OTHER_PROJECT_ID],
+    ["workspace", OTHER_WORKSPACE_ID, PROJECT_ID],
+  ])("shows no numbers of another %s", async (_, workspaceId, projectId) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { router } = renderApp(
+      STATS,
+      routes(onceThenWaits(), {
+        "GET /workspaces": () => ({
+          items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+        }),
+        "GET /projects": () => ({
+          items: [project(), project(OTHER_PROJECT_ID, "other")],
+          next_cursor: null,
+        }),
+      }),
+    );
+    await totals();
+    expect(screen.getByText("1,204")).toBeTruthy();
+    await navigateTo(router, { workspaceId, projectId });
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+    expect(screen.queryByText("1,204")).toBeNull();
+  });
+});
+
 describe("error", () => {
   it("shows why, with its request id", async () => {
     renderApp(
@@ -588,6 +745,27 @@ describe("error", () => {
     );
     expect(await screen.findByText(/passed its deadline/, {}, { timeout: 4000 })).toBeTruthy();
     expect(requests(api)).toHaveLength(4);
+  });
+
+  it("suggests a shorter range too when a refresh fails that way, keeping the numbers", async () => {
+    let calls = 0;
+    renderApp(
+      STATS,
+      routes(() => {
+        calls += 1;
+        return calls === 1
+          ? answer()
+          : new ApiFailure(503, "busy", "The read did not finish.", {
+              headers: { "retry-after": "0" },
+            });
+      }),
+    );
+    await totals();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      await screen.findByText(/A shorter range reads less and may finish/, {}, { timeout: 4000 }),
+    ).toBeTruthy();
+    expect(await totalsText()).toContain("Runs1,204");
   });
 
   it("does not suggest a shorter range for a 503 that needs an operator", async () => {
