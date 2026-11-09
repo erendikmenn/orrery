@@ -16,8 +16,8 @@
 #![allow(clippy::too_many_lines)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orrery_core::dataset::DataType;
@@ -26,10 +26,11 @@ use orrery_core::ids::{
     EventId, ExampleId, ProjectId, RequestId, RuleId, RunId, TraceId, WorkspaceScope,
 };
 use orrery_core::job::{JobKind, Priority};
-use orrery_core::rule::{RuleTarget, sampled};
+use orrery_core::metrics::metrics;
+use orrery_core::rule::{RuleCursor, RuleTarget, sampled};
 use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity, event_time};
 use orrery_core::time::Timestamp;
-use orrery_eval::{Scheduler, SchedulerClock, SchedulerConfig};
+use orrery_eval::{Scheduler, SchedulerClock, SchedulerConfig, TickReport};
 use orrery_meta::testing::TestDatabase;
 use orrery_meta::{
     BackfillStatus, EvaluatorWrite, ExperimentDataset, MetaStore, NewDataset, NewProject, RuleWrite,
@@ -134,6 +135,16 @@ impl Fixture {
             .write(WriteBatch::of_events(self.scope, events))
             .await
             .unwrap();
+    }
+
+    /// The stored state of `rule`.
+    async fn stored(&self, rule: RuleId) -> orrery_meta::Rule {
+        self.meta()
+            .evaluator_rules()
+            .get(&self.scope, rule)
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     /// Every job of `rule`.
@@ -992,5 +1003,329 @@ async fn monotonic_budget_keeps_backlogged_rules_fair_across_wall_skew() {
     assert_eq!(scheduler.tick().await.unwrap().rules, 1);
     assert_eq!(f.evaluated(first).await, HashSet::from([run]));
     assert_eq!(f.evaluated(second).await, HashSet::from([run]));
+    f.drop().await;
+}
+
+/// Makes `rule`'s scans fail: its evaluator names a revision that does not exist.
+async fn break_rule(f: &Fixture, rule: RuleId) {
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE evaluators SET revision = 99 WHERE id = $1")
+        .bind(stored.evaluator_id.as_uuid())
+        .execute(f.meta().pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_tick_counts_its_runs_and_goes_on_past_a_failing_rule() {
+    let f = Fixture::new().await;
+    let healthy = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let broken = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    break_rule(&f, broken).await;
+    let base = Timestamp::now();
+    let events = (0..3).map(|_| ended(f.scope, f.project, base).1).collect();
+    f.write(events).await;
+    let clock = Arc::new(ControlledClock::new(base.saturating_add_micros(1_000_000)));
+    let report = f.scheduler(quick()).with_clock(clock).tick().await.unwrap();
+    assert_eq!(
+        report,
+        TickReport {
+            rules: 2,
+            failed: 1,
+            runs_scanned: 3,
+            jobs_enqueued: 3,
+            ..TickReport::default()
+        }
+    );
+    assert_eq!(f.jobs(healthy).await.len(), 3);
+    assert!(f.jobs(broken).await.is_empty());
+    assert_eq!(f.stored(healthy).await.last_error, None);
+    assert!(f.stored(broken).await.last_error.is_some());
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_tick_reports_what_a_backfill_read_and_enqueued() {
+    let f = Fixture::new().await;
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let events = (0..3_i64)
+        .map(|i| ended(f.scope, f.project, past.saturating_add_micros(i)).1)
+        .collect();
+    f.write(events).await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            past.saturating_add_micros(-7_200_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let report = f
+        .scheduler(SchedulerConfig {
+            backfill_page: 10,
+            backfill_pages: 1,
+            ..quick()
+        })
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(report.backfill_runs, 3);
+    assert_eq!(report.backfill_jobs, 3);
+    assert_eq!(report.jobs_enqueued, 0);
+    assert_eq!(f.jobs(rule).await.len(), 3);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_grace_of_the_settle_horizon_leaves_no_settle_scan() {
+    let f = Fixture::new().await;
+    // quick() has a settle horizon of 3 s: grace reaches it exactly.
+    let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+    let settle_before = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .settle;
+    let base = Timestamp::now();
+    let (run, row) = ended(f.scope, f.project, base);
+    f.write(vec![row]).await;
+    let clock = Arc::new(ControlledClock::new(base.saturating_add_micros(5_000_000)));
+    let report = f.scheduler(quick()).with_clock(clock).tick().await.unwrap();
+    assert_eq!(f.evaluated(rule).await, HashSet::from([run]));
+    assert_eq!(report.runs_scanned, 1, "only the fresh scan read the run");
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.settle, settle_before);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_page_that_is_not_full_moves_the_cursor_to_the_end_of_the_window() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let base = Timestamp::now();
+    f.write(vec![ended(f.scope, f.project, base).1]).await;
+    let until = base.saturating_add_micros(1_000_000);
+    let report = f
+        .scheduler(SchedulerConfig {
+            page_size: 2,
+            max_pages: 1,
+            ..quick()
+        })
+        .with_clock(Arc::new(ControlledClock::new(until)))
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(report.runs_scanned, 1);
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.fresh, RuleCursor::at(until));
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_tick_reports_the_watermark_lag_in_whole_seconds() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let clock = Arc::new(ControlledClock::new(Timestamp::now()));
+    let scheduler = f.scheduler(quick()).with_clock(clock.clone());
+    // The gauge is one per process: another test's tick can land between
+    // this tick and the read, so each attempt measures its own lag again.
+    let mut last = 0;
+    for _ in 0..50 {
+        let fresh = f
+            .meta()
+            .evaluator_rules()
+            .get(&f.scope, rule)
+            .await
+            .unwrap()
+            .unwrap()
+            .fresh;
+        clock.set(fresh.received_at.saturating_add_micros(7_200_500_000));
+        scheduler.tick().await.unwrap();
+        last = metrics().rule_watermark_lag.get();
+        if last == 7_200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(last, 7_200);
+    f.drop().await;
+}
+
+/// The fields of every "rule scheduler tick" event while it is the subscriber.
+#[derive(Clone, Default)]
+struct TickLog(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+impl TickLog {
+    fn events(&self) -> Vec<BTreeMap<String, String>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Waits for an event `wanted` accepts.
+    async fn wait_for(
+        &self,
+        wanted: impl Fn(&BTreeMap<String, String>) -> bool,
+    ) -> BTreeMap<String, String> {
+        for _ in 0..800 {
+            if let Some(event) = self.events().into_iter().find(&wanted) {
+                return event;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no such rule scheduler tick event: {:?}", self.events());
+    }
+}
+
+struct Fields(BTreeMap<String, String>);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}
+
+impl tracing::Subscriber for TickLog {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Fields(BTreeMap::new());
+        event.record(&mut fields);
+        if fields.0.get("message").map(String::as_str) == Some("rule scheduler tick") {
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Waits until `rule`'s last tick changes `ticks` times.
+async fn wait_for_ticks(f: &Fixture, rule: RuleId, mut ticks: u32) {
+    let last_tick = || async {
+        f.meta()
+            .evaluator_rules()
+            .get(&f.scope, rule)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_tick_at
+    };
+    let mut seen = last_tick().await;
+    for _ in 0..800 {
+        let now = last_tick().await;
+        if now.is_some() && now != seen {
+            seen = now;
+            ticks -= 1;
+            if ticks == 0 {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the rule scheduler stopped ticking");
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_run_loop_logs_only_ticks_that_did_something_or_failed() {
+    // The default runtime of tokio::test runs every task on this thread,
+    // so this subscriber sees the run loop's events.
+    let log = TickLog::default();
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let runner = tokio::spawn(
+        f.scheduler(SchedulerConfig {
+            tick_interval: Duration::from_millis(20),
+            leader_retry: Duration::from_millis(20),
+            ..quick()
+        })
+        .run(stopped),
+    );
+
+    // An idle tick logs nothing.
+    wait_for_ticks(&f, rule, 2).await;
+    assert_eq!(log.events(), Vec::new());
+
+    // Online jobs alone.
+    f.write(vec![ended(f.scope, f.project, Timestamp::now()).1])
+        .await;
+    let online = log
+        .wait_for(|event| event.get("jobs").map(String::as_str) != Some("0"))
+        .await;
+    assert_eq!(online["jobs"], "1");
+    assert_eq!(online["backfill_jobs"], "0");
+    assert_eq!(online["failed"], "0");
+
+    // Backfill jobs alone.
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    f.write(vec![ended(f.scope, f.project, past).1]).await;
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            past.saturating_add_micros(-3_600_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let backfill = log
+        .wait_for(|event| event.get("backfill_jobs").map(String::as_str) != Some("0"))
+        .await;
+    assert_eq!(backfill["backfill_jobs"], "1");
+    assert_eq!(backfill["jobs"], "0");
+    assert_eq!(backfill["failed"], "0");
+
+    // A failed scan with nothing enqueued.
+    break_rule(&f, rule).await;
+    let failed = log
+        .wait_for(|event| event.get("failed").map(String::as_str) != Some("0"))
+        .await;
+    assert_eq!(failed["failed"], "1");
+    assert_eq!(failed["jobs"], "0");
+    assert_eq!(failed["backfill_jobs"], "0");
+
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), runner)
+        .await
+        .unwrap()
+        .unwrap();
     f.drop().await;
 }
