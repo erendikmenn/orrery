@@ -62,13 +62,17 @@ pub(crate) struct RunCursors {
 }
 
 impl RunCursors {
-    /// Encodes `position` as a cursor of a walk in `order`.
-    pub(crate) fn encode<T: Serialize>(self, order: IdOrder, position: &T) -> String {
-        let kind = match order {
+    /// The kind of a cursor of a walk in `order`.
+    pub(crate) const fn kind(self, order: IdOrder) -> &'static str {
+        match order {
             IdOrder::Bytes => self.bytes,
             IdOrder::Halves => self.halves,
-        };
-        encode(kind, position)
+        }
+    }
+
+    /// Encodes `position` as a cursor of a walk in `order`.
+    pub(crate) fn encode<T: Serialize>(self, order: IdOrder, position: &T) -> String {
+        encode(self.kind(order), position)
     }
 
     /// Decodes a cursor of this list, with the order of its walk.

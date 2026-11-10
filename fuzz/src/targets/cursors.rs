@@ -65,7 +65,7 @@ pub fn run(data: &[u8]) {
     // The payload of a cursor of every kind, so mutations reach the JSON
     // position past the base64 layer.
     let payload = URL_SAFE_NO_PAD.encode(rest);
-    for kind in ["runs1", "fb1", "cmp1", "threads1", "turns1"] {
+    for kind in ["runs2", "runs1", "fb1", "cmp1", "threads1", "turns2", "turns1"] {
         check(&format!("{kind}.{payload}"), sort);
     }
     check(&payload, sort);

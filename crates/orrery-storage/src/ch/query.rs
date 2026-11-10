@@ -161,12 +161,21 @@ fn after(
 }
 
 /// `cursor` decoded as a run cursor, rendered into the page condition of
-/// `sort` and encoded again (`crate::fuzzing`).
+/// `sort` and encoded again, with the kind of the walk it decoded to (of a
+/// new walk when it decodes to none) (`crate::fuzzing`).
 #[cfg(feature = "fuzzing")]
-pub(super) fn cursor_again(cursor: &str, sort: RunSort) -> Result<String, StorageError> {
-    let position: Position = cursor::decode(CURSOR_KIND, cursor)?;
-    after(&mut Params::default(), sort, &position)?;
-    Ok(cursor::encode(CURSOR_KIND, &position))
+pub(super) fn cursor_again(
+    cursor: &str,
+    sort: RunSort,
+) -> (&'static str, Result<String, StorageError>) {
+    match CURSORS.decode::<Position>(cursor) {
+        Ok((position, ids)) => (
+            CURSORS.kind(ids),
+            after(&mut Params::default(), sort, ids, &position)
+                .map(|_| CURSORS.encode(ids, &position)),
+        ),
+        Err(err) => (CURSORS.kind(IdOrder::Bytes), Err(err)),
+    }
 }
 
 /// A `DateTime64(6)` literal text for a parameterized view argument.

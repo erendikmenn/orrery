@@ -17,12 +17,19 @@ fn workspace() -> WorkspaceId {
     WorkspaceId::from_uuid(WORKSPACE)
 }
 
-fn envelope(u: &mut Unstructured<'_>) -> Result<ArchiveEnvelope> {
+/// Up to three positions under 4,097, sorted and unique, as an envelope
+/// holds them.
+fn positions(u: &mut Unstructured<'_>) -> Result<Vec<u32>> {
     let mut positions: Vec<u32> = (0..u.int_in_range(0..=3_u8)?)
         .map(|_| u.int_in_range(0..=4_096))
         .collect::<Result<_>>()?;
     positions.sort_unstable();
     positions.dedup();
+    Ok(positions)
+}
+
+fn envelope(u: &mut Unstructured<'_>) -> Result<ArchiveEnvelope> {
+    let positions = positions(u)?;
     let text = |u: &mut Unstructured<'_>| -> Result<String> {
         let text: &str = u.arbitrary()?;
         Ok(text.to_owned())
@@ -46,6 +53,11 @@ fn envelope(u: &mut Unstructured<'_>) -> Result<ArchiveEnvelope> {
         mapping_rules: u.arbitrary()?,
         rejected_feedback: positions,
         feedback_materialized: u.arbitrary()?,
+        redacted_keys: (0..u.int_in_range(0..=3_u8)?)
+            .map(|_| text(u))
+            .collect::<Result<_>>()?,
+        scrubbed_ops: self::positions(u)?,
+        scrubbed: u.arbitrary()?,
     })
 }
 
@@ -64,7 +76,8 @@ fn checked(outcome: std::result::Result<Vec<ArchiveRecord>, BlobError>) -> Optio
 
 /// An envelope is refused only for its limit, and only with text that can
 /// reach it: JSON writes a byte of text as at most six (`\u0001`), and the
-/// rest of an envelope, at most 4,096 positions included, is under 2 KiB.
+/// rest of an envelope, its two bitmaps of positions up to 4,096 and the
+/// quotes of three redacted keys included, is under 3 KiB.
 fn assert_refused_for_its_size(envelope: &ArchiveEnvelope, err: &BlobError) {
     assert!(
         matches!(err, BlobError::TooLarge { limit } if *limit == MAX_ENVELOPE_BYTES as u64),
@@ -75,8 +88,9 @@ fn assert_refused_for_its_size(envelope: &ArchiveEnvelope, err: &BlobError) {
             .into_iter()
             .flatten()
             .map(String::len)
-            .sum::<usize>();
-    assert!(6 * text + 2_048 > MAX_ENVELOPE_BYTES, "{text} bytes of text refused");
+            .sum::<usize>()
+        + envelope.redacted_keys.iter().map(String::len).sum::<usize>();
+    assert!(6 * text + 3_072 > MAX_ENVELOPE_BYTES, "{text} bytes of text refused");
 }
 
 fn identity(data: &[u8]) -> Result<()> {

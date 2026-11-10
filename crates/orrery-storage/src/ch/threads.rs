@@ -130,11 +130,18 @@ pub(super) fn thread_cursor_again(cursor: &str) -> Result<String, StorageError> 
     Ok(cursor::encode(THREADS_CURSOR, &position))
 }
 
-/// `cursor` decoded as a turn cursor and encoded again (`crate::fuzzing`).
+/// `cursor` decoded as a turn cursor and encoded again, with the kind of
+/// the walk it decoded to (of a new walk when it decodes to none)
+/// (`crate::fuzzing`).
 #[cfg(feature = "fuzzing")]
-pub(super) fn turn_cursor_again(cursor: &str) -> Result<String, StorageError> {
-    let position: TurnPosition = cursor::decode(TURNS_CURSOR, cursor)?;
-    Ok(cursor::encode(TURNS_CURSOR, &position))
+pub(super) fn turn_cursor_again(cursor: &str) -> (&'static str, Result<String, StorageError>) {
+    match TURNS_CURSORS.decode::<TurnPosition>(cursor) {
+        Ok((position, ids)) => (
+            TURNS_CURSORS.kind(ids),
+            Ok(TURNS_CURSORS.encode(ids, &position)),
+        ),
+        Err(err) => (TURNS_CURSORS.kind(IdOrder::Bytes), Err(err)),
+    }
 }
 
 /// Nano-dollars of a `Decimal(38, 9)` sum, saturating.

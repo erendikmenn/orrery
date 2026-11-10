@@ -335,6 +335,9 @@ fn write_all(corpus: &Path) {
         mapping_rules: orrery_ingest::otlp::MAPPING_RULES,
         rejected_feedback: vec![0, 3],
         feedback_materialized: false,
+        redacted_keys: Vec::new(),
+        scrubbed_ops: Vec::new(),
+        scrubbed: false,
     };
     let envelope = envelope.to_json().unwrap();
     let body = bytes::Bytes::from_static(br#"{"post":[]}"#);
