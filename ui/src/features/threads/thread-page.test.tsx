@@ -5,7 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
-import { PROJECT_ID, WORKSPACE_ID, project, run, workspace } from "../../test/fixtures.ts";
+import {
+  PROJECT_ID,
+  WORKSPACE_ID,
+  project,
+  rootlessTrace,
+  run,
+  workspace,
+} from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
@@ -205,16 +212,14 @@ describe("the page", () => {
     expect(document.querySelector("main .text-accent:not(:empty)")).toBeNull();
   });
 
-  it("reads a missing cost, tokens and error count as unknown, never 0", async () => {
+  it("reads a missing cost and tokens as unknown, never 0", async () => {
     const thread = summary({ total_tokens: null, total_cost: null });
-    delete (thread as Partial<ThreadSummary>).error_count;
     renderApp(
       AT(),
       routes(() => detail([turn({ total_tokens: null, total_cost: null })], null, thread)),
     );
     await turnsList();
     const facts = (document.querySelector("dl") as HTMLElement).textContent;
-    expect(facts).toMatch(/Errors-/);
     expect(facts).toMatch(/Tokens-/);
     expect(facts).toMatch(/Cost-/);
   });
@@ -263,6 +268,135 @@ describe("the page", () => {
     const facts = (document.querySelector("dl") as HTMLElement).textContent;
     expect(facts).toMatch(/Last active2 min ago/);
     expect(facts).toMatch(/Last known end15 min ago/);
+  });
+});
+
+describe("a rootless turn", () => {
+  const head = (fields: Partial<RunSummary> = {}) =>
+    turn({
+      is_root: false,
+      name: "lookup",
+      status: "success",
+      latency_ms: 120,
+      error_preview: '"a child failed"',
+      total_tokens: 3,
+      total_cost: 0.01,
+      inputs_preview: '{"child":"text"}',
+      outputs_preview: '{"child":"out"}',
+      ...fields,
+    });
+
+  const answer = (
+    item: RunSummary,
+    trace = rootlessTrace(item, { total_tokens: 77, total_cost: 0.5 }),
+    thread: ThreadSummary = summary({ rootless_turn_count: 1 }),
+  ): ThreadDetail => ({ thread, turns: [item], rootless_traces: [trace], next_cursor: null });
+
+  it("reads its outcome from rootless_traces, never from its head run", async () => {
+    renderApp(
+      AT(),
+      routes(() => answer(head())),
+    );
+    const [item] = await turnItems();
+    const turnBox = within(item as HTMLElement);
+
+    expect(turnBox.queryByText("ok")).toBeNull();
+    expect(turnBox.queryByText('"a child failed"')).toBeNull();
+    expect(turnBox.getByText("Duration").parentElement?.textContent).toBe("Duration unknown");
+    expect(turnBox.getByText("Tokens").parentElement?.textContent).toBe("Tokens 77");
+    expect(turnBox.getByText("Cost").parentElement?.textContent).toBe("Cost $0.5000");
+    // The head's previews are a child's, so input and output are unknown, not "No output".
+    expect(turnBox.getAllByText("unknown")).toHaveLength(4);
+    expect(turnBox.queryByText('{"child":"text"}')).toBeNull();
+    expect(turnBox.queryByText("No output")).toBeNull();
+  });
+
+  it("reads its root state in muted and its failures in accent", async () => {
+    const headRun = head();
+    renderApp(
+      AT(),
+      routes(() =>
+        answer(headRun, rootlessTrace(headRun, { root_state: "absent", error_run_count: 2 })),
+      ),
+    );
+    const [item] = await turnItems();
+    const turnBox = within(item as HTMLElement);
+
+    const word = turnBox.getByText("no root received");
+    expect(word.className.split(" ")).toContain("text-muted");
+    expect(word.className.split(" ")).not.toContain("text-accent");
+    expect(turnBox.getByText("2 failed").className.split(" ")).toContain("text-accent");
+  });
+
+  it("leaves a root turn as it was", async () => {
+    renderApp(
+      AT(),
+      routes(() => detail([turn({ is_root: true })])),
+    );
+    const [item] = await turnItems();
+
+    expect(within(item as HTMLElement).getByText("ok")).toBeTruthy();
+    expect(within(item as HTMLElement).queryByText("unknown")).toBeNull();
+  });
+
+  it("names rootless turns in the summary, apart and never added in", async () => {
+    const item = head();
+    renderApp(
+      AT(),
+      routes(() =>
+        answer(
+          item,
+          rootlessTrace(item, { error_run_count: 1 }),
+          summary({
+            turn_count: 3,
+            rootless_turn_count: 1,
+            error_count: 1,
+            rootless_error_turn_count: 1,
+          }),
+        ),
+      ),
+    );
+    await turnsList();
+
+    const facts = (document.querySelector("dl") as HTMLElement).textContent;
+    expect(facts).toMatch(/Turns3, 1 rootless/);
+    expect(facts).toMatch(/Errors1, 1 rootless/);
+    expect(document.querySelector("header output")?.textContent).toBe(
+      "1 turn failed, 1 rootless with a failed run",
+    );
+  });
+
+  it("names only rootless failures when no root turn failed", async () => {
+    renderApp(
+      AT(),
+      routes(() => answer(head(), undefined, summary({ rootless_error_turn_count: 2 }))),
+    );
+    await turnsList();
+
+    expect(document.querySelector("header output")?.textContent).toBe(
+      "2 rootless with a failed run",
+    );
+  });
+
+  it("polls while its root is awaited, and stops once it is absent", async () => {
+    useTheClock();
+    let absent = false;
+    const item = head();
+    const { api } = renderApp(
+      AT(),
+      routes(() =>
+        answer(item, rootlessTrace(item, { root_state: absent ? "absent" : "awaiting" })),
+      ),
+    );
+    await turnsList();
+    expect(reads(api)).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(reads(api)).toHaveLength(2);
+    absent = true;
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(reads(api)).toHaveLength(3);
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(reads(api)).toHaveLength(3);
   });
 });
 

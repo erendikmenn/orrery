@@ -115,6 +115,56 @@ describe("the list", () => {
     expect(to - from).toBe(86_400_000);
   });
 
+  it("reads rootless turns apart from root turns, never added in", async () => {
+    renderApp(
+      THREADS,
+      routes(() =>
+        page([
+          thread({
+            turn_count: 5,
+            rootless_turn_count: 2,
+            error_count: 1,
+            rootless_error_turn_count: 1,
+          }),
+        ]),
+      ),
+    );
+    const row = within(await table()).getAllByRole("row")[1] as HTMLElement;
+    const cells = within(row).getAllByRole("cell");
+
+    expect(cells[1]?.textContent).toBe("5 2 rootless");
+    expect(
+      within(cells[1] as HTMLElement)
+        .getByText("2 rootless")
+        .className.split(" "),
+    ).toContain("text-muted");
+    expect(cells[2]?.textContent).toBe("1 1 rootless");
+    expect(
+      within(cells[2] as HTMLElement)
+        .getByText("1 rootless")
+        .className.split(" "),
+    ).toContain("text-accent");
+  });
+
+  it("shows no rootless word for a thread with none", async () => {
+    renderApp(
+      THREADS,
+      routes(() => page([thread({ error_count: 2 })])),
+    );
+    const row = within(await table()).getAllByRole("row")[1] as HTMLElement;
+
+    expect(row.textContent).not.toMatch(/rootless/);
+  });
+
+  it("explains that a thread is a set of traces", async () => {
+    renderApp(
+      THREADS,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText(/A thread is a set of traces with the same/)).toBeDefined();
+  });
+
   it("shows each thread's first input, turns, errors, last active, tokens and cost", async () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-07T12:00:00.000Z"));
     renderApp(
@@ -181,14 +231,13 @@ describe("the list", () => {
     expect((cutLink.firstElementChild as HTMLElement).className).toContain("relative");
   });
 
-  it("reads a missing cost, tokens and error count as unknown, never 0", async () => {
+  it("reads a missing cost and tokens as unknown, never 0", async () => {
     const missing: ThreadSummary = {
       ...thread(),
       total_tokens: null,
       total_cost: null,
       first_inputs_preview: null,
     };
-    delete (missing as Partial<ThreadSummary>).error_count;
     renderApp(
       THREADS,
       routes(() => page([missing])),
@@ -200,7 +249,6 @@ describe("the list", () => {
     expect(within(cells[0] as HTMLElement).getByText("no input preview").className).toContain(
       "font-sans",
     );
-    expect(cells[2]?.textContent).toBe("-");
     expect(cells[4]?.textContent).toBe("-");
     expect(cells[5]?.textContent).toBe("-");
   });

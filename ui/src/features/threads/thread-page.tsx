@@ -8,23 +8,31 @@ import { PageHeader } from "../../design/page-header.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { StatusText } from "../../design/status-text.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
+import { rootStateWord } from "../traces/trace-row.ts";
 import { ThreadActions, ThreadFeedback } from "./thread-feedback.tsx";
 import { useThread } from "./use-thread.ts";
 
 type ThreadSummary = components["schemas"]["ThreadSummary"];
 type RunSummary = components["schemas"]["RunSummary"];
+type TraceSummary = components["schemas"]["TraceSummary"];
 
 const ROUTE = "/w/$workspaceId/p/$projectId/threads/$threadId";
 
 /** Where the contract cuts a preview: Unicode scalar values, not UTF-16 units. */
 const PREVIEW_LIMIT = 2048;
 
+const turnsWord = (count: number) =>
+  `${count.toLocaleString("en-US")} ${count === 1 ? "turn" : "turns"}`;
+
+/** Failed root turns, and rootless turns holding a failed run: named apart, never added. */
 function failedWord(thread: ThreadSummary | undefined): string {
-  const count = thread?.error_count ?? 0;
-  if (count === 0) {
-    return "";
-  }
-  return `${count.toLocaleString("en-US")} ${count === 1 ? "turn" : "turns"} failed`;
+  const failed = thread?.error_count ?? 0;
+  const rootless = thread?.rootless_error_turn_count ?? 0;
+  const words = [
+    failed > 0 ? `${turnsWord(failed)} failed` : null,
+    rootless > 0 ? `${rootless.toLocaleString("en-US")} rootless with a failed run` : null,
+  ];
+  return words.filter((word) => word !== null).join(", ");
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -40,10 +48,20 @@ function ThreadFacts({ thread, readAt }: { thread: ThreadSummary; readAt: number
   return (
     <dl className="flex flex-wrap gap-x-8 gap-y-2 px-5 pt-3">
       <Fact label="Turns">
-        <MonoValue>{thread.turn_count.toLocaleString("en-US")}</MonoValue>
+        <MonoValue>
+          {thread.turn_count.toLocaleString("en-US")}
+          {thread.rootless_turn_count > 0
+            ? `, ${thread.rootless_turn_count.toLocaleString("en-US")} rootless`
+            : ""}
+        </MonoValue>
       </Fact>
       <Fact label="Errors">
-        <MonoValue>{thread.error_count?.toLocaleString("en-US") ?? MISSING}</MonoValue>
+        <MonoValue>
+          {thread.error_count.toLocaleString("en-US")}
+          {thread.rootless_error_turn_count > 0
+            ? `, ${thread.rootless_error_turn_count.toLocaleString("en-US")} rootless`
+            : ""}
+        </MonoValue>
       </Fact>
       <Fact label="First turn">
         <TimeAgo value={thread.first_start_time} now={readAt} />
@@ -97,16 +115,58 @@ function Figure({ label, children }: { label: string; children: ReactNode }) {
 
 function Turn({
   turn,
+  rootless,
   position,
   workspaceId,
   readAt,
 }: {
   turn: RunSummary;
+  /** The trace of a turn that has no root: docs/ui.md section 8. */
+  rootless: TraceSummary | undefined;
   position: number;
   workspaceId: string;
   readAt: number;
 }) {
   const running = turn.status === "pending";
+  // A rootless turn is its head run, whose status, end and previews are a child's and not
+  // the turn's: unknown, never read as ok or as the turn's answer.
+  if (turn.is_root === false) {
+    const word = rootStateWord(rootless?.root_state);
+    return (
+      <li className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 className="font-medium">Turn {position.toLocaleString("en-US")}</h2>
+          <span className="min-w-0 wrap-anywhere">
+            {turn.name ?? <span className="text-muted">unnamed</span>}
+          </span>
+          <StatusText status={rootless?.status ?? null} />
+          {word === null ? null : <span className="text-muted">{word}</span>}
+          {rootless && rootless.error_run_count > 0 ? (
+            <span className="font-medium text-accent">
+              {rootless.error_run_count.toLocaleString("en-US")} failed
+            </span>
+          ) : null}
+          <span className="text-muted">
+            <TimeAgo value={turn.start_time} now={readAt} />
+          </span>
+          <Figure label="Duration">unknown</Figure>
+          <Figure label="Tokens">{formatTokens(rootless?.total_tokens)}</Figure>
+          <Figure label="Cost">{formatCost(rootless?.total_cost)}</Figure>
+          <Link
+            to="/w/$workspaceId/traces/$traceId"
+            params={{ workspaceId, traceId: turn.trace_id }}
+            search={{}}
+            aria-label={`Open trace of turn ${position}`}
+            className={`${STANDALONE_LINK} ml-auto`}
+          >
+            Open trace
+          </Link>
+        </div>
+        <Preview label="Input" text={rootless?.inputs_preview ?? null} absent="unknown" />
+        <Preview label="Output" text={rootless?.outputs_preview ?? null} absent="unknown" />
+      </li>
+    );
+  }
   return (
     <li className="flex flex-col gap-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -175,6 +235,9 @@ export function ThreadPage() {
   const summary = pages?.at(-1)?.thread;
   const readAt = pages?.at(-1)?.readAt ?? 0;
   const turns = pages?.flatMap((page) => page.turns) ?? [];
+  const rootlessTraces = new Map(
+    (pages?.flatMap((page) => page.rootless_traces) ?? []).map((trace) => [trace.trace_id, trace]),
+  );
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = detail;
 
   // Load more goes away with the last page, and the keyboard's place must not go with it.
@@ -232,6 +295,7 @@ export function ThreadPage() {
                 <Turn
                   key={turn.id}
                   turn={turn}
+                  rootless={rootlessTraces.get(turn.trace_id)}
                   position={index + 1}
                   workspaceId={workspaceId}
                   readAt={readAt}

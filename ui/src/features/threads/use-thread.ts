@@ -22,13 +22,20 @@ export const threadFeedbackKey = (workspaceId: string, projectId: string, thread
 /**
  * docs/ui.md section 4.6: while the latest turn is pending. Turns are in start order, so
  * the latest is the last of the last page, and with a next page it has not been read.
+ * A rootless turn's head is not its outcome, so it counts as live while its root is awaited.
  */
 export function threadPollMs(pages: ThreadDetail[] | undefined, error: unknown): number | false {
   const last = pages?.at(-1);
-  if (!last || last.next_cursor !== null || last.turns.at(-1)?.status !== "pending") {
+  const latest = last?.turns.at(-1);
+  if (!last || last.next_cursor !== null || !latest) {
     return false;
   }
-  return waitingOut(error, POLL_MS);
+  const open =
+    latest.is_root === false
+      ? last.rootless_traces.find((trace) => trace.trace_id === latest.trace_id)?.root_state ===
+        "awaiting"
+      : latest.status === "pending";
+  return open ? waitingOut(error, POLL_MS) : false;
 }
 
 export function useThread(workspaceId: string, projectId: string, threadId: string) {

@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useMemo, useRef } from "react";
 
 import { Button } from "../../design/button.tsx";
 import { DataTable, type DataColumn, ROW_LINK } from "../../design/data-table.tsx";
-import { MISSING, formatCost, formatTokens } from "../../design/format.ts";
+import { formatCost, formatTokens } from "../../design/format.ts";
 import { PageHeader } from "../../design/page-header.tsx";
 import { SearchBox } from "../../design/search-box.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
@@ -12,8 +12,8 @@ import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import type { ThreadsSearch } from "./search.ts";
 import { type ThreadSummary, useThreads } from "./use-threads.ts";
 
-const GRID = "minmax(180px, 2fr) 56px 56px 110px 80px 80px";
-const MIN_WIDTH = 640;
+const GRID = "minmax(180px, 2fr) 80px 80px 110px 80px 80px";
+const MIN_WIDTH = 694;
 
 const FROM = "/w/$workspaceId/p/$projectId/threads";
 
@@ -32,15 +32,39 @@ function LastActive({ value }: { value: string }) {
   );
 }
 
-/** Null is unknown and never 0; `error_count` can be absent until section 8 lands. */
-function Errors({ count }: { count: number | undefined }) {
-  if (count === undefined) {
-    return <MonoValue>{MISSING}</MonoValue>;
-  }
+/** Root turns that failed. A rootless turn with a failed run stands apart, never added in. */
+function Errors({ thread }: { thread: ThreadSummary }) {
+  const count = thread.error_count;
   return (
-    <span className={count > 0 ? "font-medium text-accent" : "text-muted"}>
-      <MonoValue>{count.toLocaleString("en-US")}</MonoValue>
-    </span>
+    <>
+      <span className={count > 0 ? "font-medium text-accent" : "text-muted"}>
+        <MonoValue>{count.toLocaleString("en-US")}</MonoValue>
+      </span>
+      {thread.rootless_error_turn_count > 0 ? (
+        <>
+          {" "}
+          <span className="block text-label font-medium text-accent">
+            {thread.rootless_error_turn_count.toLocaleString("en-US")} rootless
+          </span>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function Turns({ thread }: { thread: ThreadSummary }) {
+  return (
+    <>
+      <MonoValue>{thread.turn_count.toLocaleString("en-US")}</MonoValue>
+      {thread.rootless_turn_count > 0 ? (
+        <>
+          {" "}
+          <span className="block text-label text-muted">
+            {thread.rootless_turn_count.toLocaleString("en-US")} rootless
+          </span>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -88,13 +112,13 @@ function columnsFor(workspaceId: string, projectId: string): DataColumn<ThreadSu
       id: "turns",
       header: "Turns",
       align: "right",
-      cell: (row) => <MonoValue>{row.turn_count.toLocaleString("en-US")}</MonoValue>,
+      cell: (row) => <Turns thread={row} />,
     },
     {
       id: "errors",
       header: "Errors",
       align: "right",
-      cell: (row) => <Errors count={row.error_count} />,
+      cell: (row) => <Errors thread={row} />,
     },
     {
       id: "active",
@@ -132,8 +156,8 @@ function NothingHere({ search, onClear }: { search: ThreadsSearch; onClear: () =
   return (
     <StateView kind="empty" title="No threads in this range">
       <p>
-        A thread is a set of root runs with the same <code>thread_id</code>, <code>session_id</code>{" "}
-        or <code>conversation_id</code> metadata key, or an OTLP <code>session.id</code> or{" "}
+        A thread is a set of traces with the same <code>thread_id</code>, <code>session_id</code> or{" "}
+        <code>conversation_id</code> metadata key, or an OTLP <code>session.id</code> or{" "}
         <code>gen_ai.conversation.id</code> attribute. Send one, or try a wider range.
       </p>
     </StateView>
