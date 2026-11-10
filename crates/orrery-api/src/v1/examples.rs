@@ -470,3 +470,21 @@ pub async fn attachment(
         "private, no-store",
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bulk_write_names_1_to_1000_examples() {
+        assert!(check_count("examples", 1).is_ok());
+        assert!(check_count("examples", MAX_EXAMPLES_PER_REQUEST).is_ok());
+        assert!(check_count("examples", 0).is_err());
+        assert!(check_count("examples", MAX_EXAMPLES_PER_REQUEST + 1).is_err());
+    }
+
+    #[test]
+    fn a_run_is_used_as_the_reference_unless_told_otherwise() {
+        assert!(yes());
+    }
+}

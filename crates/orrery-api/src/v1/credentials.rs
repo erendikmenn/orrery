@@ -545,4 +545,22 @@ mod tests {
         assert_eq!(absent.model, empty.model);
         assert_eq!(absent.through_worker, empty.through_worker);
     }
+
+    #[test]
+    fn a_secret_is_1_to_4096_printable_bytes() {
+        assert!(super::check_secret("k").is_ok());
+        assert!(super::check_secret(&"k".repeat(super::MAX_SECRET_LEN)).is_ok());
+        assert!(super::check_secret("").is_err());
+        assert!(super::check_secret(&"k".repeat(super::MAX_SECRET_LEN + 1)).is_err());
+        assert!(super::check_secret("a\nb").is_err());
+    }
+
+    #[test]
+    fn a_connection_test_asks_the_named_model_for_a_short_reply() {
+        let body = super::test_body("m", 7);
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["max_tokens"], 7);
+        assert_eq!(body["messages"][0]["content"], super::TEST_PROMPT);
+        assert_eq!(body["messages"][0]["role"], "user");
+    }
 }
