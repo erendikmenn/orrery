@@ -39,8 +39,7 @@ const FROM = "/w/$workspaceId/queues/$queueId";
 /** A row names its target by reading it, and falls back to the id: gap L7 of docs/ui.md. */
 function TargetName({ workspaceId, item }: { workspaceId: string; item: QueueItem }) {
   const name = useItemRunName(workspaceId, item);
-  const id = item.run_id ?? item.thread_id ?? item.id;
-  return <>{name.data ?? id}</>;
+  return <>{name.data ?? <MonoValue>{item.run_id ?? item.thread_id ?? item.id}</MonoValue>}</>;
 }
 
 /** Corrections go through feedback, which the run or thread's page shows. */
@@ -52,7 +51,7 @@ function TargetLink({ workspaceId, item }: { workspaceId: string; item: QueueIte
         params={{ workspaceId, projectId: item.project_id, threadId: item.thread_id }}
         className={ROW_LINK}
       >
-        {item.thread_id}
+        <MonoValue>{item.thread_id}</MonoValue>
       </Link>
     );
   }
@@ -68,11 +67,7 @@ function TargetLink({ workspaceId, item }: { workspaceId: string; item: QueueIte
       </Link>
     );
   }
-  return (
-    <MonoValue>
-      <TargetName workspaceId={workspaceId} item={item} />
-    </MonoValue>
-  );
+  return <TargetName workspaceId={workspaceId} item={item} />;
 }
 
 /** Who holds or reviewed an item, as far as the API says. */

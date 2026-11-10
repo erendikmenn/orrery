@@ -111,6 +111,7 @@ describe("a review queue's page", () => {
     expect(href).toContain(RUN_ID);
     const thread = screen.getByRole("link", { name: "support-thread-1" });
     expect(thread.getAttribute("href")).toContain("/threads/support-thread-1");
+    expect(within(thread).getByText("support-thread-1").className).toContain("font-mono");
     expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(1);
     const row = screen.getByRole("row", { name: /answer the customer/ });
     expect(within(row).getByText("completed")).toBeTruthy();
@@ -128,7 +129,8 @@ describe("a review queue's page", () => {
         "GET /runs/{run_id}": () => new ApiFailure(404, "not_found", "gone"),
       }),
     );
-    expect(await screen.findByRole("link", { name: RUN_ID })).toBeTruthy();
+    const link = await screen.findByRole("link", { name: RUN_ID });
+    expect(within(link).getByText(RUN_ID).className).toContain("font-mono");
   });
 
   it("shows who holds a reservation and until when, in plain time", async () => {
