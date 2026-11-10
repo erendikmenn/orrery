@@ -58,6 +58,8 @@ def body_for(op: Operation, ids: dict[str, Any]) -> Any:
         return {"config": {"type": "continuous", "min": 0, "max": 1}}
     if path.endswith("/test"):
         return {"through_worker": True, "max_tokens": 1}
+    if path.endswith("/redaction-policy"):
+        return {"keep_keys": [], "drop_keys": []}
     if "/evaluators/" in path and op.method == "PUT":
         return {
             "name": "probe",
