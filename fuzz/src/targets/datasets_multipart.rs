@@ -117,6 +117,13 @@ fn structured_body(attachments: &[(String, Vec<u8>)]) -> Bytes {
     Bytes::from(body)
 }
 
+/// Whether `content`, inside a part, could end it: the delimiter of its
+/// boundary, or the beginning of one at the end of the content.
+fn holds_boundary(content: &[u8]) -> bool {
+    let delimiter = format!("--{BOUNDARY}");
+    memmem::find(content, delimiter.as_bytes()).is_some() || content.ends_with(b"-") || content.ends_with(b"\r")
+}
+
 /// Reads a well-formed body into its one create draft.
 async fn read_create(blob: &BlobStore, upload: &mut Upload, body: Bytes) -> DraftCreate {
     let mut reservation =
@@ -170,6 +177,11 @@ async fn attachments_read_back(data: &[u8]) {
             (format!("attachment-{index}"), content)
         })
         .collect();
+    // A boundary inside an attachment ends the part: that body is not
+    // well-formed, and its refusal is the product's business.
+    if attachments.iter().any(|(_, content)| holds_boundary(content)) {
+        return;
+    }
     let body = structured_body(&attachments);
     let blob = BlobStore::in_memory();
     let mut upload = Upload::new(scope());
@@ -188,6 +200,9 @@ fn large_attachment_directory() -> PathBuf {
 async fn large_attachment_streams(unit: &[u8]) {
     let unit = if unit.is_empty() { b"x" } else { unit };
     let content = unit.repeat(LARGE_ATTACHMENT_BYTES / unit.len() + 1);
+    if holds_boundary(&content) {
+        return;
+    }
     let attachments = vec![("large".to_owned(), content)];
     let body = structured_body(&attachments);
     let dir = large_attachment_directory();
