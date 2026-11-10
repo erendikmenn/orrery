@@ -91,7 +91,7 @@ describe("rubric text a row carries", () => {
     });
   });
 
-  it("comes back when the key is set back before saving", () => {
+  it("stays while the row keeps the key it was written for", () => {
     const result = writeFromDraft(draft());
     expect(result.ok && result.write.rubric_items?.[0]).toMatchObject({
       value_descriptions: { good: "for quality" },

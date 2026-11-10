@@ -9,6 +9,7 @@ import {
   OTHER_ITEM_ID,
   QUEUE_ID,
   RUN_ID,
+  TRACE_ID,
   feedbackConfig,
   queue,
   rubricItem,
@@ -249,6 +250,7 @@ describe("the review loop", () => {
     const { api } = renderApp(PAGE, routes());
     await screen.findByRole("heading", { name: "answer the customer" });
     await screen.findByText(/where is my order/);
+    expect(api.requestsTo("GET /runs/{run_id}")[0]?.query.get("trace_id")).toBe(TRACE_ID);
     expect(screen.getByText(/^Reserved until/).textContent).toMatch(/\d{2}:\d{2}:\d{2}/);
     expect(api.requestsTo(NEXT)).toHaveLength(1);
     expect(api.requestsTo(NEXT)[0]?.body).toEqual({});
@@ -477,6 +479,53 @@ describe("the review loop", () => {
     expect(api.requestsTo(SUBMIT)[0]?.body).toMatchObject({ reviewer: "ada" });
     await waitFor(() => expect(api.requestsTo(NEXT)).toHaveLength(2));
     expect(api.requestsTo(NEXT)[1]?.body).toEqual({ reviewer: "grace" });
+  });
+
+  it("sends the reviewer's name on a completed review, as well as on a skip", async () => {
+    window.localStorage.setItem("orrery.reviewer", "ada");
+    const { api } = renderApp(PAGE, routes());
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    fireEvent.click(submitButton());
+    await screen.findByText("Saved.");
+    expect(api.requestsTo(SUBMIT)[0]?.body).toMatchObject({
+      status: "completed",
+      reviewer: "ada",
+    });
+  });
+
+  it("sends one review however often Submit or Skip is pressed while it is on its way", async () => {
+    const { api } = renderApp(PAGE, routes({ [SUBMIT]: () => new Promise(() => {}) }));
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    fireEvent.click(submitButton());
+    const sending = await screen.findByRole("button", { name: "Sending ..." });
+    fireEvent.click(sending);
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(api.requestsTo(SUBMIT)).toHaveLength(1);
+  });
+
+  it("asks for a dataset when the copy is ticked and none is chosen", async () => {
+    const { api } = renderApp(PAGE, routes());
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Add this run to a dataset" }));
+    await screen.findByLabelText("Dataset");
+    fireEvent.click(submitButton());
+    await screen.findByText("Choose a dataset.");
+    expect(api.requestsTo(SUBMIT)).toHaveLength(0);
+  });
+
+  it("reads the queue again after a 404, so its counts are not stale", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({ [SUBMIT]: () => new ApiFailure(404, "not_found", "annotation item not found") }),
+    );
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    const reads = api.requestsTo("GET /annotation-queues/{queue_id}").length;
+    fireEvent.click(submitButton());
+    await screen.findByRole("button", { name: "Next item" });
+    await waitFor(() =>
+      expect(api.requestsTo("GET /annotation-queues/{queue_id}").length).toBeGreaterThan(reads),
+    );
   });
 
   it("renews the reservation by reserving again", async () => {
@@ -746,7 +795,10 @@ describe("the review loop", () => {
     await screen.findByText("project is gone");
     await screen.findByText(/can only be skipped/);
     expect(submitButton().getAttribute("aria-disabled")).toBe("true");
+    // Answered in full, so nothing but the unreadable target can refuse this Submit.
+    fireEvent.change(await quality(), { target: { value: "1" } });
     fireEvent.click(submitButton());
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(api.requestsTo(SUBMIT)).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     await waitFor(() => expect(api.requestsTo(SUBMIT)).toHaveLength(1));
@@ -787,12 +839,13 @@ describe("the review loop", () => {
         PAGE,
         routes({
           "GET /runs/{run_id}": () =>
-            runDetail({ status: "pending", end_time: null, latency_ms: null }),
+            runDetail({ status: "pending", end_time: null, latency_ms: 1234 }),
         }),
       );
       await screen.findByText("running");
       const facts = screen.getByText("Duration").parentElement;
       expect(facts?.textContent).toContain("-");
+      expect(facts?.textContent).not.toContain("1.2");
       await waitFor(() => expect(api.requestsTo("GET /runs/{run_id}").length).toBeGreaterThan(1), {
         timeout: 8000,
       });
@@ -858,6 +911,9 @@ describe("the review loop", () => {
     await screen.findByText(/the whole/);
     expect(api.requestsTo("GET /runs/{run_id}/payloads/{field}")[0]?.path).toBe(
       `/runs/${RUN_ID}/payloads/inputs`,
+    );
+    expect(api.requestsTo("GET /runs/{run_id}/payloads/{field}")[0]?.query.get("trace_id")).toBe(
+      TRACE_ID,
     );
   });
 
