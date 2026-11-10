@@ -710,6 +710,113 @@ describe("picking and shaping the comparison", () => {
     });
   });
 
+  describe("the next page, under the filter", () => {
+    const EVEN_ID = "00000000-0000-4000-8000-0000000000e";
+    /** `count` rows, the first `worse` of them worse; every page but `lastPage` has a next. */
+    const pageOf = (page: number, count: number, worse: number, lastPage: number) =>
+      compareReply(
+        Array.from({ length: count }, (_, index) => {
+          const id = `${EVEN_ID}${String(page * 100 + index).padStart(3, "0")}`;
+          const second = index < worse ? [run(0.5)] : [run(1)];
+          return comparisonRow([run(1)], {
+            example_id: id,
+            results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: second },
+          });
+        }),
+        { next_cursor: page < lastPage ? `page-${page + 1}` : null },
+      );
+    const loadedCount = () =>
+      within(screen.getByRole("region", { name: "Results" })).getAllByRole("status")[0]
+        ?.textContent;
+    const answer =
+      (count: number, worse: number, lastPage: number) => (request: { body: unknown }) => {
+        const cursor = (request.body as { cursor?: string | null }).cursor;
+        return pageOf(cursor ? Number(cursor.slice(5)) : 0, count, worse, lastPage);
+      };
+
+    it("does not walk the pages after a scroll, however few rows the filter keeps", async () => {
+      const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": answer(30, 14, 9) }));
+      const table = await screen.findByRole("table", { name: "Comparison" });
+      await within(table).findAllByText(/worse/);
+      fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+      await waitFor(() => expect(loadedCount()).toContain("14 of 30 loaded rows"));
+      const scroller = table.parentElement as HTMLElement;
+      act(() => {
+        scroller.scrollTop = 44;
+        fireEvent.scroll(scroller);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
+      expect(screen.queryByText("More below")).toBeNull();
+    });
+
+    it("loads the next page only from Load more rows, when the kept rows fit in view", async () => {
+      const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": answer(30, 2, 1) }));
+      const table = await screen.findByRole("table", { name: "Comparison" });
+      await within(table).findAllByText(/worse/);
+      fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+      const more = await screen.findByRole("button", { name: "Load more rows" });
+      expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
+      expect(screen.queryByText("More below")).toBeNull();
+      more.focus();
+      fireEvent.click(more);
+      await waitFor(() =>
+        expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+          cursor: "page-1",
+        }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Load more rows" })).toBeNull(),
+      );
+      expect(loadedCount()).toContain("4 of 60 loaded rows");
+      // That was the last page, so the button went away and focus went to one that stayed.
+      expect(document.activeElement?.textContent).toBe("Refresh");
+    });
+
+    it("offers Load more rows when no loaded row is worse, and keeps it in place", async () => {
+      const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": answer(30, 0, 2) }));
+      await screen.findByRole("table", { name: "Comparison" });
+      fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+      await screen.findByText("No loaded row is worse than the baseline");
+      const more = screen.getByRole("button", { name: "Load more rows" });
+      fireEvent.click(more);
+      await waitFor(() =>
+        expect(
+          api
+            .requestsTo("POST /experiments/compare")
+            .map((call) => (call.body as { cursor?: string | null }).cursor),
+        ).toContain("page-1"),
+      );
+      expect(await screen.findByRole("button", { name: "Load more rows" })).toBe(more);
+    });
+
+    it("goes back to loading on scroll when the filter is turned off", async () => {
+      const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": answer(30, 2, 1) }));
+      const table = await screen.findByRole("table", { name: "Comparison" });
+      await within(table).findAllByText(/worse/);
+      fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+      await screen.findByRole("button", { name: "Load more rows" });
+      fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Load more rows" })).toBeNull(),
+      );
+      const scroller = table.parentElement as HTMLElement;
+      act(() => {
+        scroller.scrollTop = 44 * 20;
+        fireEvent.scroll(scroller);
+      });
+      await waitFor(() =>
+        expect(
+          api
+            .requestsTo("POST /experiments/compare")
+            .some((call) => (call.body as { cursor?: string | null }).cursor === "page-1"),
+        ).toBe(true),
+      );
+    });
+  });
+
   it("filters loaded rows to the worse ones and says it covers only those", async () => {
     renderApp(
       BOTH,

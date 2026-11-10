@@ -601,6 +601,10 @@ function ComparisonView({
   const retrying = useRetryFocus(!comparison.isFetching, () => firstControl(results.current));
   const allKeys = useAllFeedbackKeys(workspaceId, ids, keys.length > 0);
   const retryingKeys = useRetryFocus(!allKeys.isFetching, () => firstControl(results.current));
+  const pressedLoadMore = useRetryFocus(
+    !comparison.isFetchingNextPage,
+    () => refreshButton.current,
+  );
   // What was on offer when a key was last turned off, until the read above has answered.
   const [keptKeys, setKeptKeys] = useState<{ ids: string[]; keys: string[] }>({ ids, keys: [] });
 
@@ -793,7 +797,9 @@ function ComparisonView({
                 minWidth={minWidth}
                 sort={sort}
                 onSort={toggleSort}
-                hasMore={comparison.hasNextPage}
+                // The filter's rows do not grow as pages arrive, so a table loading on its
+                // own would walk every page: the filter has Load more rows instead.
+                hasMore={!worseOnly && comparison.hasNextPage}
                 loadingMore={comparison.isFetchingNextPage}
                 onLoadMore={comparison.isFetchNextPageError ? undefined : comparison.fetchNextPage}
                 listKey={[worseOnly, sort?.field, sort?.direction].join(",")}
@@ -801,17 +807,7 @@ function ComparisonView({
             </div>
           ) : (
             <StateView kind="empty" title="No loaded row is worse than the baseline">
-              {comparison.hasNextPage ? (
-                <Button
-                  onClick={() => void comparison.fetchNextPage()}
-                  aria-disabled={comparison.isFetchingNextPage}
-                  className="-ml-2.5"
-                >
-                  Load more rows
-                </Button>
-              ) : (
-                <p>Clear the filter to see every row.</p>
-              )}
+              <p>Clear the filter to see every row.</p>
             </StateView>
           )
         ) : comparison.isPending ? (
@@ -835,6 +831,21 @@ function ComparisonView({
             <p>No example has a run in these experiments so far.</p>
           </StateView>
         )}
+        {hasRows && worseOnly && comparison.hasNextPage ? (
+          <div className="px-5">
+            <Button
+              aria-disabled={comparison.isFetchingNextPage}
+              onClick={pressedLoadMore(() => {
+                if (!comparison.isFetchingNextPage) {
+                  void comparison.fetchNextPage();
+                }
+              })}
+              className="-ml-2.5"
+            >
+              {comparison.isFetchingNextPage ? "Loading more ..." : "Load more rows"}
+            </Button>
+          </div>
+        ) : null}
       </section>
       {openResult ? (
         <ResultDialog
