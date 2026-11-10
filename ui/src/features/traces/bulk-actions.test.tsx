@@ -257,6 +257,17 @@ describe("a trace without a root", () => {
     expect(screen.getByText("Traces without a root cannot be selected.")).toBeTruthy();
   });
 
+  it("cannot be ticked when its root never came", async () => {
+    await start([], listed([rootlessTrace(run({ name: "head" }), { root_state: "absent" })]));
+
+    const headBox = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: /^Select head: not available, no root received$/,
+    });
+
+    expect(headBox.disabled).toBe(true);
+    expect(headBox.checked).toBe(false);
+  });
+
   it("leaves the list when only the rooted row beside it was ticked", async () => {
     const rooted = run({ name: "rooted" });
     const head = run({ name: "head" });

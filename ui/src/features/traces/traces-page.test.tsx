@@ -388,6 +388,24 @@ describe("what queryTraces says of a trace", () => {
     expect(screen.queryByText("ok")).toBeNull();
   });
 
+  it("reads the latency of a trace whose root never came as unknown, never -", async () => {
+    renderApp(
+      TRACES,
+      traces([
+        rootlessTrace(run({ name: "orphan" }), {
+          root_state: "absent",
+          status: null,
+          latency_ms: null,
+        }),
+      ]),
+    );
+
+    await screen.findByRole("link", { name: "orphan" });
+
+    const cells = await cellsOf("orphan");
+    expect(cells[3]).toBe("unknown");
+  });
+
   it("reads failed runs in accent beside unknown", async () => {
     renderApp(
       TRACES,
