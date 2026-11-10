@@ -115,11 +115,12 @@ function HeaderCell<Row>({
 /**
  * Values sit above the stretched link, so a tooltip shows and text can be selected. A
  * click on one still opens the row, unless it ended a selection. A keyboard has the link.
- * A control in the row, such as a button, keeps its click to itself.
+ * A control in the row, such as a button or a checkbox, keeps its click to itself.
  */
 function openRowFromValue(event: MouseEvent<HTMLDivElement>): void {
   const link = event.currentTarget.querySelector("a");
-  const onControl = event.target instanceof Element && event.target.closest("a, button") !== null;
+  const onControl =
+    event.target instanceof Element && event.target.closest("a, button, input, label") !== null;
   if (link && !onControl && window.getSelection()?.isCollapsed !== false) {
     link.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
   }

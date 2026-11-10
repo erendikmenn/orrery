@@ -224,6 +224,28 @@ describe("a row that opens something", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  it("leaves a click on a checkbox or its label in the row to that control", () => {
+    const withCheckbox: DataColumn<Item>[] = [
+      ...LINKED,
+      {
+        id: "pick",
+        header: "Pick",
+        cell: () => (
+          <label>
+            Pick me
+            <input type="checkbox" />
+          </label>
+        ),
+      },
+    ];
+    renderTable(items(1), { columns: withCheckbox });
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Pick me" }));
+    fireEvent.click(screen.getByText("Pick me"));
+
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("does not open when the click ends a text selection", () => {
     vi.spyOn(window, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
     renderTable(items(1), { columns: LINKED });
