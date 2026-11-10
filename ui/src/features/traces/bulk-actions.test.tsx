@@ -225,7 +225,7 @@ describe("a form and the list behind it", () => {
 
     await rereadWithoutTheRow(app, empty);
 
-    expect(within(dialog).getByText(/1 run/)).toBeTruthy();
+    expect(within(dialog).getByText(/The run becomes one example/)).toBeTruthy();
     submit(dialog, "Add to dataset");
     await screen.findByText(/as version/);
     expect(app.api.requestsTo(FROM_RUNS)[0]?.body).toEqual({
@@ -325,6 +325,18 @@ describe("Add to dataset", () => {
     expect(invalidate).toHaveBeenCalledWith(
       expect.objectContaining({ queryKey: [WORKSPACE_ID, "datasets"] }),
     );
+  });
+
+  it("speaks of one run as one run", async () => {
+    await start([run({ name: "one" })]);
+    tick("one");
+
+    const dialog = await openDialog("Add to dataset");
+
+    expect(
+      within(dialog).getByText(/^The run becomes one example, in one new version\.$/),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Each of the/)).toBeNull();
   });
 
   it("asks for a dataset, and sends nothing, when none is chosen", async () => {

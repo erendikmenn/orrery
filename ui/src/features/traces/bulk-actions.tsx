@@ -285,7 +285,10 @@ function AddToDatasetDialog({
       onSubmit={submit}
       onClose={onClose}
     >
-      <p>Each of the {runsWord(runs.length)} becomes one example, in one new version.</p>
+      <p>
+        {runs.length === 1 ? "The run becomes" : `Each of the ${runsWord(runs.length)} becomes`} one
+        example, in one new version.
+      </p>
       {running > 0 ? (
         <p className="text-muted">
           {runsWord(running)} still running: an example keeps only what has arrived so far.
