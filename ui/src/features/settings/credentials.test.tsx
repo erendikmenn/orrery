@@ -1579,6 +1579,83 @@ describe("deleting a credential", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "New credential" }));
   });
 
+  it("links the running experiments the 409 names", async () => {
+    const ids = ["00000000-0000-4000-8000-00000000f101", "00000000-0000-4000-8000-00000000f102"];
+    const { api } = renderApp(
+      PAGE,
+      withItems(items, {
+        [DELETE]: () =>
+          new ApiFailure(409, "conflict", "still used", { details: { experiment_ids: ids } }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this credential?" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete credential" }));
+
+    await within(dialog).findByRole("alert");
+    for (const id of ids) {
+      const link = within(dialog).getByRole("link", { name: id });
+      expect(link.getAttribute("href")).toBe(`/w/${WORKSPACE_ID}/experiments/${id}`);
+    }
+    expect(api.requestsTo(DELETE)).toHaveLength(1);
+  });
+
+  it("does not list experiments for a 409 that names none", async () => {
+    renderApp(
+      PAGE,
+      withItems(items, {
+        [DELETE]: () => new ApiFailure(409, "conflict", "an evaluator uses this credential"),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this credential?" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete credential" }));
+
+    await within(dialog).findByRole("alert");
+    expect(within(dialog).queryByRole("link")).toBeNull();
+  });
+
+  it("does not take a failure's details for a list of experiments", async () => {
+    renderApp(
+      PAGE,
+      withItems(items, {
+        [DELETE]: () =>
+          new ApiFailure(500, "internal", "broken", { details: { experiment_ids: ["nope"] } }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this credential?" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete credential" }));
+
+    await within(dialog).findByRole("alert");
+    expect(within(dialog).queryByRole("link", { name: "nope" })).toBeNull();
+  });
+
+  it("says when the ten it lists may not be all of them", async () => {
+    const ids = Array.from(
+      { length: 10 },
+      (_, index) => `00000000-0000-4000-8000-00000000f1${String(index).padStart(2, "0")}`,
+    );
+    renderApp(
+      PAGE,
+      withItems(items, {
+        [DELETE]: () =>
+          new ApiFailure(409, "conflict", "still used", { details: { experiment_ids: ids } }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this credential?" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete credential" }));
+
+    expect(
+      await within(dialog).findByText("The first ten of the running experiments that use it:"),
+    ).toBeTruthy();
+  });
+
   it("says a live evaluator or running experiment uses it, and offers no retry", async () => {
     const { api } = renderApp(
       PAGE,

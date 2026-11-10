@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { useCallback, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
-import { Button } from "../../design/button.tsx";
+import { Button, STANDALONE_LINK } from "../../design/button.tsx";
 import { DataTable, type DataColumn } from "../../design/data-table.tsx";
 import { ConfirmDialog } from "../../design/dialog.tsx";
 import { MISSING, formatTokens } from "../../design/format.ts";
@@ -98,10 +98,19 @@ function credentialColumns(
   ];
 }
 
-/**
- * A 409 here means something still uses the credential. docs/ui.md section 7.8. When
- * campaign/decisions lands, its `details.experiment_ids` are linked from this failure.
- */
+/** The running experiments the server names on a delete it refused: up to ten of them. */
+function blockingExperiments(error: unknown): string[] {
+  if (!(error instanceof ApiError) || error.status !== 409) {
+    return [];
+  }
+  const ids = error.details?.experiment_ids;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
+
+/** The 10 of `details.experiment_ids`: at that length there may be more. */
+const BLOCKERS_SHOWN = 10;
+
+/** A 409 here means something still uses the credential. docs/ui.md section 7.8. */
 function deleteFailure(error: unknown): unknown {
   if (error instanceof ApiError && error.status === 409) {
     return new ApiError(
@@ -183,6 +192,7 @@ function CredentialsScreen({ workspaceId }: { workspaceId: string }) {
     },
   });
 
+  const blockers = blockingExperiments(remove.error);
   const items = credentials.data?.items;
   // When the list was read, so the times do not move between renders.
   const now = credentials.dataUpdatedAt;
@@ -271,6 +281,28 @@ function CredentialsScreen({ workspaceId }: { workspaceId: string }) {
             <span className="font-medium">{deleting.name}</span> and its stored key are removed for
             good. This is refused while a live evaluator or a running experiment uses it.
           </p>
+          {blockers.length > 0 ? (
+            <div className="flex flex-col">
+              <p>
+                {blockers.length >= BLOCKERS_SHOWN
+                  ? "The first ten of the running experiments that use it:"
+                  : "Running experiments that use it:"}
+              </p>
+              <ul>
+                {blockers.map((id) => (
+                  <li key={id}>
+                    <Link
+                      to="/w/$workspaceId/experiments/$experimentId"
+                      params={{ workspaceId, experimentId: id }}
+                      className={STANDALONE_LINK}
+                    >
+                      <MonoValue>{id}</MonoValue>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </ConfirmDialog>
       ) : null}
     </SettingsFrame>
