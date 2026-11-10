@@ -909,7 +909,7 @@ test("quality: a rule made in the form evaluates a trace sent after it", { skip 
       return Number(await succeeded()) >= 1;
     },
     "the rule's job succeeds",
-    120_000,
+    150_000, // A row visible after the fresh scan waits for the settle scan: 120 s and a tick (ADR 0016).
   );
 
   // The score the page counted is one the SDK reads off the run.
