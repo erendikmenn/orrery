@@ -1,11 +1,11 @@
-import type { QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { DATASET_ID, dataset } from "../../test/dataset-fixtures.ts";
-import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import { ApiFailure, type FakeRoutes, fakeApi } from "../../test/fake-api.ts";
 import {
   OTHER_PROJECT_ID,
   PROJECT_ID,
@@ -17,7 +17,8 @@ import {
 import { giveElementsASize } from "../../test/layout.ts";
 import { QUEUE_ID, queue, runItem } from "../../test/queue-fixtures.ts";
 import { renderApp } from "../../test/render-app.tsx";
-import { parseLimit, selectionRefusal } from "./bulk-actions.tsx";
+import { BulkActions, parseLimit, selectionRefusal, useBulkSelection } from "./bulk-actions.tsx";
+import { rowFromRun } from "./trace-row.ts";
 
 type RunQuery = components["schemas"]["RunQuery"];
 type RunSummary = components["schemas"]["RunSummary"];
@@ -179,6 +180,31 @@ describe("the Select toggle", () => {
     tick("one");
 
     expect(router.state.location.pathname).toBe(TRACES);
+  });
+
+  it("is only pressable as Add to dataset with something to add", async () => {
+    await start([run({ name: "one" })]);
+
+    expect(button("Add to dataset").getAttribute("aria-disabled")).toBe("true");
+    tick("one");
+    expect(button("Add to dataset").getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("hides the actions while the table has no rows, even with Select on", async () => {
+    const row = run({ name: "one" });
+    const { router } = await start([row], {
+      "POST /runs/query": (request) => ({
+        items: (request.body as RunQuery).search === "none" ? [] : [row],
+        next_cursor: null,
+      }),
+    });
+    expect(button("Add to dataset")).toBeTruthy();
+
+    router.history.push(`${TRACES}?q=none`);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Add to dataset" })).toBeNull(),
+    );
   });
 
   it("drops a ticked row that a change of filter takes out of the list", async () => {
@@ -357,6 +383,93 @@ describe("Add to dataset", () => {
     expect(await within(dialog).findByText("Choose a dataset.")).toBeTruthy();
     await onlyTheFieldComplains(dialog);
     expect(api.requestsTo(FROM_RUNS)).toHaveLength(0);
+  });
+
+  it("clears the note when a box is ticked, because it spoke of the last action", async () => {
+    await start([run({ name: "one" })]);
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+    submit(dialog, "Add to dataset");
+    await screen.findByText(/as version/);
+
+    tick("one");
+
+    expect(screen.queryByText(/as version/)).toBeNull();
+  });
+
+  it("clears the note when the review queue form opens", async () => {
+    await start([run({ name: "one" })]);
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+    submit(dialog, "Add to dataset");
+    await screen.findByText(/as version/);
+
+    await openDialog("Add to review queue");
+
+    expect(screen.queryByText(/as version/)).toBeNull();
+  });
+
+  it("takes the 'choose a dataset' message away once one is chosen", async () => {
+    await start([run({ name: "one" })]);
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await screen.findByRole("combobox", { name: "Dataset" });
+    submit(dialog, "Add to dataset");
+    expect(await within(dialog).findByText("Choose a dataset.")).toBeTruthy();
+
+    await choose("Dataset", DATASET_ID);
+
+    expect(within(dialog).queryByText("Choose a dataset.")).toBeNull();
+  });
+
+  it("moves focus to the submit button when Try again goes away", async () => {
+    let attempts = 0;
+    await start([run({ name: "one" })], {
+      [FROM_RUNS]: () => {
+        attempts += 1;
+        return attempts === 1
+          ? new ApiFailure(500, "internal_error", "it broke")
+          : new Promise(() => {});
+      },
+    });
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+    submit(dialog, "Add to dataset");
+    const again = await within(dialog).findByRole("button", { name: "Try again" });
+    again.focus();
+
+    fireEvent.click(again);
+
+    await within(dialog).findByRole("button", { name: "Adding ..." });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Adding ..." }));
+  });
+
+  it("warns only about the runs still running", async () => {
+    await start([
+      run({ name: "open", status: "pending", end_time: null, latency_ms: null }),
+      run({ name: "done" }),
+    ]);
+    tick("open");
+    tick("done");
+
+    const dialog = await openDialog("Add to dataset");
+
+    expect(
+      within(dialog).getByText(/^1 run still running: an example keeps only what has arrived/),
+    ).toBeTruthy();
+  });
+
+  it("gives no warning when every selected run has finished", async () => {
+    await start([run({ name: "one" }), run({ name: "two" })]);
+    tick("one");
+    tick("two");
+
+    const dialog = await openDialog("Add to dataset");
+
+    expect(within(dialog).queryByText(/still running/)).toBeNull();
   });
 
   it("says when some of the runs are still running", async () => {
@@ -607,6 +720,101 @@ describe("Add to review queue", () => {
     await screen.findByRole("link", { name: "support answers" });
     const sent = api.requestsTo(QUEUE_ITEMS)[0]?.body as { run_filter: RunQuery };
     expect(sent.run_filter.root_only).toBe(false);
+  });
+
+  it("takes the limit's message away once the field changes", async () => {
+    await start([run()]);
+    const dialog = await openDialog("Add to review queue");
+    await choose("Review queue", QUEUE_ID);
+    const field = within(dialog).getByRole("textbox", { name: /At most/ });
+    fireEvent.change(field, { target: { value: "1001" } });
+    submit(dialog, "Add to review queue");
+    expect(await within(dialog).findByText("Enter a whole number from 1 to 1,000.")).toBeTruthy();
+
+    fireEvent.change(field, { target: { value: "10" } });
+
+    expect(within(dialog).queryByText("Enter a whole number from 1 to 1,000.")).toBeNull();
+  });
+
+  it("takes the 'choose a review queue' message away once one is chosen", async () => {
+    await start([run()]);
+    const dialog = await openDialog("Add to review queue");
+    await screen.findByRole("combobox", { name: "Review queue" });
+    submit(dialog, "Add to review queue");
+    expect(await within(dialog).findByText("Choose a review queue.")).toBeTruthy();
+
+    await choose("Review queue", QUEUE_ID);
+
+    expect(within(dialog).queryByText("Choose a review queue.")).toBeNull();
+  });
+
+  it("explains why a selection over 1,000 cannot be sent and keeps its radio off", async () => {
+    const rows = Array.from({ length: 1001 }, () => rowFromRun(run()));
+    vi.stubGlobal("fetch", fakeApi(routes([])).fetch);
+    const queryClient = new QueryClient();
+    function Harness() {
+      const bulk = useBulkSelection("scope");
+      return (
+        <QueryClientProvider client={queryClient}>
+          <button type="button" onClick={() => rows.forEach((row) => bulk.toggleRow(row.id))}>
+            all
+          </button>
+          <BulkActions
+            workspaceId={WORKSPACE_ID}
+            bulk={bulk}
+            rows={rows}
+            shown
+            matching={() => {
+              throw new Error("not asked for");
+            }}
+          />
+        </QueryClientProvider>
+      );
+    }
+    render(<Harness />);
+
+    press("all");
+    expect(screen.getByText("selected").textContent).toBe("1,001 selected");
+    const dialog = await openDialog("Add to review queue");
+
+    const radio = within(dialog).getByRole("radio", {
+      name: "The 1,001 runs selected",
+    }) as HTMLInputElement;
+    expect(radio.disabled).toBe(true);
+    expect(radio.checked).toBe(false);
+    expect(
+      (within(dialog).getByRole("radio", { name: "All matching" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(within(dialog).getByText("That is 1,001 runs. Select at most 1,000.")).toBeTruthy();
+  });
+
+  it("does not use the previous list's window for a query still being read", async () => {
+    const { api, router } = await start([run({ name: "one" })], {
+      "POST /runs/query": (request) => {
+        const { from, to } = (request.body as RunQuery).time_range;
+        const width = new Date(to).getTime() - new Date(from).getTime();
+        return width < 2 * 3_600_000
+          ? new Promise(() => {})
+          : { items: [run({ name: "one" })], next_cursor: null };
+      },
+    });
+
+    await act(async () => {
+      await router.navigate({ href: `${TRACES}?range=1h` });
+    });
+    await waitFor(() =>
+      expect(api.requestsTo("POST /runs/query").length).toBeGreaterThanOrEqual(2),
+    );
+
+    const dialog = await openDialog("Add to review queue");
+    await choose("Review queue", QUEUE_ID);
+    submit(dialog, "Add to review queue");
+    await screen.findByRole("link", { name: "support answers" });
+
+    const body = api.requestsTo(QUEUE_ITEMS)[0]?.body as { run_filter: RunQuery };
+    const sent = body.run_filter;
+    const width = new Date(sent.time_range.to).getTime() - new Date(sent.time_range.from).getTime();
+    expect(width).toBe(3_600_000);
   });
 
   it("says when the limit was reached, because more may match", async () => {
