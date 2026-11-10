@@ -1,5 +1,6 @@
 import { authHeaders } from "./auth.ts";
 import { apiErrorFrom, noResponseError } from "./errors.ts";
+import { bodyText } from "./json-text.ts";
 import type { paths } from "./schema.gen.ts";
 
 const BASE = "/api/v1";
@@ -110,7 +111,7 @@ async function send<Result>(
     response = await fetch(buildUrl(path, options), {
       method: method.toUpperCase(),
       headers,
-      body: hasBody ? JSON.stringify(options.body) : undefined,
+      body: hasBody ? bodyText(options.body) : undefined,
       signal: options.signal,
     });
   } catch (error) {
@@ -151,9 +152,9 @@ type BlobCall = <P extends PathOf<"get">>(
 
 export type ApiClient = {
   get: Call<"get">;
-  /** The body as text, which the lossless parser reads. docs/ui.md section 4.7. */
+  /** The body as text, so its numbers keep their digits: json-text.ts, docs/ui.md section 4.7. */
   getText: TextCall;
-  /** The body as bytes, for an attachment. docs/ui.md section 4.4. */
+  /** The body as bytes, for an attachment or a download. docs/ui.md section 4.4. */
   getBlob: BlobCall;
   post: Call<"post">;
   put: Call<"put">;

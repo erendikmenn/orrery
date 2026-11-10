@@ -3,8 +3,15 @@ import type { ReactNode } from "react";
 import { MISSING, formatRelative, formatUntil } from "./format.ts";
 
 /** Data: tokens, durations, costs, ids. */
-export function MonoValue({ children }: { children: ReactNode }) {
-  return <span className="font-mono text-label">{children}</span>;
+export function MonoValue({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  /** Extra text for the value, such as its cut in a narrow cell. */
+  className?: string;
+}) {
+  return <span className={`font-mono text-label ${className}`}>{children}</span>;
 }
 
 /** A relative time that carries the exact value of the API. */

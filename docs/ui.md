@@ -14,13 +14,19 @@ screen is still to come exists, and says so.
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
-| Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
+| Traces and the runs view ([section 7.3](#73-traces)), with its time range control, polling and bulk actions: Select, Add to dataset, Add to review queue | Built |
 | Workspace settings ([section 7.8](#78-workspace-settings)) | Built: General, API keys, Provider credentials, Feedback keys, Model prices, Jobs and the page of one job |
 | Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
 | Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
 | Threads ([section 7.5](#75-threads)): the list with search and range, and a thread's page with its summary, turns, feedback and review-queue action | Built |
 | Stats ([section 7.6](#76-stats)): the totals, the charts on one time axis with the reader of one interval, and the feedback tables | Built |
 | Feedback ([section 7.7](#77-feedback)): the project list with its key and source filters, one entry with its edit and delete, and the add and edit form the step panel and the thread page share | Built |
+| Datasets ([section 7.9](#79-datasets)): datasets, examples, versions, tags, import, the example editor | Built |
+| Evaluators ([section 7.10](#710-evaluators)): the list, the judge and code form, saving as a revision, reading earlier revisions, the rules of an evaluator, delete, and the test action | Built |
+| Rules ([section 7.11](#711-rules)): the list, the form with the Traces filter fields, a rule's page with its statistics, backfill, edit and delete | Built |
+| Experiments ([section 7.12](#712-experiments)): the list with its dataset filter, the form that starts one on orrery's runner, an experiment's page with its progress, per-example results, cancel, retry and delete | Built |
+| Comparison ([section 7.13](#713-comparison)): the band of aggregates, one row per example with outputs and scores against the baseline, picking and removing experiments | Built |
+| Review queues ([section 7.14](#714-review-queues)): the list, a queue's counts, rubric and items, the form with its rubric from feedback configs, editing, removing items, deleting, and the review loop with reserve, score, skip, copy to a dataset and renew | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -348,7 +354,7 @@ file is committed. `pnpm --dir ui api:types` regenerates it, and `just lint` run
 
 ```
 ui/src/
-  api/         schema.gen.ts, client, errors, auth, the JSON tokenizer
+  api/         schema.gen.ts, client, errors, auth, json-text (the JSON tokenizer), json-lossless (its lines for the viewer)
   design/      tokens.css, primitives (DataTable, StateView, TimeRange)
   features/    one folder per screen in section 7, with its typed search params
   router.tsx   the route tree
@@ -482,8 +488,13 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   them. So run detail and payload responses are read as text and handled by a small
   tokenizer that keeps each number's source text. JSON the user edits is sent as
   typed after that tokenizer validates it, never re-serialized through `JSON.parse`.
-- **Off the main thread.** Tokenizing and pretty-printing run in a Web Worker. The
-  viewer virtualizes its lines and expands lazily.
+  It takes what the server stores: 1,000 levels of nesting (`MAX_DEPTH` in
+  `crates/orrery-core/src/json.rs`), a little more for a response's own wrapping, and
+  strings of any length, which it scans without a regular expression.
+- **Off the main thread.** Tokenizing and pretty-printing a run's payloads run in a Web
+  Worker, with the one tokenizer in `api/json-text.ts`; the datasets and evaluator screens
+  tokenize what their forms hold on the main thread. The viewer virtualizes its lines and
+  expands lazily.
 - **Text only.** Payload strings are rendered as text. Markdown or HTML in a
   payload is never interpreted: a trace holds whatever an agent or a user wrote.
 
@@ -574,9 +585,16 @@ runs view, a filter the server refuses, the theme choice across a reload with th
 loaded from this origin, phone width with Menu and no sideways scroll, the Projects
 screen by keyboard alone at 360 px in both themes (create, a taken name, rename and
 delete, with the focus ring read from the page), Feedback by keyboard alone at 360 px in both themes against the real API (a categorical score, a free-text value, a refused field and the button it moves, an edit and a delete, an error entry's word, a row opened from another value, a Target link's own ring, the open row's `aria-current`, and a comment-only edit of a score outside its key's bounds), Threads by keyboard alone at 360 px in both themes on real threads (a free-text id with a slash and a space through the route and the API, turns in start order, a failed turn, an open turn that reads running, feedback added by keyboard), sign-in with a
-good and a bad key, a key refused later, and workspace settings: general, keys,
+good and a bad key, a key refused later, workspace settings: general, keys,
 credentials, feedback keys, model prices, and a queued job listed, cancelled and retried
-on its page, with no worker running. It also reads the headers, the caching
+on its page with no worker taking it (the local process supervises a worker for
+evaluators and experiments only, so a credential check stays queued for the test), and
+the datasets screens: a dataset made through the UI, examples added and edited with
+their digits kept, versions and tags, an older version read-only, and phone width by
+keyboard in both themes, and the evaluator screens: a code evaluator made through the
+form with refused definitions and a taken name marked where they were typed, saved as
+a revision with the earlier one read-only, tested on a real run by the worker that
+process supervises, and deleted; and phone width by keyboard in both themes. It also reads the headers, the caching
 and the font and licence files from the binary. Every page fails on a request to
 another origin, a content security policy report or a script error.
 `ui_browser_admin.test.mjs` adds, with data made through the API and the SDK, every
@@ -586,6 +604,17 @@ works and then stops, a credential tested directly and through a worker, every f
 type with a rubric holding a key, a job in each state, with a worker token standing in for
 a worker, and the next page of a long list of prices or jobs, which waits for the reader. Screenshots of both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
 Chromium.
+
+`ui_browser_quality.test.mjs` adds, in a workspace of its own with data made through the
+real API and SDK: every screen of Traces, datasets, evaluators, rules, experiments, the
+comparison and review queues in both themes and at both widths, each with no sideways
+scroll, a focus ring on each tab stop, 44 px targets at phone width and only the colours
+of section 2.2; a workspace's empty states and an unknown id's not-found page; runs from
+Traces carried through a dataset and an experiment over it to a comparison with an SDK
+experiment; a rule evaluating a trace sent after it; a review whose feedback the SDK
+reads and whose run is copied to a dataset; a judge tested against a provider local to
+the test; what a URL names across a reload and back; and reads and a write with an API
+key.
 
 ## 6. Shared states
 
@@ -724,6 +753,9 @@ selection, or "all matching" through `run_filter` and `max_items`.
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not
   move under them. Refresh returns to the top with one fresh page, and polling resumes.
+  Select holds the rows the same way while it is on, so a press cannot land on the
+  row a poll or a returning connection just moved there: Refresh takes over, and
+  polling resumes once Select goes off.
   Coming back to a list with several pages, or reconnecting, reads nothing again.
   A next page loads when the user has scrolled near the end, however tall the window.
   Only a first page too short to fill the view loads the next one by itself, because
@@ -731,6 +763,17 @@ selection, or "all matching" through `run_filter` and `max_items`.
 - Large data: virtualized rows. Previews are not columns: they are up to 2,048
   characters each. After the merge, a trace can change position, project and start
   time when its root arrives, so a refreshed page is deduplicated by `trace_id`.
+
+**What the plan left open.** Only a ticked row still in the list counts, so what is sent
+is something the reader can see and untick; turning Select off forgets the ticks. A form
+keeps the runs it opened with, so a list read again behind it cannot change what it
+sends or leave it with nothing to send. The
+ticks live in the page and not the URL, because a link cannot carry 1,000 ids. Add to
+dataset copies an open run as it stands and says so first. Add to review queue starts on
+the selection when there is one. All matching sends the list's own query over the window
+its rows were read from, in its order, and its limit is 1 to 1,000. There is no total
+([L2](#92-limits-inside-served-screens)), so a result that reaches the limit says more
+may match. A result names how many runs landed and links to where they went.
 
 **Unmerged API.** The default view moves to `queryTraces`, see section 8. Until then a
 trace without a root is not in this list.
@@ -1071,6 +1114,13 @@ link to the latest. Every write creates a new version, and the form says so. The
 
 Pasted JSON or JSONL import is client-side: batches of at most 1,000 examples and
 under 1 MiB, each making one version. The form says how many versions that will be.
+While batches remain, the dialog cannot be dismissed and offers Stop after this batch,
+because a batch on its way cannot be called back; it then says what landed and Add the
+rest goes on from the next one. Leaving the page stops it the same way.
+
+A version's row names its tags as text, because rows have one height. Each tag is a
+link that reads it, with Remove beside it, in a list above the table, which also makes
+`tag` reachable from the screen.
 
 **States.**
 
@@ -1108,7 +1158,11 @@ under 1 MiB, each making one version. The form says how many versions that will 
   the template grammar.
 - **Test** picks a run and calls `testEvaluator` with `wait_seconds: 30`. A 200 shows
   `result.feedback`. A 202 polls `getJob`. A judge's test is a real, charged model
-  call, and the button says so. Nothing is stored as feedback.
+  call, and the button says so. Nothing is stored as feedback. The picker lists root
+  runs of a tracing project (Every run also lists the ones inside a trace), by project,
+  range and search. The evaluator's page tests the stored definition by `evaluator_id`,
+  and is offered only on the current revision, since that is the one it runs. The form
+  tests what is typed, before it is saved, with `evaluator`.
 - Delete states that the evaluator's rules are deleted too.
 
 **States.**
@@ -1138,13 +1192,22 @@ it keeps up.
 
 The form takes target, evaluator, sampling rate, grace period, enabled, and a filter.
 It reuses the Traces filter panel without full-text search, which rules do not allow.
-A null filter means root runs only, and the form says so. It also explains that a rule
-sees runs received from now on, and that Backfill reaches past ones (at most 400 days,
-not ending in the future).
+A null filter means root runs only, and the form says so. It also explains that a
+project or dataset rule sees runs received from now on (an experiment rule sees every
+run of its experiment, past and future), and that Backfill reaches past ones (at most
+400 days, not ending in the future). A sampling rate or grace period left empty is
+refused rather than sent as the contract's default.
 
 The detail page shows jobs by status, `watermark_lag_ms`, the last tick, and the
 backfill's progress. `last_error` stays after later scans succeed, so it reads in
-accent only when `last_error_at` is later than `last_tick_at`.
+accent only while `last_error_at` is not earlier than `last_tick_at`: a scan that
+fails records both at one instant, and a later good scan moves only the tick.
+
+Creating a rule is a form on the list (`?create=true`, with `&evaluator=` when an
+evaluator's page opened it), since this screen has two routes. Rules have no sidebar
+item ([section 2.5](#25-layout)): the Evaluators list and each evaluator link here. A
+stored filter that the fields cannot write back unchanged, such as an `or`, is shown as
+stored and saved as stored, unless the user replaces it with fields.
 
 **States.**
 
@@ -1178,7 +1241,22 @@ carries outputs and feedback. Deleting an experiment is `deleteProject` on its i
 
 The form takes dataset, version or tag, splits, chat target, evaluators, repetitions
 and concurrency. Starting one spends money through the credential, and the button
-says so.
+says so, as does the dialog of Retry, which runs failed items again. `?dataset=` on the
+form chooses its dataset, as it filters the list. A name is optional, since the contract
+makes one up, and a repetition or concurrency left empty is refused rather than sent as
+the contract's default. Choosing a credential fills in its default model unless a model
+was typed, and a filled-in model follows the credential.
+
+The feedback columns of the list and of the results are the three keys with the most
+entries among what is loaded. A deleted dataset reads `deleted`, since the list has no
+dataset names and one read per visible row asks for them. Results have one line per
+run, so repetitions are numbered rather than collapsed, and each line links to its
+trace. Polling covers the experiment, and the results only until they have a first row,
+so a row does not change under the reader; after that they have a Refresh button, as
+in 7.13. When a run ends with its table still empty, the results are read once more,
+since a short run can end between two polls. The list does not poll, because it is a heavy
+read. Jobs are a link to the filtered job list, as for a rule. A head of a table that
+cannot be sorted shows all of its text on hover, as its cells do.
 
 **States.**
 
@@ -1212,21 +1290,50 @@ output, and per experiment its output and scores. The first id is the baseline, 
 score worse than the baseline reads in accent, since that is what the reader came to
 find. Each result links to its trace.
 
+The score columns are the three keys with the most entries, unless `keys` names others.
+Turning a key off narrows `feedback_keys`. The known keys are those of the compared
+experiments' aggregates and `evaluator_keys`; since `feedback_keys` narrows the aggregates
+too, while a list is named the page also reads the comparison once with no keys and
+`limit` 1, so every key stays on offer, and a failed read of that says so beside the
+toggles. A score compares as its first repetition's
+newest entry, the value its cell shows, against the baseline's first repetition's, and a
+boolean counts as 1 or 0. A score is worse by `is_lower_score_better`, and until the
+feedback configs have answered nothing reads as worse, since the direction is not known.
+It says the word beside the number, not only in colour, and a failed result says error
+beside its text. Until the feedback configs have answered, Only worse than baseline
+cannot be turned on; if they cannot be read the page says so, with Try again, and nothing
+reads as worse. A key in the `keys` list is
+percent-encoded, so one with a comma survives the URL. A link naming more than ten
+experiments is refused before any read, and offers to keep the first ten. Experiments
+come from an experiment's Compare link, then Add an experiment, which lists its dataset's
+experiments and takes effect on its Add button, since arrow keys on a closed select change
+its value. The first id stays the baseline: there is no control to change it.
+
+Only worse than baseline and sorting by a score column work on the loaded rows, and say so
+(L13). Under that filter a further page comes only from Load more rows, since the rows it
+keeps need not grow as pages arrive and loading on scroll would walk every page; when
+nothing is left to show it also offers Clear filters.
+
 **States.**
 
 - Empty: one to ten experiments must be picked. An experiment without a run for an
   example has an empty list and reads "no run".
 - Loading: standard.
-- Error: a 400 means different datasets. A 404 means an id is gone: offer to drop it.
+- Error: a 400 means different datasets, and each id can be removed. A 404 means an id is
+  gone: the answer does not say which, so the page reads each with `getExperiment` and
+  offers to drop the ones that are gone. When a Refresh fails like this with rows already
+  on screen, the rows stay with their stale note and the same offer beside them.
 - Running spans: a `pending` result reads running. While an experiment runs, the band
   polls `getExperiment` as in 7.12, and the rows have a Refresh button, so a row does
-  not change under the reader.
+  not change under the reader. A poll that fails says the band may be stale, and keeps
+  polling unless retrying cannot help, as with a 404.
 - Large data:
   - Rows are virtualized, and pages may be short, since one stops before 2,000 runs.
   - A cell may hold up to 100 repetitions: show the first, and a count that expands.
-  - `truncated` entries load through `getFeedback`.
+  - `truncated` entries load through `getFeedback`, on request, from a run's details.
   - `feedback_truncated` is stated on the page.
-  - A null `inputs_preview` means the input is offloaded or the example is gone.
+  - A null `inputs_preview` means the input is offloaded or the example is gone: Load reads
+    the example at the compared version with `getExample`, and a 404 says it is not there.
   - Phone width scrolls the table inside its wrapper.
 
 **Unmerged API.** None.
@@ -1257,8 +1364,10 @@ editable. Item counts come from `item_counts`.
 
 The reviewer's name is optional and kept per browser. Without it, the server records
 the caller (`local`, or `api-key:<key id>`). The reservation's end shows as a plain
-time. Reserving again renews it. A submitted review cannot be resubmitted; corrections
-go through feedback, and the item links to them.
+time. Reserving again renews it. Once a reservation has ended, reserving again can
+return another item or none, so a Renew says when that happened and that the answers
+typed so far were not kept. A submitted review cannot be resubmitted; corrections go
+through feedback, and the item links to them.
 
 **States.**
 
@@ -1266,11 +1375,23 @@ go through feedback, and the item links to them.
   reads "Nothing left to review".
 - Loading: standard.
 - Error: a 409 means another reviewer holds the item or it was already submitted: move
-  to the next one. A 404 means the queue, item or target project is gone. A 400 marks
-  the rubric item at fault.
+  to the next one. A 404 means the queue, item or target project is gone. A 404 for the
+  dataset a copy names keeps the answers and asks for another dataset. It is told apart
+  by its message, because the contract gives a 404 no field. A 400 marks the rubric item
+  at fault.
 - Running spans: a run still open can be reviewed, and shows as in 7.4.
 - Large data: items page oldest first, and carry ids only
   ([L7](#92-limits-inside-served-screens)). Payloads follow section 4.7.
+
+**What the plan left open.** A key whose config has gone is answered as free text. A
+reviewer's name applies from the next item, because the reservation is held under the
+name it was made with. A target that cannot be read can only be skipped, so nobody
+scores blind. A number the browser cannot read is refused, because it reports such text
+as empty. A result names how many items this visit has handled, so a second "Saved."
+reaches a screen reader. A rubric row keeps the value and score text the form has no
+control for only while it names the key that text was written for. The screen has no
+form to add items: they come from the bulk actions of Traces and the actions of a step
+and a thread (sections 7.3 to 7.5).
 
 **Unmerged API.** None.
 

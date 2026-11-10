@@ -19,6 +19,13 @@ const COLUMNS: DataColumn<Item>[] = [
   { id: "plain", header: "Plain", cell: () => "x" },
 ];
 
+const PLAIN_NUMBER: DataColumn<Item> = {
+  id: "plain-number",
+  header: "Plain tokens",
+  align: "right",
+  cell: (item) => item.tokens,
+};
+
 const items = (count: number): Item[] =>
   Array.from({ length: count }, (_, index) => ({
     id: `item-${index}`,
@@ -295,6 +302,28 @@ describe("a row that opens something", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  it("leaves a click on a checkbox or its label in the row to that control", () => {
+    const withCheckbox: DataColumn<Item>[] = [
+      ...LINKED,
+      {
+        id: "pick",
+        header: "Pick",
+        cell: () => (
+          <label>
+            Pick me
+            <input type="checkbox" />
+          </label>
+        ),
+      },
+    ];
+    renderTable(items(1), { columns: withCheckbox });
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Pick me" }));
+    fireEvent.click(screen.getByText("Pick me"));
+
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("does not open when the click ends a text selection", () => {
     vi.spyOn(window, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
     renderTable(items(1), { columns: LINKED });
@@ -396,6 +425,46 @@ describe("sorting", () => {
     expect(head.textContent).toBe("Name ↑");
   });
 
+  it("right aligns the head of a number that cannot be sorted", () => {
+    renderTable(items(1), { columns: [...COLUMNS, PLAIN_NUMBER] });
+
+    const head = screen.getByRole("columnheader", { name: "Plain tokens" });
+    expect(head.firstElementChild?.className).toContain("justify-end");
+    expect(
+      screen.getByRole("columnheader", { name: "Plain" }).firstElementChild?.className,
+    ).not.toContain("justify-end");
+  });
+
+  it("cuts a long head that cannot be sorted and names it in full on hover", () => {
+    const long = "retrieval_context_precision_score";
+    renderTable(items(1), {
+      columns: [...COLUMNS, { ...PLAIN_NUMBER, id: "long", header: long }],
+    });
+
+    const head = screen.getByRole("columnheader", { name: long });
+    expect(head.className).toContain("min-w-0");
+    expect(head.querySelector("span[title]")?.getAttribute("title")).toBe(long);
+    expect(head.querySelector("span[title]")?.className).toContain("truncate");
+  });
+
+  it("cuts a long sortable head to its column and names it in full on hover", () => {
+    const long = "support_agent_gpt_4o_mini_temperature_0_7_nightly";
+    const onSort = vi.fn<(field: string) => void>();
+    renderTable(items(1), {
+      onSort,
+      sort: { field: "name", direction: "asc" },
+      columns: [{ id: "name", header: long, sortField: "name", cell: (item) => item.name }],
+    });
+
+    const button = screen.getByRole("button", { name: long });
+
+    expect(button.title).toBe(long);
+    expect((button.firstElementChild as HTMLElement).className).toContain("truncate");
+    // The arrow is what a sorted head adds, so it is not the part that gets cut.
+    expect((button.lastElementChild as HTMLElement).className).toContain("shrink-0");
+    expect(button.className).not.toContain("wrap");
+  });
+
   it("offers no control on a column the server cannot sort", () => {
     renderTable(items(1), { onSort: () => {} });
 
@@ -432,6 +501,31 @@ describe("loading more", () => {
     expect(onLoadMore).toHaveBeenCalled();
   });
 
+  it("asks at once for another list whose rows all fit, since it can never be scrolled", () => {
+    const onLoadMore = vi.fn<() => void>();
+    const table = (listKey: string, data: Item[]) => (
+      <div>
+        <DataTable
+          label="Items"
+          columns={COLUMNS}
+          data={data}
+          getRowId={(item) => item.id}
+          template="1fr"
+          minWidth={320}
+          hasMore
+          onLoadMore={onLoadMore}
+          listKey={listKey}
+        />
+      </div>
+    );
+    const { rerender } = render(table("one", items(1000)));
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    rerender(table("two", items(3)));
+
+    expect(onLoadMore).toHaveBeenCalled();
+  });
+
   it("does not ask far from the end", () => {
     const onLoadMore = vi.fn<() => void>();
     renderTable(items(1000), { hasMore: true, onLoadMore });
@@ -451,6 +545,88 @@ describe("loading more", () => {
     renderTable(items(20), { hasMore: false, onLoadMore });
 
     expect(onLoadMore).not.toHaveBeenCalled();
+  });
+});
+
+describe("a row with no link of its own", () => {
+  it("leaves the ring to a link it holds, instead of ringing the whole row", () => {
+    render(
+      <DataTable
+        label="Items"
+        columns={[
+          {
+            id: "name",
+            header: "Name",
+            cell: (item: Item) => <a href="#x">{item.name}</a>,
+          },
+        ]}
+        data={items(1)}
+        getRowId={(item) => item.id}
+        template="1fr"
+        minWidth={320}
+      />,
+    );
+
+    expect(bodyRows()[0]?.className).not.toContain("has-[a:focus-visible]");
+  });
+
+  it("rings the row of a stretched link, which has no ring of its own", () => {
+    render(
+      <DataTable
+        label="Items"
+        columns={[
+          {
+            id: "name",
+            header: "Name",
+            opensRow: true,
+            cell: (item: Item) => (
+              <a href="#x" className={ROW_LINK}>
+                {item.name}
+              </a>
+            ),
+          },
+        ]}
+        data={items(1)}
+        getRowId={(item) => item.id}
+        template="1fr"
+        minWidth={320}
+      />,
+    );
+
+    expect(bodyRows()[0]?.className).toContain("has-[.row-opener:focus-visible]:outline-2");
+  });
+
+  it("does nothing on a click on a value, unlike a row that opens something", () => {
+    const opened = vi.fn<() => void>();
+    render(
+      <DataTable
+        label="Results"
+        columns={[
+          { id: "name", header: "Name", cell: (item: Item) => item.name },
+          {
+            id: "link",
+            header: "Link",
+            cell: () => (
+              <a
+                href="/somewhere"
+                onClick={(event) => {
+                  event.preventDefault();
+                  opened();
+                }}
+              >
+                go
+              </a>
+            ),
+          },
+        ]}
+        data={[{ id: "1", name: "alpha", tokens: 1 }]}
+        getRowId={(item) => item.id}
+        template="1fr 1fr"
+        minWidth={100}
+      />,
+    );
+    fireEvent.click(screen.getByText("alpha"));
+    expect(opened).not.toHaveBeenCalled();
   });
 });
 

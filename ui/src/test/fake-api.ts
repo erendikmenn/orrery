@@ -15,6 +15,8 @@ export type FakeRequest = {
   query: URLSearchParams;
   headers: Headers;
   body: unknown;
+  /** The body as sent, for what JSON.parse would change. */
+  rawBody: string | undefined;
 };
 
 type Reply<Result> = Result | ApiFailure | RawBody | Promise<Result | ApiFailure | RawBody>;
@@ -27,11 +29,16 @@ type FailureOptions = {
 /** A body sent as given: JSON text with a number no JS value can hold, or bytes. */
 export class RawBody {
   readonly body: BodyInit;
+  readonly contentType: string | undefined;
 
-  constructor(body: BodyInit) {
+  constructor(body: BodyInit, contentType?: string) {
     this.body = body;
+    this.contentType = contentType;
   }
 }
+
+/** The name of the same reply in the quality screens' tests. */
+export const RawReply = RawBody;
 
 export class ApiFailure {
   readonly status: number;
@@ -81,6 +88,9 @@ function respond(reply: unknown): Response {
     return new Response(JSON.stringify({ error }), { status: reply.status, headers });
   }
   if (reply instanceof RawBody) {
+    if (reply.contentType !== undefined) {
+      headers.set("content-type", reply.contentType);
+    }
     return new Response(reply.body, { status: 200, headers });
   }
   if (reply === undefined) {
@@ -117,6 +127,7 @@ export function fakeApi(routes: FakeRoutes): FakeApi {
       query: url.searchParams,
       headers: new Headers(init?.headers),
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      rawBody: typeof init?.body === "string" ? init.body : undefined,
     };
     requests.push({ ...request, route: entry.route });
     const handler = entry.handler as (request: FakeRequest) => unknown;

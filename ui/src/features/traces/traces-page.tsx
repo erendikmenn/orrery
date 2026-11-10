@@ -13,11 +13,20 @@ import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { StatusText } from "../../design/status-text.tsx";
 import { TimeRange, type TimeRangeValue } from "../../design/time-range.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
+import {
+  BulkActions,
+  SELECT_COLUMN,
+  SELECT_TEMPLATE,
+  SELECT_WIDTH,
+  TicksProvider,
+  useBulkSelection,
+} from "./bulk-actions.tsx";
 import { FiltersPanel } from "./filters-panel.tsx";
 import {
   type FilterFields,
   type SortField,
   type TracesSearch,
+  endsAtNow,
   isNarrowed,
   panelFilterCount,
   parseFilterFields,
@@ -46,8 +55,13 @@ function Started({ value }: { value: string }) {
   );
 }
 
-function columnsFor(workspaceId: string, runsView: boolean): DataColumn<TraceRow>[] {
+function columnsFor(
+  workspaceId: string,
+  runsView: boolean,
+  selecting: boolean,
+): DataColumn<TraceRow>[] {
   return [
+    ...(selecting ? [SELECT_COLUMN] : []),
     {
       id: "name",
       header: runsView ? "Run" : "Trace",
@@ -190,7 +204,16 @@ export function TracesPage() {
   const [dismissedRefusal, setDismissedRefusal] = useState<string | null>(null);
   const filtersButton = useRef<HTMLButtonElement>(null);
   const tableElement = useRef<HTMLDivElement>(null);
-  const { runs, rows, readAt, refresh, listKey } = useRuns(workspaceId, projectId, search);
+  const bulkScope = `${workspaceId}/${projectId}`;
+  const bulk = useBulkSelection(bulkScope);
+  const { selecting, ticked, toggleRow } = bulk;
+  const { runs, rows, readAt, refresh, listKey, matching } = useRuns(
+    workspaceId,
+    projectId,
+    search,
+    selecting,
+  );
+  const ticks = useMemo(() => ({ ticked, toggleRow }), [ticked, toggleRow]);
 
   const change = (next: (current: TracesSearch) => TracesSearch) =>
     void navigate({ search: next, replace: true });
@@ -201,7 +224,10 @@ export function TracesPage() {
   );
 
   const runsView = search.view === "runs";
-  const columns = useMemo(() => columnsFor(workspaceId, runsView), [workspaceId, runsView]);
+  const columns = useMemo(
+    () => columnsFor(workspaceId, runsView, selecting),
+    [workspaceId, runsView, selecting],
+  );
 
   const field = (search.sort ?? "start_time") as string;
   const sort = { field, direction: search.dir ?? ("desc" as const) };
@@ -305,6 +331,15 @@ export function TracesPage() {
         >
           Every run
         </Button>
+        {hasRows ? (
+          <Button
+            aria-pressed={selecting}
+            onClick={bulk.toggleSelecting}
+            className="aria-pressed:bg-sel aria-pressed:text-ink aria-pressed:underline"
+          >
+            Select
+          </Button>
+        ) : null}
         <Button
           ref={filtersButton}
           aria-expanded={filtersShown}
@@ -318,10 +353,18 @@ export function TracesPage() {
           showing={runs.data?.pages[0]?.window}
           onChange={applyRange}
         />
-        {pagesLoaded > 1 || runs.isFetchNextPageError ? (
+        {pagesLoaded > 1 || runs.isFetchNextPageError || (selecting && endsAtNow(search)) ? (
           <Button onClick={refreshList}>Refresh</Button>
         ) : null}
       </div>
+      <BulkActions
+        key={bulkScope}
+        workspaceId={workspaceId}
+        bulk={bulk}
+        rows={rows}
+        shown={selecting && hasRows}
+        matching={matching}
+      />
       {filtersShown ? (
         <FiltersPanel
           fields={parseFilterFields(search)}
@@ -340,22 +383,24 @@ export function TracesPage() {
       ) : null}
       {hasRows ? (
         <ReadAt value={readAt}>
-          <DataTable
-            label={runsView ? "Runs" : "Traces"}
-            columns={columns}
-            data={rows}
-            getRowId={getRowId}
-            template={GRID}
-            minWidth={MIN_WIDTH}
-            sort={sort}
-            onSort={onSort}
-            rowHasAttention={rowHasAttention}
-            hasMore={runs.hasNextPage}
-            loadingMore={runs.isFetchingNextPage}
-            onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
-            listKey={listKey}
-            tableRef={tableElement}
-          />
+          <TicksProvider value={ticks}>
+            <DataTable
+              label={runsView ? "Runs" : "Traces"}
+              columns={columns}
+              data={rows}
+              getRowId={getRowId}
+              template={selecting ? `${SELECT_TEMPLATE} ${GRID}` : GRID}
+              minWidth={selecting ? MIN_WIDTH + SELECT_WIDTH : MIN_WIDTH}
+              sort={sort}
+              onSort={onSort}
+              rowHasAttention={rowHasAttention}
+              hasMore={runs.hasNextPage}
+              loadingMore={runs.isFetchingNextPage}
+              onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
+              listKey={listKey}
+              tableRef={tableElement}
+            />
+          </TicksProvider>
         </ReadAt>
       ) : projectGone ? (
         <StateView kind="error" error={project.error} />

@@ -47,9 +47,43 @@ type FiltersPanelProps = {
 };
 
 /**
- * The fields are read from the form when it is applied, so typing starts no query. Tags
- * and metadata keys are free text: the API cannot list them (gap L3 of docs/ui.md).
+ * The fields, for a form of its own to read with FormData: named after `FilterFields`.
+ * Tags and metadata keys are free text: the API cannot list them (gap L3 of docs/ui.md).
  */
+export function FilterControls({ fields }: { fields: FilterFields }) {
+  return (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+      <TextField label="Run type" name="run_type" value={fields.run_type} />
+      <Field label="Status">
+        <select name="status" defaultValue={fields.status ?? ""} className={FIELD}>
+          <option value="">Any</option>
+          <option value="success">ok</option>
+          <option value="pending">running</option>
+          <option value="error">error</option>
+          <option value="zombie">zombie</option>
+        </select>
+      </Field>
+      <NumberField label="Latency at least (s)" name="latency_min" value={fields.latency_min} />
+      <NumberField label="Latency at most (s)" name="latency_max" value={fields.latency_max} />
+      <NumberField label="Tokens at least" name="tokens_min" value={fields.tokens_min} />
+      <NumberField label="Tokens at most" name="tokens_max" value={fields.tokens_max} />
+      <NumberField label="Cost at least ($)" name="cost_min" value={fields.cost_min} />
+      <NumberField label="Cost at most ($)" name="cost_max" value={fields.cost_max} />
+      <TextField label="Tag" name="tag" value={fields.tag} />
+      <TextField label="Metadata key" name="metadata_key" value={fields.metadata_key} />
+      <TextField label="Metadata value" name="metadata_value" value={fields.metadata_value} />
+      <TextField label="Feedback key" name="feedback_key" value={fields.feedback_key} />
+      <NumberField
+        label="Feedback score at least"
+        name="feedback_min"
+        value={fields.feedback_min}
+        min=""
+      />
+    </div>
+  );
+}
+
+/** The fields are read from the form when it is applied, so typing starts no query. */
 export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanelProps) {
   const form = useRef<HTMLFormElement>(null);
   const applied = JSON.stringify(fields);
@@ -82,34 +116,7 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
           {refusal}
         </p>
       ) : null}
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-        <TextField label="Run type" name="run_type" value={fields.run_type} />
-        <Field label="Status">
-          <select name="status" defaultValue={fields.status ?? ""} className={FIELD}>
-            <option value="">Any</option>
-            <option value="success">ok</option>
-            <option value="pending">running</option>
-            <option value="error">error</option>
-            <option value="zombie">zombie</option>
-          </select>
-        </Field>
-        <NumberField label="Latency at least (s)" name="latency_min" value={fields.latency_min} />
-        <NumberField label="Latency at most (s)" name="latency_max" value={fields.latency_max} />
-        <NumberField label="Tokens at least" name="tokens_min" value={fields.tokens_min} />
-        <NumberField label="Tokens at most" name="tokens_max" value={fields.tokens_max} />
-        <NumberField label="Cost at least ($)" name="cost_min" value={fields.cost_min} />
-        <NumberField label="Cost at most ($)" name="cost_max" value={fields.cost_max} />
-        <TextField label="Tag" name="tag" value={fields.tag} />
-        <TextField label="Metadata key" name="metadata_key" value={fields.metadata_key} />
-        <TextField label="Metadata value" name="metadata_value" value={fields.metadata_value} />
-        <TextField label="Feedback key" name="feedback_key" value={fields.feedback_key} />
-        <NumberField
-          label="Feedback score at least"
-          name="feedback_min"
-          value={fields.feedback_min}
-          min=""
-        />
-      </div>
+      <FilterControls fields={fields} />
       <div className="flex flex-wrap gap-2">
         <Button strong type="submit">
           Apply filters

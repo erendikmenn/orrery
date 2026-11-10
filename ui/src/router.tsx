@@ -1,5 +1,4 @@
 import {
-  type AnyRoute,
   Navigate,
   Outlet,
   type RouterHistory,
@@ -9,10 +8,30 @@ import {
   useParams,
 } from "@tanstack/react-router";
 
+import { DatasetPage } from "./features/datasets/dataset-page.tsx";
+import { DatasetsPage } from "./features/datasets/datasets-page.tsx";
+import { ExamplePage } from "./features/datasets/example-page.tsx";
+import { parseDatasetSearch, parseDatasetsSearch } from "./features/datasets/search.ts";
+import { EvaluatorPage } from "./features/evaluators/evaluator-page.tsx";
+import { EvaluatorsPage } from "./features/evaluators/evaluators-page.tsx";
+import { NewEvaluatorPage } from "./features/evaluators/new-evaluator-page.tsx";
+import { parseEvaluatorSearch } from "./features/evaluators/search.ts";
+import { ComparisonPage } from "./features/experiments/comparison-page.tsx";
+import { ExperimentPage } from "./features/experiments/experiment-page.tsx";
+import { ExperimentsPage } from "./features/experiments/experiments-page.tsx";
+import { NewExperimentPage } from "./features/experiments/new-experiment-page.tsx";
+import { parseComparisonSearch, parseExperimentsSearch } from "./features/experiments/search.ts";
 import { FeedbackPage } from "./features/feedback/feedback-page.tsx";
 import { parseFeedbackSearch } from "./features/feedback/search.ts";
 import { ProjectsPage } from "./features/projects/projects-page.tsx";
 import { parseProjectsSearch } from "./features/projects/use-projects.ts";
+import { QueuePage } from "./features/queues/queue-page.tsx";
+import { QueuesPage } from "./features/queues/queues-page.tsx";
+import { ReviewPage } from "./features/queues/review-page.tsx";
+import { parseQueueSearch, parseQueuesSearch } from "./features/queues/search.ts";
+import { RulePage } from "./features/rules/rule-page.tsx";
+import { RulesPage } from "./features/rules/rules-page.tsx";
+import { parseRulesSearch } from "./features/rules/search.ts";
 import { ApiKeysPage } from "./features/settings/api-keys.tsx";
 import { ProviderCredentialsPage } from "./features/settings/credentials.tsx";
 import { FeedbackKeysPage } from "./features/settings/feedback-keys.tsx";
@@ -21,7 +40,7 @@ import { JobPage } from "./features/settings/job-page.tsx";
 import { JobsPage } from "./features/settings/jobs.tsx";
 import { parseJobsSearch } from "./features/settings/jobs-search.ts";
 import { ModelPricesPage } from "./features/settings/prices.tsx";
-import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
+import { ErrorPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
 import {
   HomePage,
@@ -81,19 +100,6 @@ const projectRoute = createRoute({
   component: ProjectLayout,
 });
 
-/** A route of docs/ui.md whose screen is still to come. */
-function notBuilt<Parent extends AnyRoute, const Path extends string>(
-  parent: Parent,
-  path: Path,
-  title: string,
-) {
-  return createRoute({
-    getParentRoute: () => parent,
-    path,
-    component: () => <NotBuiltPage title={title} />,
-  });
-}
-
 const tracesRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "traces",
@@ -134,6 +140,106 @@ const traceRoute = createRoute({
   validateSearch: (search: Record<string, unknown>): { step?: string } =>
     typeof search.step === "string" ? { step: search.step } : {},
   component: TracePage,
+});
+
+const datasetsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "datasets",
+  validateSearch: parseDatasetsSearch,
+  component: DatasetsPage,
+});
+
+const datasetRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "datasets/$datasetId",
+  validateSearch: parseDatasetSearch,
+  component: DatasetPage,
+});
+
+const exampleRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "datasets/$datasetId/examples/$exampleId",
+  validateSearch: parseDatasetSearch,
+  component: ExamplePage,
+});
+
+const evaluatorsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "evaluators",
+  component: EvaluatorsPage,
+});
+
+const newEvaluatorRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "evaluators/new",
+  component: NewEvaluatorPage,
+});
+
+const evaluatorRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "evaluators/$evaluatorId",
+  validateSearch: parseEvaluatorSearch,
+  component: EvaluatorPage,
+});
+
+const rulesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "rules",
+  validateSearch: parseRulesSearch,
+  component: RulesPage,
+});
+
+const ruleRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "rules/$ruleId",
+  component: RulePage,
+});
+
+const experimentsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "experiments",
+  validateSearch: parseExperimentsSearch,
+  component: ExperimentsPage,
+});
+
+const newExperimentRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "experiments/new",
+  validateSearch: parseExperimentsSearch,
+  component: NewExperimentPage,
+});
+
+const comparisonRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "experiments/compare",
+  validateSearch: parseComparisonSearch,
+  component: ComparisonPage,
+});
+
+const experimentRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "experiments/$experimentId",
+  component: ExperimentPage,
+});
+
+const queuesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "queues",
+  validateSearch: parseQueuesSearch,
+  component: QueuesPage,
+});
+
+const queueRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "queues/$queueId",
+  validateSearch: parseQueueSearch,
+  component: QueuePage,
+});
+
+const reviewRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "queues/$queueId/review",
+  component: ReviewPage,
 });
 
 const settingsIndexRoute = createRoute({
@@ -197,21 +303,21 @@ const routeTree = rootRoute.addChildren([
     projectsRoute,
     projectRoute.addChildren([tracesRoute, threadsRoute, threadRoute, statsRoute, feedbackRoute]),
     traceRoute,
-    notBuilt(workspaceRoute, "datasets", "Datasets"),
-    notBuilt(workspaceRoute, "datasets/$datasetId", "Dataset"),
-    notBuilt(workspaceRoute, "datasets/$datasetId/examples/$exampleId", "Example"),
-    notBuilt(workspaceRoute, "evaluators", "Evaluators"),
-    notBuilt(workspaceRoute, "evaluators/new", "New evaluator"),
-    notBuilt(workspaceRoute, "evaluators/$evaluatorId", "Evaluator"),
-    notBuilt(workspaceRoute, "rules", "Rules"),
-    notBuilt(workspaceRoute, "rules/$ruleId", "Rule"),
-    notBuilt(workspaceRoute, "experiments", "Experiments"),
-    notBuilt(workspaceRoute, "experiments/new", "New experiment"),
-    notBuilt(workspaceRoute, "experiments/compare", "Comparison"),
-    notBuilt(workspaceRoute, "experiments/$experimentId", "Experiment"),
-    notBuilt(workspaceRoute, "queues", "Review queues"),
-    notBuilt(workspaceRoute, "queues/$queueId", "Review queue"),
-    notBuilt(workspaceRoute, "queues/$queueId/review", "Review"),
+    datasetsRoute,
+    datasetRoute,
+    exampleRoute,
+    evaluatorsRoute,
+    newEvaluatorRoute,
+    evaluatorRoute,
+    rulesRoute,
+    ruleRoute,
+    experimentsRoute,
+    newExperimentRoute,
+    comparisonRoute,
+    experimentRoute,
+    queuesRoute,
+    queueRoute,
+    reviewRoute,
     settingsIndexRoute,
     settingsGeneralRoute,
     settingsApiKeysRoute,

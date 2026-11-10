@@ -1,7 +1,10 @@
 /**
- * JSON that keeps every number's source text. `JSON.parse` would round a payload number
- * (ADR 0024), so payloads are read with this instead. docs/ui.md section 4.7.
+ * JSON as the viewer reads it: nodes with every number's source text, and pretty lines.
+ * `JSON.parse` would round a payload number (ADR 0024), so payloads are read with the
+ * tokenizer of json-text.ts and shaped here. docs/ui.md section 4.7.
  */
+
+import { parseJsonText } from "./json-text.ts";
 
 export type JsonNode =
   | { type: "null" }
@@ -11,207 +14,90 @@ export type JsonNode =
   | { type: "array"; items: JsonNode[] }
   | { type: "object"; entries: [string, JsonNode][] };
 
-/** Where the text stopped being JSON. */
-export class JsonSyntaxError extends Error {
-  override readonly name = "JsonSyntaxError";
-  readonly offset: number;
+export { JsonTextError as JsonSyntaxError } from "./json-text.ts";
 
-  constructor(message: string, offset: number) {
-    super(`${message} at offset ${offset}`);
-    this.offset = offset;
+type TextNode = ReturnType<typeof parseJsonText>;
+
+const scalarNode = (
+  text: string,
+  node: Exclude<TextNode, { kind: "object" | "array" }>,
+): JsonNode => {
+  switch (node.kind) {
+    case "string":
+      return { type: "string", value: JSON.parse(text.slice(node.start, node.end)) as string };
+    case "number":
+      return { type: "number", raw: text.slice(node.start, node.end) };
+    case "true":
+      return { type: "boolean", value: true };
+    case "false":
+      return { type: "boolean", value: false };
+    case "null":
+      return { type: "null" };
   }
-}
-
-const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-const WHITESPACE = /[ \t\r\n]*/y;
-
-type Frame =
-  | { kind: "array"; node: { type: "array"; items: JsonNode[] } }
-  | {
-      kind: "object";
-      node: { type: "object"; entries: [string, JsonNode][] };
-      key: string;
-    };
-
-const ESCAPES: Record<string, string> = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
 };
 
-/**
- * Parses strict JSON (RFC 8259) without recursion: a payload's nesting depth must not be
- * able to overflow the stack. Numbers keep their source text. A key that repeats stays in
- * the order it came, because what was sent is what is shown.
- */
-export function parseJson(text: string): JsonNode {
-  let at = 0;
+type ConvertFrame =
+  | { source: Extract<TextNode, { kind: "array" }>; target: JsonNode[]; next: number }
+  | { source: Extract<TextNode, { kind: "object" }>; target: [string, JsonNode][]; next: number };
 
-  const fail = (message: string): never => {
-    throw new JsonSyntaxError(message, at);
+/** The positional nodes of the tokenizer as this shape, without recursion. */
+function fromText(text: string, root: TextNode): JsonNode {
+  const shell = (node: TextNode): { node: JsonNode; frame?: ConvertFrame } => {
+    if (node.kind === "array") {
+      const items: JsonNode[] = [];
+      return { node: { type: "array", items }, frame: { source: node, target: items, next: 0 } };
+    }
+    if (node.kind === "object") {
+      const entries: [string, JsonNode][] = [];
+      return {
+        node: { type: "object", entries },
+        frame: { source: node, target: entries, next: 0 },
+      };
+    }
+    return { node: scalarNode(text, node) };
   };
 
-  const skipSpace = () => {
-    WHITESPACE.lastIndex = at;
-    WHITESPACE.test(text);
-    at = WHITESPACE.lastIndex;
-  };
-
-  const readString = (): string => {
-    // The caller saw the opening quote.
-    at += 1;
-    let out = "";
-    let runStart = at;
-    for (;;) {
-      if (at >= text.length) {
-        return fail("unterminated string");
-      }
-      const code = text.charCodeAt(at);
-      if (code === 34) {
-        out += text.slice(runStart, at);
-        at += 1;
-        return out;
-      }
-      if (code < 32) {
-        return fail("unescaped control character");
-      }
-      if (code !== 92) {
-        at += 1;
+  const top = shell(root);
+  const stack = top.frame ? [top.frame] : [];
+  while (stack.length > 0) {
+    const frame = stack.at(-1) as ConvertFrame;
+    if ("items" in frame.source) {
+      const item = frame.source.items[frame.next];
+      if (item === undefined) {
+        stack.pop();
         continue;
       }
-      out += text.slice(runStart, at);
-      const escape = text[at + 1];
-      if (escape === "u") {
-        const hex = text.slice(at + 2, at + 6);
-        if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-          return fail("bad unicode escape");
-        }
-        out += String.fromCharCode(Number.parseInt(hex, 16));
-        at += 6;
-      } else {
-        const replacement = escape === undefined ? undefined : ESCAPES[escape];
-        if (replacement === undefined) {
-          return fail("bad escape");
-        }
-        out += replacement;
-        at += 2;
-      }
-      runStart = at;
-    }
-  };
-
-  const readKey = (): string => {
-    if (text[at] !== '"') {
-      return fail("expected a key");
-    }
-    const key = readString();
-    skipSpace();
-    if (text[at] !== ":") {
-      return fail("expected a colon");
-    }
-    at += 1;
-    return key;
-  };
-
-  const readScalar = (): JsonNode => {
-    const char = text[at];
-    if (char === '"') {
-      return { type: "string", value: readString() };
-    }
-    if (text.startsWith("true", at)) {
-      at += 4;
-      return { type: "boolean", value: true };
-    }
-    if (text.startsWith("false", at)) {
-      at += 5;
-      return { type: "boolean", value: false };
-    }
-    if (text.startsWith("null", at)) {
-      at += 4;
-      return { type: "null" };
-    }
-    NUMBER.lastIndex = at;
-    const match = NUMBER.exec(text);
-    if (!match) {
-      return fail("expected a value");
-    }
-    at += match[0].length;
-    return { type: "number", raw: match[0] };
-  };
-
-  const stack: Frame[] = [];
-
-  for (;;) {
-    skipSpace();
-    let value: JsonNode;
-    const char = text[at];
-    if (char === "{") {
-      at += 1;
-      skipSpace();
-      if (text[at] === "}") {
-        at += 1;
-        value = { type: "object", entries: [] };
-      } else {
-        stack.push({ kind: "object", node: { type: "object", entries: [] }, key: readKey() });
-        continue;
-      }
-    } else if (char === "[") {
-      at += 1;
-      skipSpace();
-      if (text[at] === "]") {
-        at += 1;
-        value = { type: "array", items: [] };
-      } else {
-        stack.push({ kind: "array", node: { type: "array", items: [] } });
-        continue;
+      frame.next += 1;
+      const child = shell(item);
+      (frame.target as JsonNode[]).push(child.node);
+      if (child.frame) {
+        stack.push(child.frame);
       }
     } else {
-      value = readScalar();
-    }
-
-    // The value is complete: it goes into its parent, and may complete the parent too.
-    for (;;) {
-      const top = stack.at(-1);
-      if (!top) {
-        skipSpace();
-        if (at !== text.length) {
-          return fail("unexpected text after the value");
-        }
-        return value;
+      const member = frame.source.members[frame.next];
+      if (member === undefined) {
+        stack.pop();
+        continue;
       }
-      skipSpace();
-      const separator = text[at];
-      if (top.kind === "array") {
-        top.node.items.push(value);
-        if (separator === ",") {
-          at += 1;
-          break;
-        }
-        if (separator !== "]") {
-          return fail("expected a comma or a closing bracket");
-        }
-      } else {
-        top.node.entries.push([top.key, value]);
-        if (separator === ",") {
-          at += 1;
-          skipSpace();
-          top.key = readKey();
-          break;
-        }
-        if (separator !== "}") {
-          return fail("expected a comma or a closing brace");
-        }
+      frame.next += 1;
+      const child = shell(member.value);
+      (frame.target as [string, JsonNode][]).push([member.key, child.node]);
+      if (child.frame) {
+        stack.push(child.frame);
       }
-      at += 1;
-      stack.pop();
-      value = top.node;
     }
   }
+  return top.node;
+}
+
+/**
+ * Parses strict JSON (RFC 8259) with the tokenizer of json-text.ts: the only one in the UI.
+ * Depth is not limited here: a payload is shown as it was stored, at whatever depth, and
+ * the tokenizer does not recurse. Numbers keep their source text. A key that repeats stays
+ * in the order it came, because what was sent is what is shown.
+ */
+export function parseJson(text: string): JsonNode {
+  return fromText(text, parseJsonText(text, Number.POSITIVE_INFINITY));
 }
 
 /** A JsonNode as ordinary JavaScript, for fields that are not payloads. */

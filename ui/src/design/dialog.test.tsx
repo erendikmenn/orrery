@@ -141,6 +141,17 @@ describe("ConfirmDialog", () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
+  it("can name the button that dismisses it when Cancel would mean the action", () => {
+    render(
+      <ConfirmDialog {...props} dismissLabel="Keep running">
+        <p>Sure?</p>
+      </ConfirmDialog>,
+    );
+
+    const buttons = screen.getAllByRole("button").map((button) => button.textContent);
+    expect(buttons).toEqual(["Keep running", "Revoke"]);
+  });
+
   it("does not confirm twice while it is busy", () => {
     const onConfirm = vi.fn<() => void>();
     render(

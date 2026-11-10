@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey, storeApiKey, storedApiKey } from "../../api/auth.ts";
@@ -14,6 +14,7 @@ import {
 } from "../../test/fixtures.ts";
 import { renderApp } from "../../test/render-app.tsx";
 import { lastProject, lastWorkspace, rememberProject, rememberWorkspace } from "./last-used.ts";
+import { NotBuiltPage } from "./pages.tsx";
 import { workspacesQuery } from "./session.ts";
 import { safeRedirect } from "./sign-in.tsx";
 
@@ -601,7 +602,7 @@ describe("safeRedirect", () => {
 
 describe("pages that have no content to show", () => {
   it("says a screen is not built yet, not that it is empty", async () => {
-    renderApp(`/w/${WORKSPACE_ID}/datasets`, routes());
+    render(<NotBuiltPage title="Coming" />);
 
     expect(await screen.findByText("This screen is not built yet")).toBeDefined();
   });

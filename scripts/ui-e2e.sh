@@ -13,15 +13,18 @@
 # shell of the pinned playwright-core is downloaded once into target/ui-browser/browsers.
 # Shared libraries the machine lacks can be unpacked under target/ui-browser/libs (as
 # `apt-get download` and `dpkg -x` give them without root); they are put on
-# LD_LIBRARY_PATH. No model is called and no key of a provider is read.
+# LD_LIBRARY_PATH. No model is called and no key of a provider is read: a test that needs
+# a provider serves one itself on loopback, which the local process is allowed to reach
+# (ORRERY_LLM_ALLOWED_HOSTS), and its credential is stored under a master key made here.
 #
 # Only the local-mode process gets a master key, generated here for this run, and may
 # reach a provider on 127.0.0.1, so the tests can store a credential and test it against
 # a provider of their own; the other process shows what an operator's missing key looks
 # like.
 #
-# The worker token it creates lets a test lease jobs and end them as a worker would, so a
-# job's states can be seen without running a worker or calling a model.
+# The worker token it creates lets a test lease credential checks and end them as a worker
+# would, so a job's states can be seen without calling a model. The worker the local process
+# supervises (a test of an evaluator or an experiment needs one) runs only the other kinds.
 #
 # Extra arguments go to `node --test`. Screenshots land in ORRERY_UI_E2E_SHOTS (default
 # target/ui-e2e/shots), the logs in target/ui-e2e.
@@ -89,7 +92,12 @@ done
 
 orrery="${PWD}/target/release/orrery"
 master_key="$(head -c 32 /dev/urandom | base64)"
+# A code evaluator's test needs a worker, and the tests of a queued job need one not to
+# take credential checks: the supervised worker runs every other kind, which is what
+# `just run` starts minus the kind the tests play the worker for.
 ORRERY_MASTER_KEY="${master_key}" ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1 \
+  ORRERY_WORKER_KINDS=evaluate_run,run_experiment_target \
+  ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
   "${orrery}" --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &
 local_pid=$!

@@ -212,6 +212,16 @@ describe("timeWindow", () => {
   });
 });
 
+describe("a latency in seconds", () => {
+  it("becomes whole milliseconds, without the noise of binary fractions", () => {
+    expect(buildFilter({ latency_min: 0.07 })).toEqual({
+      op: "gte",
+      field: "latency_ms",
+      value: 70,
+    });
+  });
+});
+
 describe("polling", () => {
   it("runs every five seconds while one page is loaded and the range ends at now", () => {
     expect(endsAtNow({})).toBe(true);

@@ -81,21 +81,30 @@ function HeaderCell<Row>({
     <div
       role="columnheader"
       aria-sort={sorted && sort ? ARIA_SORT[sort.direction] : undefined}
-      className={alignment}
+      className={`min-w-0 ${alignment}`}
     >
       {sortField !== undefined && onSort ? (
         <button
           type="button"
+          title={header}
           onClick={() => onSort(sortField)}
-          className={`min-h-11 w-full rounded-md hover:text-ink ${alignment} ${sorted ? "text-ink" : ""}`}
+          className={`flex min-h-11 w-full items-center rounded-md hover:text-ink ${align === "right" ? "justify-end" : ""} ${sorted ? "text-ink" : ""}`}
         >
-          {header}
+          {/* Cut like a head that cannot sort, or a long one prints over its neighbours. */}
+          <span className="truncate">{header}</span>
           {sorted ? (
-            <span aria-hidden="true">{sort?.direction === "asc" ? " ↑" : " ↓"}</span>
+            <span aria-hidden="true" className="shrink-0 whitespace-pre">
+              {sort?.direction === "asc" ? " ↑" : " ↓"}
+            </span>
           ) : null}
         </button>
       ) : (
-        <span className="flex min-h-11 items-center">{header}</span>
+        <span className={`flex min-h-11 items-center ${align === "right" ? "justify-end" : ""}`}>
+          {/* A head can be free text, such as a feedback key: cut, and named in full on hover. */}
+          <span title={header} className="truncate">
+            {header}
+          </span>
+        </span>
       )}
     </div>
   );
@@ -104,11 +113,12 @@ function HeaderCell<Row>({
 /**
  * Values sit above the stretched link, so a tooltip shows and text can be selected. A
  * click on one still opens the row, unless it ended a selection. A keyboard has the link.
- * A control in the row, such as a button, keeps its click to itself.
+ * A control in the row, such as a button or a checkbox, keeps its click to itself.
  */
 export function openRowFromValue(event: MouseEvent<HTMLDivElement>): void {
   const opener = event.currentTarget.querySelector(".row-opener");
-  const onControl = event.target instanceof Element && event.target.closest("a, button") !== null;
+  const onControl =
+    event.target instanceof Element && event.target.closest("a, button, input, label") !== null;
   if (opener && !onControl && window.getSelection()?.isCollapsed !== false) {
     opener.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
   }
@@ -156,6 +166,8 @@ export function DataTable<Row extends RowData>({
     getRowId: (row) => getRowId(row),
   });
   const rows = table.getRowModel().rows;
+  // A row with no link of its own has nothing for a click on a value to open.
+  const opensRow = columns.some((column) => column.opensRow);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line react/incompatible-library -- no React Compiler in this build
@@ -178,12 +190,13 @@ export function DataTable<Row extends RowData>({
   const shownList = useRef(listKey);
 
   useEffect(() => {
-    // The positions of another list say nothing about this one, so it waits for the scroll.
+    // The positions of another list say nothing about this one, so it waits for the scroll,
+    // unless nothing can scroll, as when another list's rows all fit in the window.
     const sameList = shownList.current === listKey;
-    if (sameList && hasMore && !loadingMore && readerAtEnd) {
+    if ((sameList || fitsInView) && hasMore && !loadingMore && readerAtEnd) {
       onLoadMore?.();
     }
-  }, [hasMore, loadingMore, readerAtEnd, onLoadMore, listKey]);
+  }, [hasMore, loadingMore, readerAtEnd, onLoadMore, listKey, fitsInView]);
 
   useEffect(() => {
     if (shownList.current !== listKey) {
@@ -236,7 +249,7 @@ export function DataTable<Row extends RowData>({
               <div
                 key={row.id}
                 role="row"
-                onClick={openRowFromValue}
+                onClick={opensRow ? openRowFromValue : undefined}
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}

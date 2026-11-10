@@ -40,4 +40,4 @@ export function Button({
 }
 
 /** A link that stands on its own line, so it keeps the 44 px of any target. */
-export const STANDALONE_LINK = "inline-flex min-h-11 items-center text-ink underline";
+export const STANDALONE_LINK = "inline-flex min-h-11 min-w-11 items-center text-ink underline";

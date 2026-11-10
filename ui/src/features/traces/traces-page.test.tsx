@@ -302,7 +302,9 @@ describe("a project that does not exist", () => {
 
     expect(await screen.findByText("Not found in this workspace")).toBeDefined();
     expect(screen.queryByText(/loaded/)).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("");
+    for (const region of screen.getAllByRole("status")) {
+      expect(region.textContent).toBe("");
+    }
   });
 
   it("says so in a link with filters, which have nothing to clear", async () => {
@@ -1586,6 +1588,62 @@ describe("polling", () => {
     await pollTick();
 
     expect(queries(api)).toHaveLength(before);
+  });
+
+  it("holds the rows still while Select is on, and Refresh takes over", async () => {
+    const item = run();
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    await table();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    const loaded = queries(api).length;
+
+    await pollTick();
+    await pollTick();
+    expect(queries(api)).toHaveLength(loaded);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(loaded));
+
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    const held = queries(api).length;
+    await pollTick();
+    expect(queries(api).length).toBeGreaterThan(held);
+  });
+
+  it("holds the rows still when the connection returns while Select is on", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("does not offer Refresh under Select on a custom range, which never polled", async () => {
+    const item = run();
+    renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([item])),
+    );
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
   });
 
   it("stops once a second page is in, and Refresh starts it again", async () => {
