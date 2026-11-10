@@ -51,6 +51,12 @@ afterEach(() => {
 });
 
 describe("an experiment of the SDK", () => {
+  it("links Compare to this experiment, so the comparison opens on it", async () => {
+    renderApp(PAGE, routes());
+    const compare = await screen.findByRole("link", { name: "Compare" });
+    expect(compare.getAttribute("href")).toContain(`ids=${EXPERIMENT_ID}`);
+  });
+
   it("shows its facts, scores and how many examples of those planned", async () => {
     renderApp(PAGE, routes());
     expect(await screen.findByRole("heading", { name: "nightly run", level: 1 })).toBeTruthy();

@@ -13,7 +13,7 @@ import {
   sdkExperiment,
 } from "../../test/experiment-fixtures.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
-import { WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
+import { OTHER_WORKSPACE_ID, WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
@@ -1243,5 +1243,324 @@ describe("picking and shaping the comparison", () => {
       expect(rows[1]?.textContent).toContain("the second");
       expect(rows[3]?.textContent).toContain("no score");
     });
+  });
+});
+
+describe("what the plan states, pinned", () => {
+  const sized = (keys: string[]) => ({
+    feedback_stats: Object.fromEntries(keys.map((key, index) => [key, { n: 9 - index, avg: 0.5 }])),
+  });
+
+  it("makes columns of the URL's keys, and names the baseline's column", async () => {
+    renderApp(
+      `${BOTH}&keys=helpful`,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([row([run(1)], [run(1)])], {
+            experiments: [
+              base("baseline run", EXPERIMENT_ID, { aggregates: aggregates(sized(["helpful"])) }),
+              other({ aggregates: aggregates(sized(["helpful"])) }),
+            ],
+          }),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByRole("button", { name: "helpful, baseline run" })).toBeTruthy();
+    expect(within(table).queryByRole("button", { name: "correct, baseline run" })).toBeNull();
+    expect(
+      within(table).getByRole("columnheader", { name: "baseline run (baseline)" }),
+    ).toBeTruthy();
+  });
+
+  it("offers a key that only an evaluator names", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([row([run(1)], [run(1)])], {
+            experiments: [
+              base("baseline run", EXPERIMENT_ID, { evaluator_keys: ["clarity"] }),
+              other(),
+            ],
+          }),
+      }),
+    );
+    await screen.findByRole("table", { name: "Comparison" });
+    expect(screen.getByRole("button", { name: "clarity", pressed: false })).toBeTruthy();
+  });
+
+  it("refuses to turn off the last key, which the URL could not say", async () => {
+    const { api, router } = renderApp(`${BOTH}&keys=correct`, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const only = screen.getByRole("button", { name: "correct", pressed: true });
+    const before = api.requestsTo("POST /experiments/compare").length;
+    fireEvent.click(only);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(before);
+    expect(screen.getByRole("button", { name: "correct", pressed: true })).toBeTruthy();
+    expect(router.state.location.search).toMatchObject({ keys: "correct" });
+  });
+
+  it("reads getExperiment only after a 404, and not after a 400", async () => {
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          new ApiFailure(400, "invalid", "must name experiments on one dataset", {
+            details: { field: "experiment_ids" },
+          }),
+      }),
+    );
+    await screen.findByText("must name experiments on one dataset");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(api.requestsTo("GET /experiments/{experiment_id}")).toHaveLength(0);
+  });
+
+  it("says it is looking for which experiment is gone while the lookups run", async () => {
+    let answer: (reply: Schemas["Experiment"]) => void = () => {};
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => new ApiFailure(404, "not_found", "experiment not found"),
+        "GET /experiments/{experiment_id}": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    expect(await screen.findByText("Looking for which experiment is gone ...")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /from the comparison/ })).toBeNull();
+    await act(async () => answer(baseline()));
+  });
+
+  it("does not offer to drop an experiment whose lookup failed with a 500", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => new ApiFailure(404, "not_found", "experiment not found"),
+        "GET /experiments/{experiment_id}": (request) =>
+          request.path.endsWith(OTHER_ID)
+            ? new ApiFailure(500, "internal", "boom")
+            : new ApiFailure(404, "not_found", "experiment not found"),
+      }),
+    );
+    expect(await screen.findByText("is gone")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: `Remove ${EXPERIMENT_ID} from the comparison` }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: `Remove ${OTHER_ID} from the comparison` }),
+    ).toBeNull();
+  });
+
+  it("states feedback left out of a later page too", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": (request) =>
+          (request.body as { cursor?: string | null }).cursor
+            ? compareReply([], { feedback_truncated: true })
+            : compareReply([row([run(1)], [run(1)])], { next_cursor: "next-page" }),
+      }),
+    );
+    await screen.findByRole("table", { name: "Comparison" });
+    expect(await screen.findByText(/Some feedback was left out of these rows/)).toBeTruthy();
+  });
+
+  it("loads a truncated entry only when asked, inside the dialog", async () => {
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row(
+              [run(1)],
+              [comparisonRun({ feedback: { correct: [score(0.5, { truncated: true })] } })],
+            ),
+          ]),
+        "GET /feedback/{feedback_id}": () => new ApiFailure(500, "internal", "not yet"),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByRole("button", { name: "Details of second run" })).toBeTruthy();
+    fireEvent.click(within(table).getByRole("button", { name: "Details of second run" }));
+    const dialog = await screen.findByRole("dialog", { name: "second run, 1 run" });
+    expect(within(dialog).getByRole("button", { name: "Load all of it" })).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(api.requestsTo("GET /feedback/{feedback_id}")).toHaveLength(0);
+  });
+
+  it("shows the previous rows while a changed filter reads, and the new ones after", async () => {
+    let answer: ((reply: Schemas["ExperimentComparison"]) => void) | undefined;
+    let first = true;
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": (request) => {
+          if ((request.body as { limit: number }).limit === 1) {
+            return compareReply([]);
+          }
+          if (first) {
+            first = false;
+            return comparison(
+              [
+                comparisonRow([run(1)], {
+                  inputs_preview: '{"question":"from the first read"}',
+                  results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+                }),
+              ],
+              {
+                experiments: [
+                  base("baseline run", EXPERIMENT_ID, {
+                    aggregates: aggregates(sized(["correct", "helpful"])),
+                  }),
+                  other(),
+                ],
+              },
+            );
+          }
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    await within(table).findByText('{"question":"from the first read"}');
+    fireEvent.click(screen.getByRole("button", { name: "correct", pressed: true }));
+    await waitFor(() => expect(answer).toBeDefined());
+    expect(within(table).getByText('{"question":"from the first read"}')).toBeTruthy();
+    await act(async () =>
+      answer?.(
+        compareReply([
+          comparisonRow([run(1)], {
+            inputs_preview: '{"question":"from the second read"}',
+            results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+          }),
+        ]),
+      ),
+    );
+    expect(await within(table).findByText('{"question":"from the second read"}')).toBeTruthy();
+  });
+
+  it("never keeps another workspace's rows while the new one reads", async () => {
+    const { router } = renderApp(
+      BOTH,
+      routes({
+        "GET /workspaces": () => ({
+          items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+        }),
+        "POST /experiments/compare": (request) =>
+          request.headers.get("x-workspace-id") === OTHER_WORKSPACE_ID
+            ? new Promise(() => {})
+            : compareReply([row([run(1)], [run(1)])]),
+      }),
+    );
+    await screen.findByRole("table", { name: "Comparison" });
+    await act(() =>
+      router.history.push(
+        `/w/${OTHER_WORKSPACE_ID}/experiments/compare?ids=${EXPERIMENT_ID},${OTHER_ID}`,
+      ),
+    );
+    await screen.findByText("Loading ...");
+    expect(screen.queryByRole("table", { name: "Comparison" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "second run" })).toBeNull();
+  });
+
+  it("does not read a band that has finished", async () => {
+    const { api } = renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(api.requestsTo("GET /experiments/{experiment_id}")).toHaveLength(0);
+  });
+
+  it("does not offer the experiments already compared", async () => {
+    renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const select = await screen.findByLabelText("Add an experiment");
+    await within(select).findByRole("option", { name: "third run" });
+    expect(within(select).queryByRole("option", { name: "second run" })).toBeNull();
+  });
+
+  it("offers no picker once ten experiments are compared", async () => {
+    const ten = Array.from(
+      { length: 10 },
+      (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    ).join(",");
+    renderApp(`${PAGE}?ids=${ten}`, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    expect(await screen.findByText("At most 10 experiments can be compared.")).toBeTruthy();
+    expect(screen.queryByLabelText("Add an experiment")).toBeNull();
+  });
+
+  it("does not load the next page by itself again after one failed, and retries on request", async () => {
+    let failing = true;
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": (request) => {
+          const { cursor } = request.body as { cursor?: string | null };
+          if (!cursor) {
+            return compareReply([row([run(1)], [run(1)])], { next_cursor: "next-page" });
+          }
+          return failing
+            ? new ApiFailure(500, "internal", "boom")
+            : compareReply([], { next_cursor: null });
+        },
+      }),
+    );
+    await screen.findByText("What is shown may be out of date.");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+        cursor: "next-page",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("What is shown may be out of date.")).toBeNull());
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(3);
+  });
+
+  it("starts from the top after the filter or a sort changes the list", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply(
+            Array.from({ length: 200 }, (_, index) =>
+              comparisonRow([run(1)], {
+                example_id: `00000000-0000-4000-8000-${String(index).padStart(12, "1")}`,
+                results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(index % 2 ? 1 : 0.5)] },
+              }),
+            ),
+          ),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const scroller = table.parentElement as HTMLElement;
+    const scrollDown = () =>
+      act(() => {
+        scroller.scrollTop = 44 * 20;
+        fireEvent.scroll(scroller);
+      });
+    scrollDown();
+    fireEvent.click(within(table).getByRole("button", { name: "correct, second run" }));
+    await waitFor(() => expect(scroller.scrollTop).toBe(0));
+    scrollDown();
+    await within(table).findAllByText(/worse/);
+    fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+    await waitFor(() => expect(scroller.scrollTop).toBe(0));
   });
 });
