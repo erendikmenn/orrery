@@ -5,8 +5,9 @@
 # ports of its own), builds the UI and the release binary, which embeds it, and
 # starts two processes on the same stores: one in local mode and one with API keys
 # (--auth api-key), as scripts/e2e.sh does. The tests send runs through the LangSmith
-# SDK and drive headless Chromium: js/e2e/tests/ui_browser.test.mjs. Everything it
-# started, the containers and their volumes included, is gone when it exits.
+# SDK and drive headless Chromium: every js/e2e/tests/ui_browser*.test.mjs, one file at a
+# time, on the same stack. Everything it started, the containers and their volumes
+# included, is gone when it exits.
 #
 # Needs Chromium. ORRERY_UI_E2E_CHROMIUM names the executable; without it, the headless
 # shell of the pinned playwright-core is downloaded once into target/ui-browser/browsers.
@@ -121,4 +122,4 @@ export ORRERY_UI_E2E_SHOTS="${ORRERY_UI_E2E_SHOTS:-${work}/shots}"
 
 cd js/e2e
 node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --import ./tests/clean-env.mjs \
-  --test --test-concurrency=1 "$@" tests/ui_browser.test.mjs
+  --test --test-concurrency=1 "$@" tests/ui_browser*.test.mjs
