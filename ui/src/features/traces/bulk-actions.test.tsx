@@ -604,6 +604,7 @@ describe("Add to dataset", () => {
     const busy = await within(dialog).findByRole("button", { name: "Adding ..." });
     fireEvent.click(busy);
     fireEvent.submit(busy.closest("form") as HTMLFormElement);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
 
     expect(api.requestsTo(FROM_RUNS)).toHaveLength(1);
     finish(written);
@@ -910,6 +911,7 @@ describe("Add to review queue", () => {
     const busy = await within(dialog).findByRole("button", { name: "Adding ..." });
     fireEvent.click(busy);
     fireEvent.submit(busy.closest("form") as HTMLFormElement);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
 
     expect(api.requestsTo(QUEUE_ITEMS)).toHaveLength(1);
     finish({ items: [runItem()] });
