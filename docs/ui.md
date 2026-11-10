@@ -14,7 +14,7 @@ screen is still to come exists, and says so.
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
-| Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
+| Traces and the runs view ([section 7.3](#73-traces)), with its time range control, polling and bulk actions: Select, Add to dataset, Add to review queue | Built |
 | Datasets ([section 7.9](#79-datasets)): datasets, examples, versions, tags, import, the example editor | Built |
 | Evaluators ([section 7.10](#710-evaluators)): the list, the judge and code form, saving as a revision, reading earlier revisions, the rules of an evaluator, delete, and the test action | Built |
 | Rules ([section 7.11](#711-rules)): the list, the form with the Traces filter fields, a rule's page with its statistics, backfill, edit and delete | Built |
@@ -709,6 +709,15 @@ selection, or "all matching" through `run_filter` and `max_items`.
 - Large data: virtualized rows. Previews are not columns: they are up to 2,048
   characters each. After the merge, a trace can change position, project and start
   time when its root arrives, so a refreshed page is deduplicated by `trace_id`.
+
+**What the plan left open.** Only a ticked row still in the list counts, so what is sent
+is something the reader can see and untick; turning Select off forgets the ticks. The
+ticks live in the page and not the URL, because a link cannot carry 1,000 ids. Add to
+dataset copies an open run as it stands and says so first. Add to review queue starts on
+the selection when there is one. All matching sends the list's own query over the window
+its rows were read from, in its order, and its limit is 1 to 1,000. There is no total
+([L2](#92-limits-inside-served-screens)), so a result that reaches the limit says more
+may match. A result names how many runs landed and links to where they went.
 
 **Unmerged API.** The default view moves to `queryTraces`, see section 8. Until then a
 trace without a root is not in this list.
