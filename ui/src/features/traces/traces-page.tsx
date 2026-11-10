@@ -35,6 +35,7 @@ import {
   type FilterFields,
   type SortField,
   type TracesSearch,
+  endsAtNow,
   isNarrowed,
   panelFilterCount,
   parseFilterFields,
@@ -251,13 +252,14 @@ export function TracesPage() {
   const [dismissedRefusal, setDismissedRefusal] = useState<string | null>(null);
   const filtersButton = useRef<HTMLButtonElement>(null);
   const tableElement = useRef<HTMLDivElement>(null);
+  const bulk = useBulkSelection();
+  const { selecting, ticked, toggleRow } = bulk;
   const { runs, rows, readAt, refresh, listKey, matching } = useRuns(
     workspaceId,
     projectId,
     search,
+    selecting,
   );
-  const bulk = useBulkSelection(rows);
-  const { selecting, ticked, toggleRow } = bulk;
   const ticks = useMemo(() => ({ ticked, toggleRow }), [ticked, toggleRow]);
 
   const change = (next: (current: TracesSearch) => TracesSearch) =>
@@ -389,13 +391,14 @@ export function TracesPage() {
           value={{ range: search.range ?? "24h", from: search.from, to: search.to }}
           onChange={applyRange}
         />
-        {pagesLoaded > 1 || runs.isFetchNextPageError ? (
+        {pagesLoaded > 1 || runs.isFetchNextPageError || (selecting && endsAtNow(search)) ? (
           <Button onClick={refreshList}>Refresh</Button>
         ) : null}
       </div>
       <BulkActions
         workspaceId={workspaceId}
         bulk={bulk}
+        rows={rows}
         shown={selecting && hasRows}
         matching={matching}
       />

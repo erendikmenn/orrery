@@ -55,12 +55,10 @@ export function parseLimit(text: string): number | null {
  * something the reader can see and untick. It lives in the page and not the URL: a link
  * cannot carry up to 1,000 ids.
  */
-export function useBulkSelection(rows: TraceRow[]) {
+export function useBulkSelection() {
   const [selecting, setSelecting] = useState(false);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState<Note>(null);
-
-  const selected = useMemo(() => rows.filter((row) => ticked.has(row.id)), [rows, ticked]);
 
   const toggleSelecting = useCallback(() => {
     setSelecting((on) => !on);
@@ -85,7 +83,7 @@ export function useBulkSelection(rows: TraceRow[]) {
     setNote(added);
   }, []);
 
-  return { selecting, ticked, selected, note, setNote, toggleSelecting, toggleRow, finish };
+  return { selecting, ticked, note, setNote, toggleSelecting, toggleRow, finish };
 }
 
 export type BulkSelection = ReturnType<typeof useBulkSelection>;
@@ -452,18 +450,25 @@ function AddToQueueDialog({
 export function BulkActions({
   workspaceId,
   bulk,
+  rows,
   shown,
   matching,
 }: {
   workspaceId: string;
   bulk: BulkSelection;
+  /** The list on screen; only its ticked rows are sent. */
+  rows: TraceRow[];
   /** Select is on and the table has rows. */
   shown: boolean;
   /** The query of the list on screen, for "all matching". */
   matching: () => RunQuery;
 }) {
   const [open, setOpen] = useState<"dataset" | "queue" | null>(null);
-  const count = bulk.selected.length;
+  const selected = useMemo(
+    () => rows.filter((row) => bulk.ticked.has(row.id)),
+    [rows, bulk.ticked],
+  );
+  const count = selected.length;
   const refusal = selectionRefusal(count);
   const done = (added: Added) => {
     setOpen(null);
@@ -506,7 +511,7 @@ export function BulkActions({
       {open === "dataset" ? (
         <AddToDatasetDialog
           workspaceId={workspaceId}
-          runs={bulk.selected}
+          runs={selected}
           onClose={() => setOpen(null)}
           onDone={done}
         />
@@ -514,7 +519,7 @@ export function BulkActions({
       {open === "queue" ? (
         <AddToQueueDialog
           workspaceId={workspaceId}
-          runs={bulk.selected}
+          runs={selected}
           matching={matching}
           onClose={() => setOpen(null)}
           onDone={done}

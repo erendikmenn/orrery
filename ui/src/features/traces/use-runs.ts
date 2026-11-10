@@ -45,7 +45,13 @@ function nextPageFailed(state: {
 const onlyOnePage = (query: { state: { data?: { pages: unknown[] } } }): boolean =>
   (query.state.data?.pages.length ?? 0) <= 1;
 
-export function useRuns(workspaceId: string, projectId: string, search: TracesSearch) {
+export function useRuns(
+  workspaceId: string,
+  projectId: string,
+  search: TracesSearch,
+  /** The reader is picking rows: nothing moves until they refresh or stop. */
+  held = false,
+) {
   const queryClient = useQueryClient();
   const { view, q, sort, dir } = search;
   const filter = useMemo(() => buildFilter(search), [search]);
@@ -92,7 +98,7 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
     refetchOnMount: onlyOnePage,
     refetchOnReconnect: onlyOnePage,
     refetchInterval: (query) =>
-      nextPageFailed(query.state)
+      held || nextPageFailed(query.state)
         ? false
         : pollInterval(query.state.data?.pages.length ?? 0, search),
   });
