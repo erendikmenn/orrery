@@ -303,6 +303,70 @@ describe("a failure", () => {
   });
 });
 
+describe("the directions of the keys", () => {
+  it("keeps the filter off until the directions are known", async () => {
+    let answer: (reply: { items: Schemas["FeedbackConfig"][] }) => void = () => {};
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row([run(1)], [run(0.5)]),
+            comparisonRow([run(1)], {
+              example_id: "00000000-0000-4000-8000-0000000000ae",
+              inputs_preview: '{"question":"the even one"}',
+              results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+            }),
+          ]),
+        "GET /feedback-configs": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const toggle = screen.getByRole("button", { name: "Only worse than baseline" });
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(within(table).getByText('{"question":"the even one"}')).toBeTruthy();
+    await act(async () => answer({ items: [] }));
+    expect(await within(table).findByText(/worse/)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() =>
+      expect(within(table).queryByText('{"question":"the even one"}')).toBeNull(),
+    );
+  });
+
+  it("says a failed read in place of the wait, and reads them again on request", async () => {
+    let broken = true;
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "GET /feedback-configs": () =>
+          broken ? new ApiFailure(500, "internal", "boom") : { items: [] },
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/could not be read, so none reads as worse/)).toBeTruthy();
+    expect(screen.queryByText("Reading which scores are better when lower ...")).toBeNull();
+    expect(within(table).queryByText(/worse/)).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Only worse than baseline" });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(api.requestsTo("GET /feedback-configs")).toHaveLength(1);
+    broken = false;
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await within(table).findByText(/worse/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+  });
+});
+
 describe("a failure with rows already on screen", () => {
   const refreshFails = (failure: ApiFailure, extra: FakeRoutes = {}) => {
     let first = true;

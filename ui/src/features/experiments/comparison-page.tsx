@@ -596,7 +596,7 @@ function ComparisonView({
 }) {
   const { comparison, rows, experiments, datasetId, datasetVersion, feedbackTruncated } =
     useComparison(workspaceId, ids, keys);
-  const lowerIsBetter = useLowerIsBetter(workspaceId);
+  const { lowerIsBetter, configs } = useLowerIsBetter(workspaceId);
   const [sort, setSort] = useState<TableSort | undefined>(undefined);
   const [worseOnly, setWorseOnly] = useState(false);
   const [openResult, setOpenResult] = useState<OpenResult | null>(null);
@@ -606,6 +606,7 @@ function ComparisonView({
   const allKeys = useAllFeedbackKeys(workspaceId, ids, keys.length > 0);
   const retryingKeys = useRetryFocus(!allKeys.isFetching, () => firstControl(results.current));
   const worseToggle = useRef<HTMLButtonElement>(null);
+  const retryingConfigs = useRetryFocus(!configs.isFetching, () => worseToggle.current);
   const pressedLoadMore = useRetryFocus(
     !comparison.isFetchingNextPage,
     () => refreshButton.current,
@@ -770,7 +771,13 @@ function ComparisonView({
           <Button
             ref={worseToggle}
             aria-pressed={worseOnly}
-            onClick={() => setWorseOnly((value) => !value)}
+            // Until the directions are known no score is worse, so the filter cannot apply.
+            aria-disabled={lowerIsBetter === undefined}
+            onClick={() => {
+              if (lowerIsBetter !== undefined) {
+                setWorseOnly((value) => !value);
+              }
+            }}
             className="aria-pressed:bg-soft aria-pressed:text-accent aria-pressed:underline"
           >
             Only worse than baseline
@@ -792,8 +799,20 @@ function ComparisonView({
             Sorting and this filter cover loaded rows only: the API has no order by score.
           </p>
         ) : null}
-        {lowerIsBetter === undefined ? (
+        {configs.isPending ? (
           <p className="px-5 text-muted">Reading which scores are better when lower ...</p>
+        ) : null}
+        {configs.isError && lowerIsBetter === undefined ? (
+          <div>
+            <p className="px-5 text-muted">
+              Which scores are better when lower could not be read, so none reads as worse.
+            </p>
+            <StateView
+              kind="error"
+              error={configs.error}
+              onRetry={retryingConfigs(() => configs.refetch())}
+            />
+          </div>
         ) : null}
         {feedbackTruncated ? (
           <p className="px-5 text-muted">

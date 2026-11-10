@@ -76,13 +76,13 @@ export function useAllFeedbackKeys(workspaceId: string, ids: string[], enabled: 
  * Which feedback keys a lower score is better for. `undefined` until it is known: a
  * score must not read as worse by a direction nobody has checked.
  */
-export function useLowerIsBetter(workspaceId: string): Set<string> | undefined {
+export function useLowerIsBetter(workspaceId: string) {
   const query = useQuery({
     queryKey: workspaceKey(workspaceId, "feedback-configs"),
     queryFn: ({ signal }) => inWorkspace(workspaceId).get("/feedback-configs", { signal }),
   });
   const items = query.data?.items;
-  return useMemo(() => {
+  const lowerIsBetter = useMemo(() => {
     if (!items) {
       return undefined;
     }
@@ -90,6 +90,7 @@ export function useLowerIsBetter(workspaceId: string): Set<string> | undefined {
       items.filter((item) => item.is_lower_score_better === true).map((item) => item.feedback_key),
     );
   }, [items]);
+  return { lowerIsBetter, configs: query };
 }
 
 /** One entry the comparison cut short, read whole only when the reader asks. */
