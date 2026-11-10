@@ -173,6 +173,44 @@ fn inputs(target: &str) -> Vec<Vec<u8>> {
     inputs
 }
 
+/// A body just past the decoded limit, round-tripped through each encoding:
+/// the `body_decode` target recorded the correct refusal as a crash (its 19
+/// crash inputs, one kept here), so the refusal is what stays pinned.
+#[tokio::test(flavor = "current_thread")]
+async fn body_decode_refuses_round_trips_past_the_decoded_limit() {
+    use std::io::Write as _;
+
+    use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_to_bytes};
+
+    const MAX_DECODED: usize = 256 * 1024;
+    for input in inputs("body_decode") {
+        let body = &input[1..];
+        assert!(body.len() > MAX_DECODED, "{} bytes", body.len());
+        let limits = BodyLimits {
+            max_body_bytes: 1024 * 1024,
+            max_decoded_bytes: MAX_DECODED,
+            zstd_window_log_max: 23,
+            ..BodyLimits::default()
+        };
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(body).unwrap();
+        for (encoding, raw) in [
+            (ContentEncoding::Identity, body.to_vec()),
+            (ContentEncoding::Gzip, gzip.finish().unwrap()),
+            (ContentEncoding::Zstd, orrery_ingest::testing::zstd(body)),
+        ] {
+            let budget = MemoryBudget::new(64 * 1024 * 1024, Duration::ZERO);
+            let mut reservation = budget.reservation();
+            let outcome =
+                decode_to_bytes(Bytes::from(raw), encoding, limits, &mut reservation, 0).await;
+            assert!(
+                matches!(outcome, Err(IngestError::DecodedTooLarge { .. })),
+                "{encoding:?}: {outcome:?}"
+            );
+        }
+    }
+}
+
 /// A request with a group before its spans decoded, and its prescan stopped
 /// at the group: the spans escaped the operation limit and the reservation.
 #[test]
