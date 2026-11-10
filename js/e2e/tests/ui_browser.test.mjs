@@ -1606,6 +1606,69 @@ test("experiments on one dataset compare side by side, and hold at phone width",
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByRole("region", { name: `compare-next-${suffix}` }).waitFor();
 
+    // Compare on an experiment's page opens the comparison on that experiment.
+    await page.goto(`${endpoint}/w/${first.id}/experiments/${baseline.id}`);
+    await page.getByRole("link", { name: "Compare", exact: true }).click();
+    await until(
+      async () => page.url().includes(`ids=${baseline.id}`),
+      "Compare opens the comparison on this experiment",
+    );
+
+    // Arrow keys change a closed select's value in Chromium on Linux: nothing is added yet.
+    const closedPicker = page.getByLabel("Add an experiment");
+    await closedPicker.focus();
+    await page.keyboard.press("ArrowDown");
+    assert.ok(!page.url().includes(second.id), "an arrow key on the picker adds nothing");
+
+    // A name with no break must not print over the heads beside it, and the word worse and
+    // a failed run's word stay readable beside what the column cuts.
+    await page.route("**/api/v1/experiments/compare", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const named = body.experiments.find((item) => item.id === second.id);
+      if (named) {
+        named.name = "support_agent_gpt_4o_mini_temperature_0_7_nightly";
+      }
+      const worse = body.rows[0]?.results[second.id]?.[0];
+      const [firstKey] = Object.keys(worse?.feedback ?? {});
+      if (worse && firstKey) {
+        worse.feedback[firstKey][0].score = -123456.789;
+      }
+      const failed = body.rows[1]?.results[second.id]?.[0];
+      if (failed) {
+        Object.assign(failed, {
+          status: "error",
+          error_preview: "the tool returned nothing",
+          outputs_preview: null,
+        });
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await page.goto(url);
+    const longTable = page.getByRole("table", { name: "Comparison" });
+    await longTable.waitFor();
+    await longTable.getByText("worse").first().waitFor();
+    const fits = (selector) =>
+      longTable.evaluate(
+        (table, css) =>
+          [...table.querySelectorAll(css)].every(
+            (element) => element.scrollWidth <= element.clientWidth + 1,
+          ),
+        selector,
+      );
+    assert.ok(await fits("[role=columnheader] button"), "a long head stays in its column");
+    assert.ok(
+      await longTable.evaluate((table) =>
+        [...table.querySelectorAll("[role=cell]")]
+          .filter((cell) => cell.textContent.includes("worse"))
+          .every((cell) => cell.scrollWidth <= cell.clientWidth + 1),
+      ),
+      "the word worse is not cut",
+    );
+    await longTable.getByRole("link", { name: /^error the tool returned nothing/ }).waitFor();
+    await shot(page, "comparison-long");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
     await closePage(page);
 
     for (const [theme, colorScheme] of [
@@ -1654,6 +1717,20 @@ test("experiments on one dataset compare side by side, and hold at phone width",
       await phone.getByText("Pick one to 10 experiments").waitFor();
       assert.ok(await noSidewaysScroll(phone), `${theme}: no sideways scroll when empty`);
       await shot(phone, `comparison-empty-${theme}-360`);
+
+      // A hand-edited link with an unbroken id is told in place and does not widen the page.
+      await phone.unrouteAll({ behavior: "ignoreErrors" });
+      await phone.route("**/api/v1/experiments/compare", (route) =>
+        route.fulfill({
+          status: 400,
+          json: { error: { code: "invalid", message: "must name experiments on one dataset" } },
+        }),
+      );
+      await phone.goto(
+        `${endpoint}/w/${first.id}/experiments/compare?ids=${baseline.id},${"x".repeat(200)}`,
+      );
+      await phone.getByText("must name experiments on one dataset").waitFor();
+      assert.ok(await noSidewaysScroll(phone), `${theme}: no sideways scroll for a long id`);
       await closePage(phone);
     }
   } finally {
