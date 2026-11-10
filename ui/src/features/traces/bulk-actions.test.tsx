@@ -249,7 +249,7 @@ describe("a trace without a root", () => {
     await start([], listed([rootlessTrace(run({ name: "head" }))]));
 
     const headBox = screen.getByRole<HTMLInputElement>("checkbox", {
-      name: /^Select head: not available, no root received$/,
+      name: /^Select head: not available, root not received yet$/,
     });
 
     expect(headBox.disabled).toBe(true);

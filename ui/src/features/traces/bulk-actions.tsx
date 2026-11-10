@@ -22,7 +22,7 @@ import { afterDatasetWrite } from "../datasets/queries.ts";
 import { itemsKey, queueKey, queuesKey } from "../queues/queries.ts";
 import { useDatasetOptions, useQueueOptions } from "../rules/queries.ts";
 import { Picker } from "../rules/rule-form.tsx";
-import { type TraceRow, isRootless } from "./trace-row.ts";
+import { type TraceRow, isRootless, rootStateWord } from "./trace-row.ts";
 
 type RunQuery = components["schemas"]["RunQuery"];
 
@@ -118,7 +118,7 @@ function TickBox({ row }: { row: TraceRow }) {
           type="checkbox"
           disabled
           className="accent-ink"
-          aria-label={`Select ${row.name ?? "unnamed"}: not available, no root received`}
+          aria-label={`Select ${row.name ?? "unnamed"}: not available, ${rootStateWord(row.rootState)}`}
           title="A trace without a root cannot be selected."
         />
       </span>
