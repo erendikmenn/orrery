@@ -61,6 +61,7 @@ function Payload({
   title,
   field,
   source,
+  absent = "Not recorded.",
   workspaceId,
   runId,
   traceId,
@@ -68,6 +69,8 @@ function Payload({
   title: string;
   field: PayloadField;
   source: PayloadSource;
+  /** What a value that is not there reads as: an open run's output is simply not there yet. */
+  absent?: string;
   workspaceId: string;
   runId: string;
   traceId: string | undefined;
@@ -81,7 +84,7 @@ function Payload({
     return (
       <section aria-label={title} className="flex flex-col gap-1">
         <h3 className="text-label font-medium text-muted">{title}</h3>
-        <p className="text-muted">Not recorded.</p>
+        <p className="text-muted">{absent}</p>
       </section>
     );
   }
@@ -149,7 +152,6 @@ function RunTarget({ workspaceId, item, onUnreadable }: TargetProps) {
   const runId = item.run_id as string;
   const traceId = item.trace_id ?? undefined;
   const run = useTargetRun(workspaceId, runId, traceId);
-  const [now] = useState(() => Date.now());
   const exact = run.data;
   const box = useRef<HTMLDivElement>(null);
   const retrying = useRetryFocus(!run.isFetching, () => box.current);
@@ -168,6 +170,7 @@ function RunTarget({ workspaceId, item, onUnreadable }: TargetProps) {
     );
   }
   const value = exact.value;
+  const now = run.dataUpdatedAt;
   const payload = (field: PayloadField) => sourceOfField(exact, field);
   const open = value.status === "pending";
   return (
@@ -205,6 +208,11 @@ function RunTarget({ workspaceId, item, onUnreadable }: TargetProps) {
         <Fact label="Started">
           <TimeAgo value={value.start_time} now={now} />
         </Fact>
+        {open ? (
+          <Fact label="Last event">
+            <TimeAgo value={value.last_received_at} now={now} />
+          </Fact>
+        ) : null}
       </dl>
       <ErrorBlock source={payload("error")} />
       <Payload
@@ -219,6 +227,7 @@ function RunTarget({ workspaceId, item, onUnreadable }: TargetProps) {
         title="Output"
         field="outputs"
         source={payload("outputs")}
+        absent={open ? "No output yet" : undefined}
         workspaceId={workspaceId}
         runId={runId}
         traceId={traceId}

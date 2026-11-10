@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -593,6 +593,42 @@ describe("the review loop", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("says an open run has no output yet, and when its last event came", async () => {
+    vi.useFakeTimers({
+      now: new Date("2026-11-01T10:00:00Z"),
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    try {
+      renderApp(
+        PAGE,
+        routes({
+          "GET /runs/{run_id}": () =>
+            runDetail({
+              status: "pending",
+              end_time: null,
+              outputs: undefined,
+              last_received_at: "2026-11-01T08:00:00Z",
+            }),
+        }),
+      );
+      await screen.findByText("running");
+      const output = screen.getByRole("region", { name: "Output" });
+      expect(within(output).getByText("No output yet")).toBeTruthy();
+      expect(screen.getByText("Last event").parentElement?.textContent).toContain("2 h ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says a closed run's missing output was not recorded, with no last event", async () => {
+    renderApp(PAGE, routes({ "GET /runs/{run_id}": () => runDetail({ outputs: undefined }) }));
+    await screen.findByRole("heading", { name: "answer the customer" });
+    const output = screen.getByRole("region", { name: "Output" });
+    expect(within(output).getByText("Not recorded.")).toBeTruthy();
+    expect(screen.queryByText("Last event")).toBeNull();
   });
 
   it("shows an offloaded input as text and loads it only when asked", async () => {
