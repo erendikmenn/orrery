@@ -824,6 +824,34 @@ describe("a trace without a root", () => {
   const placeholder = skeleton({ id: "p", placeholder: true, depth: 0, name: null });
   const head = skeleton({ id: STEP_A, name: "first child", depth: 1 });
 
+  it("keeps reading while its root is awaited, and stops once it is not", async () => {
+    useTheClock();
+    let rootState: TraceTree["root_state"] = "awaiting";
+    const { api } = renderApp(
+      TRACE,
+      baseRoutes(() => tree([placeholder, head], { head_run_id: STEP_A, root_state: rootState })),
+    );
+    await grid();
+    expect(screen.getByText("root not received yet")).toBeDefined();
+    expect(api.requestsTo("GET /traces/{trace_id}")).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(api.requestsTo("GET /traces/{trace_id}")).toHaveLength(2);
+
+    rootState = "absent";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(api.requestsTo("GET /traces/{trace_id}")).toHaveLength(3);
+    expect(screen.getByText("no root received")).toBeDefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(api.requestsTo("GET /traces/{trace_id}")).toHaveLength(3);
+  });
+
   it("takes its title from head_run_id, not from the shallowest run", async () => {
     renderApp(
       TRACE,

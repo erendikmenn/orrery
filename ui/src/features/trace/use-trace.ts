@@ -8,7 +8,7 @@ import type { PayloadField } from "../../workers/decoders.ts";
 import { projectKey } from "../traces/use-runs.ts";
 import type { TraceModel } from "./trace-model.ts";
 
-/** docs/ui.md section 4.6: while a real run of the trace is open. */
+/** docs/ui.md section 4.6: while a real run of the trace is open, or its root is awaited. */
 const TREE_POLL_MS = 3000;
 const LARGE_TREE_POLL_MS = 15_000;
 const LARGE_TREE_RUNS = 5000;
@@ -26,7 +26,8 @@ export function waitingOut(error: unknown, intervalMs: number): number {
 }
 
 export function treePollMs(model: TraceModel | undefined): number | false {
-  if (!model?.open) {
+  // A parent span exports last, so every delivered run can have ended with the root to come.
+  if (!model || (!model.open && model.rootState !== "awaiting")) {
     return false;
   }
   return model.runCount > LARGE_TREE_RUNS ? LARGE_TREE_POLL_MS : TREE_POLL_MS;
