@@ -158,6 +158,72 @@ describe("the review queue list", () => {
     expect(await screen.findByRole("form", { name: "New review queue" })).toBeTruthy();
   });
 
+  it("drops a deleted queue from the list it came from", async () => {
+    let deleted = false;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues": () => ({
+          items: deleted ? [] : [queue()],
+          next_cursor: null,
+        }),
+        "GET /annotation-queues/{queue_id}": () => queue(),
+        "GET /annotation-queues/{queue_id}/items": () => ({ items: [], next_cursor: null }),
+        "DELETE /annotation-queues/{queue_id}": () => {
+          deleted = true;
+          return undefined;
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("link", { name: "support answers" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("No review queues yet")).toBeTruthy();
+  });
+
+  it("shows a new queue in the list it was created from", async () => {
+    let created = false;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues": () => ({
+          items: created ? [queue({ name: "fresh queue" })] : [],
+          next_cursor: null,
+        }),
+        "GET /annotation-queues/{queue_id}": () => queue({ name: "fresh queue" }),
+        "GET /annotation-queues/{queue_id}/items": () => ({ items: [], next_cursor: null }),
+        "POST /annotation-queues": () => {
+          created = true;
+          return queue({ name: "fresh queue" });
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("link", { name: "New review queue" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "fresh queue" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create queue" }));
+    await screen.findByRole("heading", { name: "fresh queue" });
+    fireEvent.click(screen.getByRole("link", { name: "All review queues" }));
+    expect(await screen.findByRole("link", { name: "fresh queue" })).toBeTruthy();
+  });
+
+  it("forgets a refused create when the form closes", async () => {
+    renderApp(
+      `${PAGE}?create=true`,
+      routes({
+        "POST /annotation-queues": () =>
+          new ApiFailure(409, "name_taken", "that name is taken", { details: { field: "name" } }),
+      }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "taken" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create queue" }));
+    await screen.findByText("that name is taken");
+    fireEvent.click(screen.getByRole("link", { name: "All review queues" }));
+    fireEvent.click(await screen.findByRole("link", { name: "New review queue" }));
+    await screen.findByRole("button", { name: "Create queue" });
+    expect(screen.queryByText("that name is taken")).toBeNull();
+  });
+
   it("says where feedback keys come from when a workspace has none", async () => {
     renderApp(`${PAGE}?create=true`, routes({ "GET /feedback-configs": () => ({ items: [] }) }));
     await screen.findByText(/no feedback key yet/);

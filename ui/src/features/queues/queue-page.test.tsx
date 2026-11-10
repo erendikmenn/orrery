@@ -113,6 +113,7 @@ describe("a review queue's page", () => {
     expect(thread.getAttribute("href")).toContain("/threads/support-thread-1");
     expect(within(thread).getByText("support-thread-1").className).toContain("font-mono");
     expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(1);
+    expect(api.requestsTo("GET /runs/{run_id}")[0]?.query.get("trace_id")).toBe(TRACE_ID);
     const row = screen.getByRole("row", { name: /answer the customer/ });
     expect(within(row).getByText("completed")).toBeTruthy();
     expect(within(row).getByText("ada")).toBeTruthy();
@@ -148,6 +149,20 @@ describe("a review queue's page", () => {
     const text = cell.textContent ?? "";
     expect(text).toMatch(/\d{2}:\d{2}:\d{2}/);
     expect(cell.getAttribute("title")).toBe(text);
+  });
+
+  it("shows no holder once a reservation has ended", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({
+          items: [runItem({ reserved_by: "grace", reserved_until: "2020-01-01T10:11:12Z" })],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const row = await screen.findByRole("row", { name: /answer the customer/ });
+    expect(within(row).queryByText(/grace/)).toBeNull();
   });
 
   it("explains how to add items when a queue has none", async () => {
@@ -407,6 +422,49 @@ describe("a review queue's page", () => {
     expect(await screen.findByText(/may be out of date/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "answer the customer" })).toBeTruthy();
     expect(queryClient).toBeTruthy();
+  });
+
+  it("reads the queue's counts again after an item is removed", async () => {
+    let items = [runItem()];
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({
+            item_counts: { pending: items.length, completed: 0, skipped: 0, reserved: 0 },
+          }),
+        "GET /annotation-queues/{queue_id}/items": () => ({ items, next_cursor: null }),
+        "DELETE /annotation-queues/{queue_id}/items/{item_id}": () => {
+          items = [];
+          return undefined;
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: `Remove ${RUN_ID}` }));
+    expect(screen.getByText("Pending").parentElement?.textContent).toContain("1");
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await screen.findByText("No items yet");
+    await waitFor(() =>
+      expect(screen.getByText("Pending").parentElement?.textContent).toContain("0"),
+    );
+  });
+
+  it("shows what a save changed, by reading the queue again", async () => {
+    let name = "support answers";
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () => queue({ name }),
+        "PUT /annotation-queues/{queue_id}": () => {
+          name = "renamed";
+          return queue({ name });
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("heading", { name: "renamed" })).toBeTruthy();
   });
 
   it("hands focus to Status when the removed row goes away", async () => {
