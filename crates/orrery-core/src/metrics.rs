@@ -787,4 +787,16 @@ mod tests {
         assert_eq!(gauge_value(3), 3);
         assert_eq!(gauge_value(usize::MAX), i64::MAX);
     }
+
+    #[test]
+    fn blob_operations_are_counted_and_the_registry_prints_its_type() {
+        let m = metrics();
+        assert!(format!("{m:?}").starts_with("Metrics"));
+        m.blob_operation("workspace_mutation_op", "ok", Duration::from_millis(1));
+        let text = encode();
+        assert!(
+            text.contains(r#"operation="workspace_mutation_op",outcome="ok"} 1"#),
+            "{text}"
+        );
+    }
 }
