@@ -55,6 +55,7 @@ THREAD_KEYS = ("thread_id", "session_id", "conversation_id")
 
 DECLARED = frozenset(
     {
+        "llm.cost.total",
         "langsmith.trace.session_id",
         "langsmith.span.kind",
         "session.id",

@@ -226,7 +226,7 @@ def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
         "startTimeUnixNano": "1000000000000",
         "attributes": [
             {"key": "langsmith.trace.session_id", "value": {"stringValue": str(rid)}},
-            {"key": "x", "value": {"doubleValue": 1e-06}},
+            {"key": "ai.x", "value": {"doubleValue": 1e-06}},
             *reported_cost(8),
         ],
     }
@@ -236,9 +236,9 @@ def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
     product = {
         "source": "otlp",
         "usage_details": '{"total_cost":0.023993399999999998}',
-        "attributes": '{"kind":"unspecified","span":{"langsmith.trace.session_id":"'
+        "attributes": '{"kind":"unspecified","span":{"ai.x":1e-6,"langsmith.trace.session_id":"'
         + str(rid)
-        + '","llm.cost.total":0.023993399999999998,"x":1e-6}}',
+        + '","llm.cost.total":0.023993399999999998}}',
     }
     for key in ("usage_details", "attributes"):
         assert stored(row)[key] == stored(product)[key]
