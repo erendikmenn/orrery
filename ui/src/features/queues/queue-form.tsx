@@ -41,6 +41,7 @@ function RubricEditor({
 }) {
   const configs = useFeedbackConfigs(workspaceId);
   const addButton = useRef<HTMLButtonElement>(null);
+  const rubricSection = useRef<HTMLElement>(null);
   const focusRow = useRef<string | null>(null);
   const firstOfRow = useRef<HTMLSelectElement>(null);
 
@@ -56,7 +57,7 @@ function RubricEditor({
     onChange(rows.map((item) => (item.row === row ? { ...item, ...change } : item)));
 
   return (
-    <section aria-label="Rubric" className="flex flex-col gap-3">
+    <section ref={rubricSection} aria-label="Rubric" tabIndex={-1} className="flex flex-col gap-3">
       <h2 className="text-label font-medium text-muted">Rubric</h2>
       <p className="text-muted">
         Each item is scored by the feedback key it names, in the way that key is configured.
@@ -126,7 +127,8 @@ function RubricEditor({
             aria-label={`Remove rubric item ${index + 1}`}
             onClick={() => {
               onChange(rows.filter((item) => item.row !== row.row));
-              addButton.current?.focus();
+              // With no key to add, the button is not there: the section stays.
+              (addButton.current ?? rubricSection.current)?.focus();
             }}
           >
             Remove

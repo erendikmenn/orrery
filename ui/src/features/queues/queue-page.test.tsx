@@ -423,6 +423,24 @@ describe("a review queue's page", () => {
     expect(screen.getByRole("link", { name: "answer the customer" })).toBeTruthy();
   });
 
+  it("hands focus to the rubric when a removed row leaves no Add rubric item", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /feedback-configs": () => ({ items: [] }),
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({ rubric_items: [rubricItem({ feedback_key: "quality" })] }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const remove = await screen.findByRole("button", { name: "Remove rubric item 1" });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("region", { name: "Rubric" })),
+    );
+  });
+
   it("marks a refused reservation length beside its field when saving", async () => {
     renderApp(
       PAGE,
