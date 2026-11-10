@@ -20,6 +20,7 @@ screen is still to come exists, and says so.
 | Rules ([section 7.11](#711-rules)): the list, the form with the Traces filter fields, a rule's page with its statistics, backfill, edit and delete | Built |
 | Experiments ([section 7.12](#712-experiments)): the list with its dataset filter, the form that starts one on orrery's runner, an experiment's page with its progress, per-example results, cancel, retry and delete | Built |
 | Comparison ([section 7.13](#713-comparison)): the band of aggregates, one row per example with outputs and scores against the baseline, picking and removing experiments | Built |
+| Review queues ([section 7.14](#714-review-queues)): the list, a queue's counts, rubric and items, the form with its rubric from feedback configs, editing, removing items, deleting, and the review loop with reserve, score, skip, copy to a dataset and renew | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -1216,6 +1217,12 @@ go through feedback, and the item links to them.
 - Running spans: a run still open can be reviewed, and shows as in 7.4.
 - Large data: items page oldest first, and carry ids only
   ([L7](#92-limits-inside-served-screens)). Payloads follow section 4.7.
+
+**What the plan left open.** A key whose config has gone is answered as free text. A
+reviewer's name applies from the next item, because the reservation is held under the
+name it was made with. A target that cannot be read can only be skipped, so nobody
+scores blind. The screen has no form to add items: they come from the bulk actions of
+Traces and the actions of a step and a thread (sections 7.3 to 7.5).
 
 **Unmerged API.** None.
 
