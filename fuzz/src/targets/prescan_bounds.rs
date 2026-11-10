@@ -5,6 +5,10 @@
 //! The decoded body is held by the caller here as in the pipeline, and it is
 //! one of the copies the reservation counts, so the bytes that decoding may
 //! add are the reservation less the body's own.
+//!
+//! The cap of `decoding_bytes` (twice the decoded limit, which a request
+//! within the limits must not exceed) is not exercised: a body past 100 MiB
+//! is no fuzz input, so this says nothing about that range.
 
 use std::time::Duration;
 
@@ -182,34 +186,68 @@ fn large_otlp_proto(text: &[u8]) -> Vec<u8> {
     .encode_to_vec()
 }
 
+fn part(body: &mut Vec<u8>, name: &str, data: &[u8]) {
+    body.extend_from_slice(
+        format!(
+            "--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            data.len()
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(data);
+    body.extend_from_slice(b"\r\n");
+}
+
 /// A multipart body with one large JSON part: the main part or a field.
 fn multipart_body(unit: &[u8], as_field: bool) -> Vec<u8> {
     let text = large_text(unit);
     let mut body = Vec::with_capacity(text.len() + 512);
-    let mut part = |name: String, data: &[u8]| {
-        body.extend_from_slice(
-            format!(
-                "--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\
-                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-                data.len()
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(data);
-        body.extend_from_slice(b"\r\n");
-    };
     if as_field {
-        part(format!("post.{RUN}"), format!(r#"{{"id":"{RUN}",{START}}}"#).as_bytes());
-        part(format!("post.{RUN}.inputs"), &[br#"{"t":""#.as_slice(), &text, br#""}"#].concat());
+        part(&mut body, &format!("post.{RUN}"), format!(r#"{{"id":"{RUN}",{START}}}"#).as_bytes());
+        part(&mut body, &format!("post.{RUN}.inputs"), &[br#"{"t":""#.as_slice(), &text, br#""}"#].concat());
     } else {
-        part(format!("post.{RUN}"), &large_operation(&text));
+        part(&mut body, &format!("post.{RUN}"), &large_operation(&text));
     }
     body.extend_from_slice(b"--b--\r\n");
     body
 }
 
-async fn multipart(unit: &[u8], as_field: bool) {
-    let body = Bytes::from(multipart_body(unit, as_field));
+/// Bytes per attachment an in-memory blob store holds (measured 1.7 KiB) for its entry and its
+/// path, which are not the request's memory: without them, a product
+/// reservation is checked against the store's own bookkeeping.
+const MEMORY_STORE_ENTRY_BYTES: usize = 2_048;
+
+/// A body of many small values, of a kind `unit` picks, in one field part:
+/// the shape of its JSON, not its bytes, is what it reserves.
+fn many_values_body(unit: &[u8]) -> Vec<u8> {
+    let value = ["0", "{\"a\":0}", "[]", "\"x\""][usize::from(unit.first().copied().unwrap_or(0)) % 4];
+    let count = 2_048 + usize::from(unit.get(1).copied().unwrap_or(0)) * 256;
+    let values = vec![value; count].join(",");
+    let mut body = Vec::with_capacity(values.len() + 512);
+    part(&mut body, &format!("post.{RUN}"), format!(r#"{{"id":"{RUN}",{START}}}"#).as_bytes());
+    part(&mut body, &format!("post.{RUN}.inputs"), format!(r#"{{"t":[{values}]}}"#).as_bytes());
+    body.extend_from_slice(b"--b--\r\n");
+    body
+}
+
+/// A body of one main part and attachment parts with names as long as
+/// `unit` picks: each holds its name, the bytes go to the store.
+fn attachments_body(unit: &[u8]) -> (Vec<u8>, usize) {
+    let count = 1 + usize::from(unit.first().copied().unwrap_or(0)) * 8;
+    let name_bytes = 1 + usize::from(unit.get(1).copied().unwrap_or(0)) * 4;
+    let mut body = Vec::new();
+    part(&mut body, &format!("post.{RUN}"), format!(r#"{{"id":"{RUN}",{START}}}"#).as_bytes());
+    for index in 0..count {
+        let name = format!("{index:0>name_bytes$}");
+        part(&mut body, &format!("attachment.{RUN}.{name}"), b"x");
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    (body, count)
+}
+
+async fn multipart(body: Vec<u8>, stored_attachments: usize) {
+    let body = Bytes::from(body);
     let blob = BlobStore::in_memory();
     let scope = WorkspaceScope::new(WorkspaceId::from_uuid(uuid::Uuid::nil()));
     let sink = AttachmentSink {
@@ -225,7 +263,7 @@ async fn multipart(unit: &[u8], as_field: bool) {
         .map(|at| Ok(body.slice(at..body.len().min(at + 64 * 1024))))
         .collect();
     let start = mark();
-    let limits = PartLimits { max_operations: 8, max_parts: 64, max_decoded: MAX_DECODED };
+    let limits = PartLimits { max_operations: 8, max_parts: 4_096, max_decoded: MAX_DECODED };
     let request = read_multipart(stream::iter(chunks), "b", &sink, limits, &mut reservation, 0).await;
     let mut kept = Vec::new();
     if let Ok(request) = request {
@@ -240,7 +278,7 @@ async fn multipart(unit: &[u8], as_field: bool) {
         }
     }
     let built = peak_since(start);
-    let reserved = reservation.reserved();
+    let reserved = reservation.reserved() + stored_attachments * MEMORY_STORE_ENTRY_BYTES;
     assert!(
         built <= reserved + OPERATION_BYTES,
         "built {built} of {reserved} reserved for a body of {}",
@@ -251,21 +289,26 @@ async fn multipart(unit: &[u8], as_field: bool) {
 
 pub fn run(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    let mode = u.arbitrary::<u8>().unwrap_or(0) % 10;
+    let mode = u.arbitrary::<u8>().unwrap_or(0) % 12;
     let body = u.take_rest();
     match mode {
         0 => batch(body),
         1 => otlp_json(body),
         2 => otlp_proto(body),
         3 => single(body),
-        4 => crate::block_on(multipart(body, false)),
-        5 => crate::block_on(multipart(body, true)),
+        4 => crate::block_on(multipart(multipart_body(body, false), 0)),
+        5 => crate::block_on(multipart(multipart_body(body, true), 0)),
         6 => {
             let op = large_operation(&large_text(body));
             batch(&[br#"{"post":["#.as_slice(), &op, b"]}"].concat());
         }
         7 => single(&large_operation(&large_text(body))),
         8 => otlp_json(&large_otlp_json(&large_text(body))),
-        _ => otlp_proto(&large_otlp_proto(&large_text(body))),
+        9 => otlp_proto(&large_otlp_proto(&large_text(body))),
+        10 => crate::block_on(multipart(many_values_body(body), 0)),
+        _ => {
+            let (body, count) = attachments_body(body);
+            crate::block_on(multipart(body, count));
+        }
     }
 }

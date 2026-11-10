@@ -211,7 +211,7 @@ fn write_all(corpus: &Path) {
         }
     }
     for unit in [&b"text"[..], "é".as_bytes(), b"\xff\xfe"] {
-        for mode in 4_u8..10 {
+        for mode in 4_u8..12 {
             let mut input = vec![mode];
             input.extend_from_slice(unit);
             seed(corpus, "prescan_bounds", &input);
