@@ -91,6 +91,8 @@ exclude_re = [
   'crates/orrery-core/src/feedback\.rs:575:23: replace > with >= in StatsAccumulator::finish',
   # equivalent: expecting only writes the text of a serde error, and the only caller discards that error with map_err(|_| self.error()), so what it writes cannot be seen.
   'crates/orrery-core/src/json/parser\.rs:228:9: replace <impl serde::de::Visitor<.\_> for LegacyNumber>::expecting -> std::fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: the body is Poll::Ready(Ok(())), and Poll::from is std's From<T> for Poll<T>, which is defined as Poll::Ready(t), so the mutant builds the very same value.
+  'crates/orrery-api/src/otlp/grpc\.rs:196:9: replace <impl tower::Service<http::Request<Body>> for TraceService>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)',
 ]
 
 # The python-worker group (mutmut 3.8.1, `just mutants python-worker`) has no
