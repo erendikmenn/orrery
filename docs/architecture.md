@@ -474,7 +474,8 @@ sequenceDiagram
 - **Bounded memory:** a request's raw body is read whole (the archive
   stores it as received; a chunked body has no length to check up front)
   and decoded as a stream from it, so attachments flow to the blob store
-  and are never held. The raw body and the decoded JSON are reserved from
+  and are never held (their names and metadata are, and those are reserved
+  per part). The raw body and the decoded JSON are reserved from
   a process-wide budget (`ORRERY_INGEST_BUFFER_BYTES`) as they are read; a
   request that finds no room within `ORRERY_INGEST_BUFFER_WAIT_MS` is
   answered 429 with `Retry-After` (after its body is read to the end and

@@ -66,6 +66,29 @@ pub const OTLP_JSON_TEXT_COPIES: usize = 8;
 /// attributes (measured like [`LANGSMITH_JSON_TEXT_COPIES`]).
 pub const PROTOBUF_TEXT_COPIES: usize = 8;
 
+/// What a stored attachment holds until its request ends, besides its name
+/// and content type: its [`orrery_core::run::Attachment`] (four strings and a
+/// size, 104 bytes), the 64 digits of its hash, its blob key and its entry
+/// among the attachments, with the slack of a growing collection, plus the
+/// framing of its part that the multipart parser's buffer keeps while it
+/// reads on.
+pub const ATTACHMENT_BYTES: usize = 768;
+
+/// Copies of an attachment's name held at once: the name kept in its
+/// [`orrery_core::run::Attachment`], and the two that a part's header takes
+/// in the parser's buffer, which grows by doubling while it holds the headers
+/// of the parts already read. Measured with a counting allocator.
+pub const ATTACHMENT_NAME_COPIES: usize = 3;
+
+/// What one stored attachment holds until its request ends. Its bytes are
+/// not held, they stream to the blob store, but its name is, and a body of
+/// many parts with long names holds more than its parts' fixed cost.
+pub const fn attachment_bytes(name: usize, content_type: usize) -> usize {
+    ATTACHMENT_BYTES
+        .saturating_add(name.saturating_mul(ATTACHMENT_NAME_COPIES))
+        .saturating_add(content_type)
+}
+
 /// What a body decodes into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
@@ -433,6 +456,15 @@ mod tests {
         let mut text = JsonText::new(100);
         assert_eq!(text.add(&[b'1'; 40]), 200 - 80 + JSON_VALUE_BYTES);
         assert_eq!(text.add(&[b'1'; 40]), JSON_VALUE_BYTES);
+    }
+
+    #[test]
+    fn attachments_hold_their_names() {
+        assert_eq!(
+            attachment_bytes(1_000, 20),
+            ATTACHMENT_BYTES + 3 * 1_000 + 20
+        );
+        assert_eq!(attachment_bytes(usize::MAX, 0), usize::MAX);
     }
 
     #[test]

@@ -34,7 +34,7 @@ use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::op::{OpKind, timestamp};
 use crate::parts::{Part, Parts};
-use crate::shape::{JsonText, OPERATION_BYTES};
+use crate::shape::{JsonText, OPERATION_BYTES, attachment_bytes};
 
 /// The longest attachment name accepted.
 pub const MAX_ATTACHMENT_NAME_BYTES: usize = 1_024;
@@ -373,6 +373,11 @@ where
                 }
             }
             Some(PartName::Attachment(run_id, attachment)) => {
+                held = held.saturating_add(attachment_bytes(
+                    attachment.len(),
+                    field.attachment_content_type().map_or(0, |text| text.len()),
+                ));
+                charge(reservation, held).await?;
                 let op = latest_of_run
                     .get(&run_id)
                     .and_then(|&position| request.ops.get_mut(position));

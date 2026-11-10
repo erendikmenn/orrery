@@ -340,6 +340,79 @@ async fn assert_multipart_within_its_reservation(text: &[u8]) {
     );
 }
 
+/// A multipart body with one main part and `count` attachments named
+/// `name_bytes` long: each holds its name until the request ends, and a body
+/// that repeats the bytes of a name reserved a flat charge for its part.
+async fn attachments_reservation(count: usize, name_bytes: usize) -> (usize, usize) {
+    const RUN: &str = "01a17e76-9c64-738e-9cc4-e33934b7a2de";
+    let mut body = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"post.{RUN}\"\r\n\r\n\
+         {{\"id\":\"{RUN}\",\"start_time\":\"2026-10-27T17:44:24Z\"}}\r\n"
+    )
+    .into_bytes();
+    for index in 0..count {
+        let name = format!("{index:0>name_bytes$}");
+        body.extend_from_slice(
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"attachment.{RUN}.{name}\"\r\n\
+                 Content-Type: text/plain\r\n\r\nx\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    let body = Bytes::from(body);
+    let dir = tempfile::tempdir().unwrap();
+    // On disk: the bytes of an in-memory store would count as the request's.
+    let url = url::Url::from_directory_path(dir.path()).unwrap();
+    let blob = BlobStore::open(&url).await.unwrap();
+    let sink = AttachmentSink {
+        blob: &blob,
+        scope: WorkspaceScope::new(WorkspaceId::from_uuid(uuid::Uuid::nil())),
+        request_id: RequestId::from_uuid(uuid::Uuid::nil()),
+        limit: 1024 * 1024,
+    };
+    let budget = MemoryBudget::new(1024 * 1024 * 1024, Duration::ZERO);
+    let mut reservation = budget.reservation();
+    let chunks: Vec<Result<Bytes, IngestError>> = (0..body.len())
+        .step_by(64 * 1024)
+        .map(|at| Ok(body.slice(at..body.len().min(at + 64 * 1024))))
+        .collect();
+    let limits = PartLimits {
+        max_operations: 8,
+        max_parts: count + 1,
+        max_decoded: usize::MAX / 8,
+    };
+    let start = mark();
+    let request = read_multipart(
+        stream::iter(chunks),
+        "b",
+        &sink,
+        limits,
+        &mut reservation,
+        0,
+    )
+    .await
+    .unwrap();
+    let built = peak_since(start);
+    assert_eq!(request.ops[0].attachments.len(), count);
+    drop(request);
+    (built, reservation.reserved())
+}
+
+/// Attachments are not held, but their names are: 4,000 parts of a 1 KiB
+/// name built 15 MiB against the 1 MiB their flat charge reserved.
+#[tokio::test(flavor = "current_thread")]
+async fn multipart_reservations_cover_attachment_names() {
+    for name_bytes in [8, 1_024] {
+        let (built, reserved) = attachments_reservation(2_000, name_bytes).await;
+        assert!(
+            built <= reserved,
+            "built {built} of {reserved} reserved for names of {name_bytes} bytes",
+        );
+    }
+}
+
 /// Large valid text with a stray byte at each end: the replacements outgrew
 /// the buffer `String::from_utf8_lossy` started from, which doubled, so two
 /// bytes took another copy of the text.
