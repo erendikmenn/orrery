@@ -692,10 +692,14 @@ describe("large data", () => {
     fireEvent.click(within(table).getByRole("button", { name: "Load correct of second run" }));
     const dialog = await screen.findByRole("dialog", { name: "second run, 1 run" });
     expect(within(dialog).getByText("a long comm")).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Load all of it" }));
+    const loadAll = within(dialog).getByRole("button", { name: "Load all of it" });
+    loadAll.focus();
+    fireEvent.click(loadAll);
     expect(await within(dialog).findByText("a long comment, in full")).toBeTruthy();
     expect(api.requestsTo("GET /feedback/{feedback_id}")).toHaveLength(1);
     expect(within(dialog).getByRole("heading", { name: "Value" })).toBeTruthy();
+    // The button went away: focus goes to what it loaded, inside the modal.
+    await waitFor(() => expect(document.activeElement?.textContent).toContain("a long comment"));
   });
 
   it("says when feedback was left out of these rows", async () => {
@@ -805,6 +809,56 @@ describe("picking and shaping the comparison", () => {
       }),
     );
     expect((screen.getByLabelText("Add an experiment") as HTMLSelectElement).value).toBe("");
+  });
+
+  it("hands focus to Refresh when the tenth experiment fills the comparison", async () => {
+    const nine = Array.from(
+      { length: 9 },
+      (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    ).join(",");
+    renderApp(`${PAGE}?ids=${nine}`, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const select = await screen.findByLabelText("Add an experiment");
+    await within(select).findByRole("option", { name: "third run" });
+    fireEvent.change(select, { target: { value: "00000000-0000-4000-8000-0000000000fa" } });
+    const add = screen.getByRole("button", { name: "Add" });
+    add.focus();
+    fireEvent.click(add);
+    expect(await screen.findByText("At most 10 experiments can be compared.")).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Refresh");
+  });
+
+  it("hands focus to All experiments when Keep the first 10 goes away", async () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `id-${index}`).join(",");
+    renderApp(`${PAGE}?ids=${ids}`, routes());
+    const keep = await screen.findByRole("button", { name: "Keep the first 10" });
+    keep.focus();
+    fireEvent.click(keep);
+    await screen.findByRole("table", { name: "Comparison" });
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "All experiments" }));
+  });
+
+  it("hands focus to the picker when no experiment is left to load", async () => {
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "GET /experiments": (request) =>
+          request.query.get("cursor")
+            ? { items: [], next_cursor: null }
+            : { items: [baseline(), other()], next_cursor: "more" },
+      }),
+    );
+    await screen.findByRole("table", { name: "Comparison" });
+    const more = await screen.findByRole("button", { name: "Load more experiments" });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Load more experiments" })).toBeNull(),
+    );
+    expect(api.requestsTo("GET /experiments").at(-1)?.query.get("cursor")).toBe("more");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Add an experiment")),
+    );
   });
 
   it("adds nothing when Add is pressed with no choice", async () => {

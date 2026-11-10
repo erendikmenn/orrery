@@ -156,6 +156,8 @@ function AddExperiment({
   // A choice takes effect on Add: arrow keys on a closed select change its value, so
   // adding on change would add an experiment with every press.
   const [choice, setChoice] = useState("");
+  const select = useRef<HTMLSelectElement>(null);
+  const pressedLoadMore = useRetryFocus(!experiments.isFetchingNextPage, () => select.current);
   if (picked.length >= MAX_COMPARED) {
     return <p className="text-muted">At most {MAX_COMPARED} experiments can be compared.</p>;
   }
@@ -163,6 +165,7 @@ function AddExperiment({
   return (
     <div className="flex flex-wrap items-end gap-2">
       <SelectField
+        ref={select}
         label="Add an experiment"
         value={chosen}
         onChange={(event) => setChoice(event.target.value)}
@@ -192,11 +195,11 @@ function AddExperiment({
       {experiments.hasNextPage ? (
         <Button
           aria-disabled={experiments.isFetchingNextPage}
-          onClick={() => {
+          onClick={pressedLoadMore(() => {
             if (!experiments.isFetchingNextPage) {
               void experiments.fetchNextPage();
             }
-          }}
+          })}
         >
           Load more experiments
         </Button>
@@ -225,8 +228,11 @@ function FeedbackEntry({
   const [asked, setAsked] = useState(false);
   const full = useFullFeedback(workspaceId, entry.feedback_id, asked);
   const comment = full.data?.feedback.comment ?? entry.comment;
+  const box = useRef<HTMLDivElement>(null);
+  // Load all of it goes away once it has answered, and focus goes to what it loaded.
+  const pressed = useRetryFocus(asked && !full.isFetching, () => box.current);
   return (
-    <div className="flex flex-col gap-0.5">
+    <div ref={box} tabIndex={-1} className="flex flex-col gap-0.5">
       <p>
         <span className="wrap-anywhere text-muted">{feedbackKey}</span>{" "}
         <MonoValue>{feedbackText([entry])}</MonoValue>
@@ -237,10 +243,14 @@ function FeedbackEntry({
       ) : null}
       {entry.truncated && !full.data ? (
         full.isError ? (
-          <StateView kind="error" error={full.error} onRetry={() => void full.refetch()} />
+          <StateView kind="error" error={full.error} onRetry={pressed(() => full.refetch())} />
         ) : (
           <div>
-            <Button aria-disabled={asked} onClick={() => setAsked(true)} className="-ml-2.5">
+            <Button
+              aria-disabled={asked}
+              onClick={pressed(() => setAsked(true))}
+              className="-ml-2.5"
+            >
               {asked ? "Loading ..." : "Load all of it"}
             </Button>
           </div>
@@ -944,8 +954,9 @@ export function ComparisonPage() {
   };
   const changeIds = (next: string[]) => {
     // Remove goes away once pressed, and focus goes to a control that stays: section 2.6.
-    // Add an experiment stays, so its focus is left alone.
-    if (next.length < ids.length) {
+    // So does the picker when the tenth experiment fills the comparison. Otherwise it
+    // stays, so its focus is left alone.
+    if (next.length < ids.length || next.length >= MAX_COMPARED) {
       (next.length === 0 ? allLink.current : (refreshButton.current ?? allLink.current))?.focus();
     }
     go({ ...search, ids: joinIds(next) });
@@ -975,7 +986,13 @@ export function ComparisonPage() {
         <StateView kind="empty" title={`At most ${MAX_COMPARED} experiments can be compared`}>
           <p>This link names {ids.length}.</p>
           <div className="-ml-2.5">
-            <Button onClick={() => go({ ...search, ids: joinIds(ids.slice(0, MAX_COMPARED)) })}>
+            <Button
+              onClick={() => {
+                // This whole notice goes away, so focus goes where it can stay.
+                allLink.current?.focus();
+                go({ ...search, ids: joinIds(ids.slice(0, MAX_COMPARED)) });
+              }}
+            >
               Keep the first {MAX_COMPARED}
             </Button>
           </div>
