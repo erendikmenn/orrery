@@ -434,6 +434,15 @@ mod tests {
     }
 
     #[test]
+    fn a_boolean_membership_binds_its_flags_as_numbers() {
+        let (sql, values) = compile(json!(
+            {"op": "in", "field": "is_root", "values": [true, false]}
+        ));
+        assert_eq!(sql, "ifNull(has({p0:Array(UInt8)}, is_root), 0)");
+        assert_eq!(values, vec![("p0".to_owned(), Value::UIntList(vec![1, 0]))]);
+    }
+
+    #[test]
     fn search_needs_a_scope() {
         let filter: RunFilter =
             serde_json::from_value(json!({"op": "search", "query": "x"})).unwrap();

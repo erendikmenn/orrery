@@ -511,6 +511,31 @@ mod tests {
     }
 
     #[test]
+    fn roots_only_is_the_flag_or_a_required_true_is_root() {
+        let is_root = serde_json::json!({"op": "eq", "field": "is_root", "value": true});
+        let other = serde_json::json!({"op": "eq", "field": "name", "value": "x"});
+        assert!(!roots_only(&plain_query()));
+        let mut root_only = plain_query();
+        root_only.root_only = true;
+        assert!(roots_only(&root_only));
+        assert!(roots_only(&filtered(is_root.clone())));
+        assert!(roots_only(&filtered(
+            serde_json::json!({"op": "and", "filters": [other, is_root]})
+        )));
+        // Each of these still lets a non-root run through.
+        for filter in [
+            serde_json::json!({"op": "eq", "field": "is_root", "value": false}),
+            serde_json::json!({"op": "neq", "field": "is_root", "value": true}),
+            serde_json::json!({"op": "or", "filters": [
+                {"op": "eq", "field": "is_root", "value": true},
+                {"op": "eq", "field": "name", "value": "x"},
+            ]}),
+        ] {
+            assert!(!roots_only(&filtered(filter.clone())), "{filter}");
+        }
+    }
+
+    #[test]
     fn only_usage_comparisons_read_the_rollups() {
         assert!(!needs_rollups(&plain_query()));
         assert!(!needs_rollups(&filtered(

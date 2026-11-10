@@ -423,6 +423,7 @@ async fn filters_match_the_reference_evaluation() {
         json!({"op": "exists", "field": "error"}),
         json!({"op": "eq", "field": "error", "value": "\"Boom happened\""}),
         json!({"op": "eq", "field": "is_root", "value": false}),
+        json!({"op": "in", "field": "is_root", "values": [true]}),
         json!({"op": "eq", "field": "trace_id", "value": trace.to_string()}),
         json!({"op": "in", "field": "id", "values": [
             fixture.runs[1].identity.run_id.to_string(),
