@@ -2,6 +2,7 @@
 //! nothing decompresses past the pointer's size, and the hash is verified.
 
 use std::str::FromStr as _;
+use std::sync::OnceLock;
 
 use arbitrary::Unstructured;
 use bytes::Bytes;
@@ -44,6 +45,42 @@ fn identity(workspace: WorkspaceId) -> RunIdentity {
         run_id: RunId::from_uuid(id),
         start_time: Timestamp::from_micros(1_700_000_000_000_000),
     }
+}
+
+/// How much the bomb frame decompresses to: far past any pointer, and past
+/// every allowance below, so a read that does not stop at the pointer fails.
+const BOMB_BYTES: usize = 8 * 1024 * 1024;
+
+/// What decoding holds besides the pointer's text: the decoder's buffers.
+const DECODE_SLACK: usize = 1024 * 1024;
+
+/// The frame of the bomb: compressed once per process, it is only read here.
+fn bomb() -> &'static [u8] {
+    static BOMB: OnceLock<Vec<u8>> = OnceLock::new();
+    BOMB.get_or_init(|| zstd::bulk::compress(&vec![0; BOMB_BYTES], 3).unwrap())
+}
+
+/// A blob that expands past the pointer's size is refused without building
+/// more than the pointer names.
+async fn expands_past_pointer(
+    store: &BlobStore,
+    scope: &WorkspaceScope,
+    key: &str,
+    hash: &str,
+    frame: Bytes,
+    size: u64,
+) {
+    let pointer = BlobPointer::new(size, hash, key).unwrap();
+    put(store, key, frame).await.unwrap();
+    let start = mark();
+    let outcome = store.fetch_payload(scope, &pointer).await;
+    let built = peak_since(start);
+    // A frame larger than a blob of this pointer can be is refused unread.
+    assert!(
+        matches!(outcome, Err(BlobError::Corrupt(_) | BlobError::TooLarge { .. })),
+        "{outcome:?}"
+    );
+    assert!(built as u64 <= size * 3 + DECODE_SLACK as u64, "built {built} for a pointer of {size} bytes");
 }
 
 async fn payload(data: &[u8]) -> Option<()> {
@@ -100,12 +137,27 @@ async fn payload(data: &[u8]) -> Option<()> {
         Err(BlobError::Corrupt(_))
     ));
 
-    // Bytes that are not this blob, under the pointer's key.
+    // Bytes that are not this blob, under the pointer's key: whatever they
+    // decode to stops at the pointer's size.
     put(&store, pointer.key(), Bytes::copy_from_slice(data)).await.unwrap();
-    match store.fetch_payload(&scope, &pointer).await {
+    let start = mark();
+    let outcome = store.fetch_payload(&scope, &pointer).await;
+    let built = peak_since(start);
+    assert!(built as u64 <= size * 3 + DECODE_SLACK as u64, "built {built} for {size} bytes");
+    match outcome {
         Ok(text) => assert_eq!(text, long),
         Err(err) => assert!(matches!(err, BlobError::Corrupt(_)), "{err:?}"),
     }
+
+    // A frame that decompresses past its pointer's size, built from the input
+    // so the fuzzer sees decode, and a bomb much larger than any allowance.
+    let hash = pointer.blake3_hex();
+    let longer = long.repeat(8);
+    let frame = Bytes::from(zstd::bulk::compress(longer.as_bytes(), 3).unwrap());
+    expands_past_pointer(&store, &scope, pointer.key(), hash, frame, size).await;
+    let small = 1 + u64::from(tweak);
+    let frame = Bytes::from_static(bomb());
+    expands_past_pointer(&store, &scope, pointer.key(), hash, frame, small).await;
     Some(())
 }
 

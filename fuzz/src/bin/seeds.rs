@@ -354,6 +354,9 @@ fn write_all(corpus: &Path) {
         format!("orrery-blob:v2:1:{hash}:k").as_bytes(),
     );
     seed(corpus, "blob_pointer_and_payload", &noise(31, 64));
+    // A blob under the pointer's key that is a zstd frame, so decode runs.
+    let frame = zstd::bulk::compress(b"{\"a\":\"not this blob\"}", 3).unwrap();
+    seed(corpus, "blob_pointer_and_payload", &frame);
 
     seed(corpus, "signed_url", &noise(32, 256));
     seed(corpus, "signed_url", b"e30.AAAA");
