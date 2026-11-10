@@ -17,12 +17,19 @@ import { LiveNote } from "../datasets/live-note.tsx";
 import { useExample } from "../datasets/queries.ts";
 import { firstControl, useRetryFocus } from "../rules/retry-focus.ts";
 import {
+  useAllFeedbackKeys,
   useComparison,
   useFullFeedback,
   useGoneExperiments,
   useLowerIsBetter,
 } from "./comparison-queries.ts";
-import { hasTruncated, sortField, sortedRows, worseThanBaseline } from "./comparison-view.ts";
+import {
+  experimentKeys,
+  hasTruncated,
+  sortField,
+  sortedRows,
+  worseThanBaseline,
+} from "./comparison-view.ts";
 import {
   type ComparisonFeedback,
   type ComparisonRow,
@@ -592,23 +599,27 @@ function ComparisonView({
   const [openExample, setOpenExample] = useState<string | null>(null);
   const results = useRef<HTMLElement>(null);
   const retrying = useRetryFocus(!comparison.isFetching, () => firstControl(results.current));
+  const allKeys = useAllFeedbackKeys(workspaceId, ids, keys.length > 0);
+  const retryingKeys = useRetryFocus(!allKeys.isFetching, () => firstControl(results.current));
+  // What was on offer when a key was last turned off, until the read above has answered.
+  const [keptKeys, setKeptKeys] = useState<{ ids: string[]; keys: string[] }>({ ids, keys: [] });
 
   const shownKeys = useMemo(
     () => (keys.length > 0 ? keys : topFeedbackKeys(experiments, FEEDBACK_COLUMNS)),
     [keys, experiments],
   );
-  const knownKeys = useMemo(() => {
-    const all = new Set(shownKeys);
-    for (const experiment of experiments) {
-      for (const key of Object.keys(experiment.aggregates.feedback_stats)) {
-        all.add(key);
-      }
-      for (const key of experiment.evaluator_keys) {
-        all.add(key);
-      }
-    }
-    return [...all].sort();
-  }, [experiments, shownKeys]);
+  const knownKeys = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...shownKeys,
+          ...experimentKeys(experiments),
+          ...(allKeys.data ?? []),
+          ...(keptKeys.ids === ids ? keptKeys.keys : []),
+        ]),
+      ].sort(),
+    [experiments, shownKeys, allKeys.data, keptKeys, ids],
+  );
   const columns = useMemo(
     () =>
       comparisonColumns({
@@ -648,6 +659,7 @@ function ComparisonView({
     const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
     // No key left means no scores asked for, which the URL cannot say: keep this one.
     if (next.length > 0) {
+      setKeptKeys({ ids, keys: knownKeys });
       onChangeKeys(next);
     }
   };
@@ -746,6 +758,16 @@ function ComparisonView({
           </Button>
         </div>
         <KeyToggles known={knownKeys} shown={shownKeys} onToggle={toggleKey} />
+        <LiveNote>
+          {allKeys.isError ? (
+            <>
+              <span className="block px-5 text-muted">
+                Scores that are not shown may be missing from this list.
+              </span>
+              <StaleNote error={allKeys.error} onRetry={retryingKeys(() => allKeys.refetch())} />
+            </>
+          ) : null}
+        </LiveNote>
         {filtering ? (
           <p className="px-5 text-muted">
             Sorting and this filter cover loaded rows only: the API has no order by score.

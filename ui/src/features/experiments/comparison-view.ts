@@ -1,4 +1,13 @@
-import type { ComparisonFeedback, ComparisonRow, ComparisonRun } from "./queries.ts";
+import type { ComparisonFeedback, ComparisonRow, ComparisonRun, Experiment } from "./queries.ts";
+
+/** Every feedback key of these experiments: their aggregates' and `evaluator_keys`. */
+export function experimentKeys(experiments: Experiment[]): string[] {
+  const keys = experiments.flatMap((experiment) => [
+    ...Object.keys(experiment.aggregates.feedback_stats),
+    ...experiment.evaluator_keys,
+  ]);
+  return [...new Set(keys)];
+}
 
 /** What a score compares as. A boolean counts as 1 or 0. Anything else has no order. */
 export function numericScore(entries: ComparisonFeedback[] | undefined): number | null {

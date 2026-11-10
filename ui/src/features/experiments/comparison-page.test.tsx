@@ -616,10 +616,98 @@ describe("picking and shaping the comparison", () => {
     await screen.findByRole("table", { name: "Comparison" });
     fireEvent.click(screen.getByRole("button", { name: "helpful", pressed: true }));
     await waitFor(() =>
-      expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
-        feedback_keys: ["correct"],
-      }),
+      expect(
+        api
+          .requestsTo("POST /experiments/compare")
+          .filter((call) => (call.body as { limit: number }).limit !== 1)
+          .at(-1)?.body,
+      ).toMatchObject({ feedback_keys: ["correct"] }),
     );
+  });
+
+  describe("the keys on offer once the answer narrows", () => {
+    // As the API does: `feedback_keys` limits the rows and the aggregates alike.
+    const keyStats = {
+      correct: { n: 9, avg: 0.9 },
+      extra: { n: 4, avg: 0.4 },
+      helpful: { n: 8, avg: 0.8 },
+      tone: { n: 2, avg: 0.2 },
+    };
+    const narrowed = (request: { body: unknown }) => {
+      const keys = (request.body as { feedback_keys?: string[] }).feedback_keys;
+      const feedback_stats = Object.fromEntries(
+        Object.entries(keyStats).filter(([key]) => keys === undefined || keys.includes(key)),
+      );
+      return comparison([row([run(1)], [run(1)])], {
+        experiments: [
+          base("baseline run", EXPERIMENT_ID, {
+            evaluator_keys: [],
+            aggregates: aggregates({ feedback_stats }),
+          }),
+          other({ evaluator_keys: [] }),
+        ],
+      });
+    };
+    const toggles = () =>
+      within(screen.getByRole("group", { name: "Scores" }))
+        .getAllByRole("button")
+        .map((button) => button.textContent);
+
+    it("still offers every key after one is turned off, and turns it back on", async () => {
+      const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": narrowed }));
+      await screen.findByRole("table", { name: "Comparison" });
+      expect(toggles()).toEqual(["correct", "extra", "helpful", "tone"]);
+      fireEvent.click(screen.getByRole("button", { name: "helpful", pressed: true }));
+      await screen.findByRole("button", { name: "helpful", pressed: false });
+      await waitFor(() =>
+        expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+          limit: 1,
+        }),
+      );
+      expect(toggles()).toEqual(["correct", "extra", "helpful", "tone"]);
+      fireEvent.click(screen.getByRole("button", { name: "tone", pressed: false }));
+      await waitFor(() => {
+        const asked = api
+          .requestsTo("POST /experiments/compare")
+          .map((call) => (call.body as { feedback_keys?: string[] }).feedback_keys);
+        expect(asked).toContainEqual(["correct", "extra", "tone"]);
+      });
+    });
+
+    it("reads every key once for a link that names only some", async () => {
+      const { api } = renderApp(
+        `${BOTH}&keys=correct`,
+        routes({ "POST /experiments/compare": narrowed }),
+      );
+      await screen.findByRole("table", { name: "Comparison" });
+      await screen.findByRole("button", { name: "tone", pressed: false });
+      expect(toggles()).toEqual(["correct", "extra", "helpful", "tone"]);
+      const whole = api
+        .requestsTo("POST /experiments/compare")
+        .filter((call) => (call.body as { limit: number }).limit === 1);
+      expect(whole).toHaveLength(1);
+      expect(whole[0]?.body).not.toHaveProperty("feedback_keys");
+    });
+
+    it("says when the keys could not all be read, and offers the read again", async () => {
+      let broken = true;
+      renderApp(
+        `${BOTH}&keys=correct`,
+        routes({
+          "POST /experiments/compare": (request) =>
+            broken && (request.body as { limit: number }).limit === 1
+              ? new ApiFailure(500, "internal", "boom")
+              : narrowed(request),
+        }),
+      );
+      await screen.findByRole("table", { name: "Comparison" });
+      expect(await screen.findByText(/may be missing from this list/)).toBeTruthy();
+      expect(toggles()).toEqual(["correct"]);
+      broken = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("button", { name: "tone", pressed: false });
+      expect(screen.queryByText(/may be missing from this list/)).toBeNull();
+    });
   });
 
   it("filters loaded rows to the worse ones and says it covers only those", async () => {

@@ -6,6 +6,7 @@ import { ApiError } from "../../api/errors.ts";
 import { exactMember, parseExact } from "../../api/json-text.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
+import { experimentKeys } from "./comparison-view.ts";
 import type { ComparisonRow, Experiment } from "./queries.ts";
 
 type Schemas = components["schemas"];
@@ -51,6 +52,24 @@ export function useComparison(workspaceId: string, ids: string[], keys: string[]
     datasetVersion: first?.dataset_version ?? null,
     feedbackTruncated: query.data?.pages.some((page) => page.feedback_truncated) ?? false,
   };
+}
+
+/**
+ * Every feedback key of the compared experiments. `feedback_keys` narrows the comparison's
+ * aggregates too, so a key that was turned off is no longer in the answer that narrowed it.
+ * One row is enough: only the aggregates are read here.
+ */
+export function useAllFeedbackKeys(workspaceId: string, ids: string[], enabled: boolean) {
+  return useQuery({
+    queryKey: [...comparisonKey(workspaceId), "all-keys", ids] as const,
+    enabled,
+    queryFn: ({ signal }) =>
+      inWorkspace(workspaceId).post("/experiments/compare", {
+        body: { experiment_ids: ids, limit: 1 },
+        signal,
+      }),
+    select: (reply) => experimentKeys(reply.experiments),
+  });
 }
 
 /**
