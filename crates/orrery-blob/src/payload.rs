@@ -202,6 +202,11 @@ mod tests {
         assert_eq!(payload, Payload::inline(text));
     }
 
+    #[test]
+    fn the_fetch_limit_is_256_mib() {
+        assert_eq!(MAX_FETCH_BYTES, 268_435_456);
+    }
+
     #[tokio::test]
     async fn large_payloads_are_offloaded_with_a_preview_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
