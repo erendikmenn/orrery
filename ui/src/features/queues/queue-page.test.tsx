@@ -72,6 +72,22 @@ describe("a review queue's page", () => {
     );
   });
 
+  it("breaks a long rubric key and description instead of scrolling the page", async () => {
+    const key = "k".repeat(200);
+    const description = "d".repeat(460);
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({ rubric_items: [rubricItem({ feedback_key: key, description })] }),
+      }),
+    );
+    const rubric = await screen.findByRole("region", { name: "Rubric" });
+    const keyText = await within(rubric).findByText(key);
+    expect(keyText.parentElement?.className).toContain("wrap-anywhere");
+    expect(within(rubric).getByText(description).className).toContain("wrap-anywhere");
+  });
+
   it("names a run by reading it, and a thread by its id, and links each to its feedback", async () => {
     const { api } = renderApp(
       PAGE,

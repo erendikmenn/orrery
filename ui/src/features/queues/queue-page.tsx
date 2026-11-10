@@ -306,14 +306,16 @@ function RubricSummary({ workspaceId, queue }: { workspaceId: string; queue: Que
     <ul className="flex flex-col gap-2">
       {rubric.map((item) => (
         <li key={item.feedback_key} className="flex flex-col gap-0.5">
-          <span>
+          <span className="wrap-anywhere">
             <MonoValue>{item.feedback_key}</MonoValue>{" "}
             <span className="text-muted">
               {types.get(item.feedback_key) ?? "no config"}
               {item.is_required ? ", required" : ""}
             </span>
           </span>
-          {item.description ? <span className="text-muted">{item.description}</span> : null}
+          {item.description ? (
+            <span className="text-muted wrap-anywhere">{item.description}</span>
+          ) : null}
         </li>
       ))}
     </ul>
