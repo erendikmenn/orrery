@@ -328,6 +328,32 @@ describe("a rootless turn", () => {
     expect(turnBox.getByText("2 failed").className.split(" ")).toContain("text-accent");
   });
 
+  it("keeps a rootless turn's outcome once a later page is loaded", async () => {
+    const headRun = head();
+    const firstPage: ThreadDetail = {
+      ...answer(headRun, rootlessTrace(headRun, { total_tokens: 77, total_cost: 0.5 })),
+      next_cursor: "page-2",
+    };
+    renderApp(
+      AT(),
+      routes((request) =>
+        request.query.get("cursor") === "page-2"
+          ? detail([turn({ is_root: true, name: "later" })])
+          : firstPage,
+      ),
+    );
+    await turnItems();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(2));
+
+    const [item] = await turnItems();
+    const turnBox = within(item as HTMLElement);
+    expect(turnBox.getByText("root not received yet")).toBeTruthy();
+    expect(turnBox.getByText("Tokens").parentElement?.textContent).toBe("Tokens 77");
+    expect(turnBox.getByText("Cost").parentElement?.textContent).toBe("Cost $0.5000");
+  });
+
   it("leaves a root turn as it was", async () => {
     renderApp(
       AT(),
