@@ -423,11 +423,14 @@ test("the page of one job holds in both themes and on a phone", { skip }, async 
   );
 });
 
-test("a screen still to come says so inside the frame", { skip }, async () => {
+test("the datasets screen is built and reads inside the frame", { skip }, async () => {
   await sweep(
-    "not-built",
+    "datasets",
     () => `/w/${seeded.workspaceId}/datasets`,
-    (page) => page.getByText("This screen is not built yet").waitFor(),
+    async (page) => {
+      await page.getByRole("heading", { name: "Datasets", exact: true }).waitFor();
+      assert.equal(await page.getByText("This screen is not built yet").count(), 0);
+    },
   );
 });
 
