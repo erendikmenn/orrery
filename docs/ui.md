@@ -494,9 +494,9 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   screen, run in a Web Worker, with the one tokenizer in `api/json-text.ts`. The other
   screens that read a response as exact text tokenize it on the main thread: a dataset and
   its examples, the run under review, an evaluator and its revisions, a rule, an experiment
-  and a comparison's feedback, as do the datasets and evaluator forms for what they hold.
-  What that costs on the main thread has not been measured. The viewer virtualizes its
-  lines and expands lazily.
+  and a comparison's feedback, a job's payload and result, as do the datasets and evaluator
+  forms for what they hold. What that costs on the main thread has not been measured. The
+  viewer virtualizes its lines and expands lazily.
 - **Text only.** Payload strings are rendered as text. Markdown or HTML in a
   payload is never interpreted: a trace holds whatever an agent or a user wrote.
 
