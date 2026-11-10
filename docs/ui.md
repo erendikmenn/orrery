@@ -44,7 +44,7 @@ two disagree.
 5. [Serving the assets](#5-serving-the-assets)
 6. [Shared states](#6-shared-states)
 7. [Screens, in build order](#7-screens-in-build-order)
-8. [Unmerged API](#8-unmerged-api)
+8. [Traces without a root](#8-traces-without-a-root)
 9. [Gaps](#9-gaps)
 10. [Operation coverage](#10-operation-coverage)
 11. [Differences from architecture section 12](#11-differences-from-architecture-section-12)
@@ -289,7 +289,7 @@ particular.
 | `pending` | running | `muted` |
 | `error` | error | `accent`, 500 |
 | `zombie` | zombie (reserved, not produced in v1) | `accent`, 500 |
-| null (a rootless trace, once [section 8](#8-unmerged-api) lands) | unknown | `muted` |
+| null (a rootless trace, [section 8](#8-traces-without-a-root)) | unknown | `muted` |
 
 Open enumerations (`run_type`, `JobKind`, `EvaluatorKind`, target kinds) are shown
 verbatim. An unknown value must never break a view.
@@ -468,7 +468,7 @@ out any `Retry-After`.
 | Traces, first page | 5 s | Only the first page is loaded, the range ends at now and the project read has not answered 404 |
 | Trace tree | 3 s, or 15 s above 5,000 runs | A real run of the trace has no `end_time` |
 | Selected step | 3 s | That step is `pending` |
-| Thread detail, last loaded page only | 5 s | The latest turn is `pending` |
+| Thread detail, last loaded page only | 5 s | The latest turn is `pending`, or is rootless with its root awaited |
 | Experiment | 5 s | `status` is `running` |
 | Rule statistics | 5 s | A backfill runs or jobs are queued |
 | A job the user started | 2 s | It is `queued` or `leased` |
@@ -637,8 +637,7 @@ time range primitives.
 
 The order below puts each screen after what it needs. Tracing comes first because
 it is the product's core. Settings comes before datasets because evaluators and the
-experiment runner need a provider credential. Screens that depend on unmerged API
-can start now: [section 8](#8-unmerged-api) says what changes when it lands.
+experiment runner need a provider credential.
 
 ### 7.1 Shell and sign-in
 
@@ -662,7 +661,6 @@ project named `default`. `/sign-in`. Everything else sits under
 - Large data: the project switcher searches with `name_contains` and pages by
   cursor.
 
-**Unmerged API.** None.
 
 ### 7.2 Projects
 
@@ -689,7 +687,6 @@ panel stays: Cancel, New project and the rows' Edit and Delete wait for the answ
 - Running spans: none.
 - Large data: standard.
 
-**Unmerged API.** None.
 
 ### 7.3 Traces
 
@@ -701,9 +698,10 @@ errors only, filters, sort and `view=traces|runs`.
 
 **Operations.**
 
-- `queryRuns`, with `root_only: true` for traces and `false` for the runs view.
-- After the merge, `queryTraces` for the default traces view
-  ([section 8](#8-unmerged-api)).
+- `queryTraces` for the default traces view, one row per trace in `start_time` order
+  ([section 8](#8-traces-without-a-root)).
+- `queryRuns` with `root_only: true` when another column sorts the traces view, and
+  `root_only: false` for the runs view.
 - `getProject` for the title and the empty state.
 - `createExamplesFromRuns` with `listDatasets`, and `addAnnotationQueueItems` with
   `listAnnotationQueues`, for the bulk actions.
@@ -711,7 +709,11 @@ errors only, filters, sort and `view=traces|runs`.
 The header row has a search box bound to `search`. Under it, the loaded count, an
 Errors only toggle (accent while pressed), an Every run toggle for the runs view, the
 Filters button and the range. Columns: Trace, Status, Started, Latency, Tokens, Cost,
-all but Status sorted by the server. A null `name` reads "unnamed" in `muted`. The
+all but Status sorted by the server. A null `name` reads "unnamed" in `muted`. On
+`queryTraces` a filter and the search match a trace when any of its runs matches, so
+Errors only finds a failed child under a successful root; the Filters panel says so.
+Sorted by anything but time, the list is `queryRuns` over root runs, which a filter
+reads alone, and the page says traces without a root are not in that sort. The
 count says "50 loaded", adds ", more to load" while `next_cursor` is set, and never
 claims a total ([L2](#92-limits-inside-served-screens)).
 
@@ -722,8 +724,9 @@ nodes and 4,096-byte strings. The filter lives in the URL.
 
 Rows link to `/w/$workspaceId/traces/$traceId`; in the runs view, with `?step=` set to
 that run. A Select toggle reveals a checkbox column, so the table stays calm by
-default. Add to dataset takes at most 1,000 runs. Add to review queue takes the
-selection, or "all matching" through `run_filter` and `max_items`.
+default. A trace without a root has no box to tick, and the page says why. Add to
+dataset takes at most 1,000 runs. Add to review queue takes the selection, or "all
+matching" through `run_filter` and `max_items`.
 
 **States.**
 
@@ -761,8 +764,9 @@ selection, or "all matching" through `run_filter` and `max_items`.
   Only a first page too short to fill the view loads the next one by itself, because
   nothing could scroll to it.
 - Large data: virtualized rows. Previews are not columns: they are up to 2,048
-  characters each. After the merge, a trace can change position, project and start
-  time when its root arrives, so a refreshed page is deduplicated by `trace_id`.
+  characters each. A trace can change position, project and start time when its root
+  arrives, so a refreshed page is deduplicated by `trace_id`.
+- Rootless traces: [section 8](#8-traces-without-a-root).
 
 **What the plan left open.** Only a ticked row still in the list counts, so what is sent
 is something the reader can see and untick; turning Select off forgets the ticks. A form
@@ -773,10 +777,12 @@ dataset copies an open run as it stands and says so first. Add to review queue s
 the selection when there is one. All matching sends the list's own query over the window
 its rows were read from, in its order, and its limit is 1 to 1,000. There is no total
 ([L2](#92-limits-inside-served-screens)), so a result that reaches the limit says more
-may match. A result names how many runs landed and links to where they went.
+may match. A result names how many runs landed and links to where they went. In the
+traces view "all matching" is the run query of the list, `root_only` included: the root
+runs that themselves match. A rootless trace's head is a child, and a trace listed only
+for a failed child has a root that may not match, so neither is added, and the dialog
+says so. The runs view reaches every run its list shows.
 
-**Unmerged API.** The default view moves to `queryTraces`, see section 8. Until then a
-trace without a root is not in this list.
 
 ### 7.4 Trace detail
 
@@ -797,7 +803,7 @@ id.
 - Actions: `createExamplesFromRuns`, `addAnnotationQueueItems`, on the selected step
   once it has ended: while it runs there is no merged output to copy.
 
-**Header.** "All traces", `/`, the head's name, and an attention word such as
+**Header.** "All traces", `/`, the name of the head (`head_run_id`), and an attention word such as
 "1 step failed" in accent, counted from `runs`. When `run_count` exceeds the real runs returned
 it reads "at least 1 step failed". Trace token and cost totals sit beside it.
 
@@ -830,6 +836,9 @@ links, attachments, first token time, and ids including `otel_trace_id` and
 - Running spans: an open run's bar extends to the last poll, Time reads running, and
   Output reads "No output yet". `last_received_at` from `getRun` gives "last event
   ...".
+- A trace without a root: under the header, in `muted`, its `root_state` as in
+  [section 8](#8-traces-without-a-root), and "its parent is in another process" when
+  `remote_parent` is true. Its head names it, and is not its outcome.
 - Placeholders (`placeholder: true`): a parent that has not arrived. The name reads
   "not received", with no bar, status or `getRun` call. Its `pending` status is not
   an observation and must never read as running.
@@ -845,8 +854,6 @@ links, attachments, first token time, and ids including `otel_trace_id` and
   - Payloads follow [section 4.7](#47-payloads-numbers-and-text). A 429 from the read
     budget means retry after the delay.
 
-**Unmerged API.** `head_run_id`, `root_state` and `remote_parent` on `TraceTree`, see
-section 8. Until then the head is the first non-placeholder run at the lowest depth.
 
 ### 7.5 Threads
 
@@ -866,8 +873,9 @@ and output previews and a link to its trace. Thread feedback sits at the end.
 The list reads a window of the last 24 h by default, like Traces, and is not polled
 ([section 4.6](#46-errors-retries-and-polling) has no entry for it), so a Refresh
 button is always there. A preview is JSON text and reads as sent. Last active is
-`last_start_time`, the field the list is ordered by. A missing `error_count` reads
-`-`, never 0.
+`last_start_time`, the field the list is ordered by. Errors is `error_count`, root
+turns that failed; rootless turns and those holding a failed run are named apart on the
+list and the page, never added in.
 
 The thread's page also reads `listFeedbackConfigs`, so its add form is the step's form,
 and `listAnnotationQueues`, to pick a review queue. It shows `feedback_stats` above the
@@ -891,11 +899,13 @@ turn, and a failed next page says so beside the button. A preview that reaches 2
 - Error: standard.
 - Running spans: a `pending` turn reads running. `last_end_time` never means the
   thread is complete, so no "finished" word is derived from it.
+- A rootless turn: its outcome, previews, tokens and cost come from
+  `ThreadDetail.rootless_traces`, as in [section 8](#8-traces-without-a-root); its head
+  run's own are a child's, so they are not shown.
 - Large data: the list and the turns page by cursor. Previews are cut at 2,048
   characters, so a turn links to its trace for the rest. The summary covers all turns,
   whatever page is loaded.
 
-**Unmerged API.** Rootless turns, see section 8.
 
 ### 7.6 Stats
 
@@ -905,7 +915,8 @@ turn, and a failed next page says so beside the button. A preview that reaches 2
 
 **Operations.** `getProjectStats`.
 
-A totals line in mono: runs, errors, error rate, p50 and p99 latency, tokens, cost.
+A totals line in mono: runs, errors, error rate, rootless traces and those with
+errors (beside the run counts, never added in), p50 and p99 latency, tokens, cost.
 Then charts sharing one time axis: runs and errors, error rate, latency p50 and p99,
 first token p50, tokens, cost. Marks use `bar` and `ink`, and only errors use accent.
 Then a feedback table per key from `feedback_stats` and `project_feedback_stats`.
@@ -922,8 +933,8 @@ value. Each chart states the top of its scale, and its baseline is 0.
 
 **States.**
 
-- Empty: `totals.run_count` is 0: "No runs in this range". Buckets are dense, so an
-  empty range still returns zeros.
+- Empty: `totals.run_count` and `rootless_trace_count` are 0: "No runs in this range".
+  Buckets are dense, so an empty range still returns zeros.
 - Loading: this read may take up to 36 s, so "Still working" matters here.
 - Error: after a 503 with `Retry-After` has used up its retries, suggest a shorter
   range, since the read may have passed its deadline.
@@ -933,7 +944,6 @@ value. Each chart states the top of its scale, and its baseline is 0.
   8,192 observations the quantiles are estimates; a note says so. Feedback tables show
   at most 100 keys and 20 value labels.
 
-**Unmerged API.** Rootless counts, see section 8.
 
 ### 7.7 Feedback
 
@@ -998,7 +1008,6 @@ writes a project entry, the one target it has; the step panel and the thread pag
 theirs. The key filter and the form suggest the keys of the workspace's configs and those
 seen in the project's stats over the last 30 days, a read made once per visit.
 
-**Unmerged API.** None.
 
 ### 7.8 Workspace settings
 
@@ -1082,14 +1091,14 @@ read-only dialog with the whole pattern, provider, prices and token types.
 - Error: a 503 without `Retry-After` on credentials means `ORRERY_MASTER_KEY` is
   missing: an operator must set it. A 422 means a stored credential cannot be
   decrypted. A 409 on credential delete means a live evaluator or running experiment
-  uses it.
+  uses it; the dialog links the running experiments `details.experiment_ids` names, and
+  says when the ten it may hold could be cut short.
 - Running spans: none. A job `queued` or `leased` polls, and shows `attempts`, and
   `last_error` in accent when failed.
 - Large data: prices and jobs page by cursor. A job's `payload` and `result` use the
   collapsed JSON viewer. `getJob` is 404 after terminal detail is compacted (30 days by
   default), so say that rather than a bare not found.
 
-**Unmerged API.** `details.experiment_ids` on the credential delete 409, see section 8.
 
 ### 7.9 Datasets
 
@@ -1133,7 +1142,6 @@ link that reads it, with Remove beside it, in a list above the table, which also
 - Large data: inputs and outputs are cut in the table and open in the JSON viewer.
   `listExamples` returns whole examples, so its pages stay at 50.
 
-**Unmerged API.** None.
 
 ### 7.10 Evaluators
 
@@ -1176,7 +1184,6 @@ link that reads it, with Remove beside it, in a list above the table, which also
   after `wait_seconds` says a worker must be running.
 - Large data: revisions load one at a time, on demand.
 
-**Unmerged API.** None.
 
 ### 7.11 Rules
 
@@ -1217,10 +1224,10 @@ stored and saved as stored, unless the user replaces it with fields.
   field.
 - Running spans: a running backfill polls and shows `runs_scanned` and
   `jobs_enqueued`. Rules evaluate only ended runs, so an open run is simply not
-  evaluated yet.
+  evaluated yet. A backfill `done` with a `stop_reason` reads "stopped early", with
+  "The range was not fully scanned" and the reason beside it.
 - Large data: rules page by cursor, and jobs link to the filtered job list.
 
-**Unmerged API.** `stop_reason` on a backfill, see section 8.
 
 ### 7.12 Experiments
 
@@ -1262,8 +1269,10 @@ cannot be sorted shows all of its text on hover, as its cells do.
 
 - Empty: none yet: run one here, or with the SDK's `evaluate()`.
 - Loading: standard. List items carry aggregates, so this read can be slow.
-- Error: Cancel and Retry apply only to `runner: orrery`, and are hidden otherwise. A
-  409 shows its message. A target error is a result, carried by its run, so it reads
+- Error: Cancel and Retry apply only to `runner: orrery`, and are hidden otherwise; Retry
+  is hidden too once cancelled or once `stop_reason` is `dataset_deleted`, since the server
+  answers 409 for both. A 409 shows its message and reads the experiment again, for when
+  its state moved under the page. A target error is a result, carried by its run, so it reads
   as an error row, not a failed experiment.
 - Running spans:
   - For `runner: orrery`, show `progress`: planned, pending, targets and evaluations
@@ -1273,7 +1282,6 @@ cannot be sorted shows all of its text on hover, as its cells do.
 - Large data: per-example rows page as in 7.13. `stop_reason` of `dataset_deleted` is
   stated in words.
 
-**Unmerged API.** Retry's new 409 and the wider `stop_reason`, see section 8.
 
 ### 7.13 Comparison
 
@@ -1336,7 +1344,6 @@ nothing is left to show it also offers Clear filters.
     the example at the compared version with `getExample`, and a 404 says it is not there.
   - Phone width scrolls the table inside its wrapper.
 
-**Unmerged API.** None.
 
 ### 7.14 Review queues
 
@@ -1393,44 +1400,29 @@ control for only while it names the key that text was written for. The screen ha
 form to add items: they come from the bulk actions of Traces and the actions of a step
 and a thread (sections 7.3 to 7.5).
 
-**Unmerged API.** None.
 
-## 8. Unmerged API
+## 8. Traces without a root
 
-As of 2026-11-07, branch `campaign/decisions` (at `e6e5983`) changes the contract and
-is not merged. It may still change. The UI builds against `api/openapi.yaml` of its own
-branch, so it cannot use these until the merge. Each change then needs its types
-regenerated and the listed work.
+A trace can arrive without its root, and a trace's head is then one of its children: its
+status, end, latency and previews are the child's and not the trace's. Each screen reads
+the contract's trace facts for this.
 
-| Screen | Change | Work at merge |
-| --- | --- | --- |
-| 7.3 Traces | New `queryTraces` (`POST /traces/query`) returning `TraceSummary` | See below |
-| 7.4 Trace detail | `TraceTree` requires `head_run_id`, `root_state`, `remote_parent` | Take the head from `head_run_id`; show `root_state` |
-| 7.5 Threads | `ThreadSummary` gains `rootless_turn_count`, `rootless_error_turn_count`, and `error_count` becomes required; `ThreadDetail` requires `rootless_traces` | Read a rootless turn's outcome from `rootless_traces` |
-| 7.6 Stats | `StatsBucket` requires `rootless_trace_count`, `rootless_error_trace_count` | Show them beside run counts, never added in |
-| 7.8 Settings | The credential delete 409 gains `details.experiment_ids` | Link the blocking experiments |
-| 7.11 Rules | `RuleBackfill.stop_reason` (`target_deleted`) | `done` with a reason means the range was not fully scanned |
-| 7.12 Experiments | Retry is 409 when the dataset is deleted; `stop_reason` covers every experiment running at that deletion | Hide Retry for those |
-
-**Traces and `queryTraces`.** Today a trace without a root is invisible in this list,
-which is a known limit until the merge. Rows go through one `TraceRow` view model fed
-by `RunSummary` now, so the merge adds a second source and leaves the table alone.
-
-- The default view moves to `queryTraces`. Its `filter` and `search` match a trace when
-  **any** run of it matches. So Errors only will find a failed child under a successful
-  root, which `queryRuns` with `root_only` does not.
-- `TraceQuery` sorts by `start_time` only. A sort by latency, tokens, cost or name stays
-  on `queryRuns` with `root_only`, and the page says that traces without a root are not
-  in that sort ([L4](#92-limits-inside-served-screens)). The runs view stays on
-  `queryRuns` too.
-- A rootless trace has null `status`, `end_time`, `latency_ms`, `inputs_preview` and
-  `outputs_preview`. Null means unknown, so it reads "unknown" and never ok.
+- The contract leaves `status`, `end_time`, `latency_ms`, `inputs_preview` and
+  `outputs_preview` null, which reads "unknown" and never ok.
 - `error_run_count` above 0 reads "n failed" in accent.
-- `root_state` reads in `muted` as "root not received yet" for `awaiting`, and "no root
-  received" for `absent`. `absent` says only that no root arrived. It must never read
-  as a failure or a stopped agent, and it never uses accent.
-- Add to dataset and rules read a run's own payload, and a head's payload is a child's.
-  So bulk actions are off for rootless rows.
+- `root_state` reads in `muted` as "root not received yet" for `awaiting` and "no root
+  received" for `absent`. `absent` says only that no root arrived. It never reads as a
+  failure or a stopped agent, and never uses accent.
+
+| Screen | What it reads |
+| --- | --- |
+| 7.3 Traces | `queryTraces` through the `TraceRow` view model; a sort other than `start_time` stays on `queryRuns` with `root_only` and says rootless traces are not in that sort. Add to dataset and rules read a run's own payload, and a head's payload is a child's, so bulk actions are off for rootless rows. |
+| 7.4 Trace detail | The head from `head_run_id`, and `root_state` and `remote_parent` in `muted` under the header. |
+| 7.5 Threads | `rootless_turn_count` and `rootless_error_turn_count` apart from `error_count`; a rootless turn's outcome from `ThreadDetail.rootless_traces`. |
+| 7.6 Stats | `rootless_trace_count` and `rootless_error_trace_count` beside the run counts, never added in. |
+| 7.8 Settings | The running experiments of `details.experiment_ids` on a credential delete 409, linked. |
+| 7.11 Rules | `done` with a `stop_reason` means the range was not fully scanned, and the page says so. |
+| 7.12 Experiments | Retry hidden for an experiment whose dataset was deleted, and the 409 handled if that happens under the page. |
 
 ## 9. Gaps
 
@@ -1474,15 +1466,16 @@ Named here so nobody invents an endpoint. Each needs a contract change first, in
 
 ## 10. Operation coverage
 
-Every operation of the contract except the five worker ones has a home. A screen's
-list in section 7 is the full detail.
+Every operation of the contract has a home, except the five worker ones and four
+administrative ones with no screen: `getRedactionPolicy`, `setRedactionPolicy`,
+`deleteTraces` and `getTraceDeletion`. A screen's list in section 7 is the full detail.
 
 | Tag | Operations | Screen |
 | --- | --- | --- |
 | Workspaces | `listWorkspaces`, `createWorkspace`, `getWorkspace`, `updateWorkspace` | 7.1, 7.8 |
 | Projects | `listProjects`, `createProject`, `getProject`, `updateProject`, `deleteProject` | 7.2 |
 | Runs | `queryRuns`, `getRun`, `getRunPayload`, `getRunAttachment` | 7.3, 7.4 |
-| Traces | `getTrace`; `queryTraces` once merged | 7.4; 7.3 |
+| Traces | `getTrace`, `queryTraces` | 7.4, 7.3 |
 | Threads | `queryThreads`, `getThread` | 7.5 |
 | Stats | `getProjectStats` | 7.6 |
 | Feedback | `listFeedback`, `createFeedback`, `getFeedback`, `updateFeedback`, `deleteFeedback` | 7.4, 7.7 |
