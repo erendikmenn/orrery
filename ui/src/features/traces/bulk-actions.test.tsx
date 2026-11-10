@@ -296,6 +296,46 @@ describe("a trace without a root", () => {
   });
 });
 
+describe("ticks when the table reads another source", () => {
+  // An OTLP root's run id is not its trace id, so a row's key changes with the source.
+  const otlpRoot = () =>
+    run({ name: "otel root", trace_id: "00000000-0000-4000-8000-00000000dddd" });
+
+  it("keeps a row ticked across a sort, which reads runs instead of traces", async () => {
+    const { api } = await start([otlpRoot()]);
+    tick("otel root");
+    expect(screen.getByText("selected").textContent).toBe("1 selected");
+
+    fireEvent.click(button("Latency"));
+    await waitFor(() => expect(api.requestsTo("POST /runs/query").length).toBeGreaterThan(0));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLInputElement>("checkbox", { name: /^Select otel root, started / })
+          .checked,
+      ).toBe(true),
+    );
+    expect(screen.getByText("selected").textContent).toBe("1 selected");
+  });
+
+  it("does not count a ticked run once its row is a trace without a root", async () => {
+    const child = run({ name: "a child", trace_id: "00000000-0000-4000-8000-00000000eeee" });
+    await start([child], {
+      "POST /traces/query": () => ({ items: [rootlessTrace(child)], next_cursor: null }),
+    });
+
+    fireEvent.click(button("Every run"));
+    await waitFor(() => tick("a child"));
+    expect(screen.getByText("selected").textContent).toBe("1 selected");
+
+    fireEvent.click(button("Every run"));
+    await screen.findByRole("checkbox", { name: /^Select a child: not available/ });
+
+    expect(screen.getByText("selected").textContent).toBe("0 selected");
+    expect(button("Add to dataset").getAttribute("aria-disabled")).toBe("true");
+  });
+});
+
 describe("a form and the list behind it", () => {
   const listThatLosesTheRow = () => {
     const other = run({ name: "other" });

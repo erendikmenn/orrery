@@ -7,9 +7,12 @@ export type RootState = components["schemas"]["RootState"];
 
 /** One row of the table, from queryTraces or queryRuns: the table does not care which. */
 export type TraceRow = {
-  /** What the table keys and ticks by: the trace in the traces view, else the run. */
+  /** What the table keys by: the trace in the traces view, else the run. */
   id: string;
-  /** The run a bulk action acts on and a step link opens: for a trace, its head run. */
+  /**
+   * The run a tick and a bulk action act on and a step link opens: for a trace, its head
+   * run. A root is the same run from either source, so its tick survives a change of them.
+   */
   runId: string;
   traceId: string;
   name: string | null;

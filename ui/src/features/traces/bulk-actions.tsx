@@ -130,8 +130,8 @@ function TickBox({ row }: { row: TraceRow }) {
         type="checkbox"
         className="accent-ink"
         aria-label={`Select ${row.name ?? "unnamed"}, started ${new Date(row.startedAt).toLocaleString("en-US")}`}
-        checked={ticked.has(row.id)}
-        onChange={() => toggleRow(row.id)}
+        checked={ticked.has(row.runId)}
+        onChange={() => toggleRow(row.runId)}
       />
     </label>
   );
@@ -507,7 +507,8 @@ export function BulkActions({
   // A form keeps the runs it opened with: a refetch behind it must not change what it sends.
   const [form, setForm] = useState<{ kind: "dataset" | "queue"; runs: TraceRow[] } | null>(null);
   const selected = useMemo(
-    () => rows.filter((row) => bulk.ticked.has(row.id)),
+    // A run ticked in the runs view can come back as the head of a rootless trace.
+    () => rows.filter((row) => !isRootless(row) && bulk.ticked.has(row.runId)),
     [rows, bulk.ticked],
   );
   const count = selected.length;
