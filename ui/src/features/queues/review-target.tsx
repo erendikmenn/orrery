@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type ExactJson, exactMember, memberOf, sourceOf } from "../../api/json-text.ts";
 import { Button, STANDALONE_LINK } from "../../design/button.tsx";
@@ -62,6 +62,8 @@ function Payload({
   field,
   source,
   absent = "Not recorded.",
+  preview,
+  whole,
   workspaceId,
   runId,
   traceId,
@@ -71,6 +73,9 @@ function Payload({
   source: PayloadSource;
   /** What a value that is not there reads as: an open run's output is simply not there yet. */
   absent?: string;
+  /** How to show an offloaded value's start and the full value, when not as JSON. */
+  preview?: (text: string) => ReactNode;
+  whole?: (text: string) => ReactNode;
   workspaceId: string;
   runId: string;
   traceId: string | undefined;
@@ -88,15 +93,22 @@ function Payload({
       </section>
     );
   }
+  const showWhole = whole ?? ((text: string) => <JsonBlock label={title} text={text} level={3} />);
   if (source.kind === "inline") {
-    return <JsonBlock label={title} text={source.text} level={3} />;
+    return showWhole(source.text);
   }
   if (full.data !== undefined) {
-    return <JsonBlock label={title} text={full.data} level={3} />;
+    return showWhole(full.data);
   }
   return (
     <div ref={block} tabIndex={-1} className="flex min-w-0 flex-col gap-2">
-      {source.preview ? <PlainPreview title={title} text={source.preview} /> : null}
+      {source.preview ? (
+        preview ? (
+          preview(source.preview)
+        ) : (
+          <PlainPreview title={title} text={source.preview} />
+        )
+      ) : null}
       {full.isError ? (
         <StateView kind="error" error={full.error} onRetry={retrying(() => full.refetch())} />
       ) : (
@@ -120,24 +132,53 @@ function Payload({
   );
 }
 
-/** A run's error, which a preview of an offloaded value can only show as text. */
-function ErrorBlock({ source }: { source: PayloadSource }) {
-  if (source.kind === "none") {
-    return null;
+/** A stored error is usually a JSON string; what the API stored otherwise is shown as it is. */
+function errorText(stored: string): string {
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    return typeof parsed === "string" ? parsed : stored;
+  } catch {
+    return stored;
   }
-  let text = source.kind === "inline" ? source.text : (source.preview ?? "");
-  if (source.kind === "inline") {
-    try {
-      const parsed: unknown = JSON.parse(source.text);
-      text = typeof parsed === "string" ? parsed : source.text;
-    } catch {
-      // What the API stored is shown as it is.
-    }
-  }
+}
+
+function ErrorText({ text }: { text: string }) {
   return (
     <div className="rounded-md bg-soft px-3 py-2.5 font-mono text-label wrap-anywhere whitespace-pre-wrap text-accent">
       {text}
     </div>
+  );
+}
+
+const showErrorStart = (text: string) => <ErrorText text={text} />;
+const showWholeError = (text: string) => <ErrorText text={errorText(text)} />;
+
+/** A run's error. An offloaded one shows its 8 KiB start, and loads whole on request. */
+function ErrorBlock({
+  source,
+  workspaceId,
+  runId,
+  traceId,
+}: {
+  source: PayloadSource;
+  workspaceId: string;
+  runId: string;
+  traceId: string | undefined;
+}) {
+  if (source.kind === "none") {
+    return null;
+  }
+  return (
+    <Payload
+      title="Error"
+      field="error"
+      source={source}
+      preview={showErrorStart}
+      whole={showWholeError}
+      workspaceId={workspaceId}
+      runId={runId}
+      traceId={traceId}
+    />
   );
 }
 
@@ -214,7 +255,12 @@ function RunTarget({ workspaceId, item, onUnreadable }: TargetProps) {
           </Fact>
         ) : null}
       </dl>
-      <ErrorBlock source={payload("error")} />
+      <ErrorBlock
+        source={payload("error")}
+        workspaceId={workspaceId}
+        runId={runId}
+        traceId={traceId}
+      />
       <Payload
         title="Input"
         field="inputs"

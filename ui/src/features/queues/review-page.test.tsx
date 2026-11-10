@@ -820,6 +820,41 @@ describe("the review loop", () => {
     expect(error.className).toContain("text-accent");
   });
 
+  it("shows the start of an offloaded error and loads the whole of it on request", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /runs/{run_id}": () =>
+          runDetail({
+            status: "error",
+            error: { offloaded: true, preview: "first words of the failure", size_bytes: 100_000 },
+          }),
+        "GET /runs/{run_id}/payloads/{field}": () => new RawReply('"the whole failure"'),
+      }),
+    );
+    expect((await screen.findByText("first words of the failure")).className).toContain(
+      "text-accent",
+    );
+    expect(api.requestsTo("GET /runs/{run_id}/payloads/{field}")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /Load the full error, 97.7 KiB/ }));
+    expect((await screen.findByText("the whole failure")).className).toContain("text-accent");
+    expect(api.requestsTo("GET /runs/{run_id}/payloads/{field}")[0]?.path).toBe(
+      `/runs/${RUN_ID}/payloads/error`,
+    );
+  });
+
+  it("draws no empty box for an offloaded error with no preview", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /runs/{run_id}": () =>
+          runDetail({ status: "error", error: { offloaded: true, size_bytes: 100_000 } }),
+      }),
+    );
+    await screen.findByRole("button", { name: /Load the full error/ });
+    expect(document.querySelector(".bg-soft")).toBeNull();
+  });
+
   it("keeps a thread's turns, page by page", async () => {
     let page = 0;
     renderApp(
