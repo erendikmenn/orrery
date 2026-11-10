@@ -365,8 +365,8 @@ def test_aq05_a_rubric_key_without_a_config_is_refused_without_a_write(stack: St
 
 @pytest.mark.xfail(
     strict=True,
-    reason="AQ-05 finding, expires 2027-06-01: the refusal is an undeclared 404 not_found, "
-    "while AQ-003 and the operation's declared statuses say 400",
+    reason="AQ-05 finding, expires 2027-06-01: the refusal is a 404 not_found, which the "
+    "operation declares only for an absent default dataset, while AQ-003 says 400",
 )
 def test_aq05_the_refusal_is_the_declared_400(stack: Stack) -> None:
     assert rubric_without_config(stack, stack.tenants[0]).status_code == 400

@@ -1175,7 +1175,10 @@ export interface paths {
         /** List annotation queues */
         get: operations["listAnnotationQueues"];
         put?: never;
-        /** Create an annotation queue */
+        /**
+         * Create an annotation queue
+         * @description Answers 404 only when `default_dataset_id` names no dataset of the workspace. A rubric item whose key has no feedback configuration is a 400 (AQ-003).
+         */
         post: operations["createAnnotationQueue"];
         delete?: never;
         options?: never;
