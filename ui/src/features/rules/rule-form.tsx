@@ -86,6 +86,7 @@ export function Picker({
   error,
   empty,
   noneLabel,
+  focusWhenReady,
   onChange,
 }: {
   label: string;
@@ -96,6 +97,8 @@ export function Picker({
   empty: ReactNode;
   /** Present when picking nothing is allowed: the words for that choice. */
   noneLabel?: string;
+  /** It is the first control of a dialog: the select takes the focus when it appears. */
+  focusWhenReady?: boolean;
   onChange: (id: string) => void;
 }) {
   const { query, options } = list;
@@ -103,7 +106,26 @@ export function Picker({
   const box = useRef<HTMLDivElement>(null);
   const pressed = useRef(false);
   const last = !query.hasNextPage;
-  const retrying = useRetryFocus(!query.isFetching, () => firstControl(box.current));
+  const retrying = useRetryFocus(!query.isFetching, () => {
+    const control = firstControl(box.current);
+    // Only now: a tabIndex held all the time would take the initial focus of a dialog.
+    if (control === box.current) {
+      box.current?.setAttribute("tabindex", "-1");
+    }
+    return control;
+  });
+
+  // Where the dialog left the focus, so someone who has since moved it is not pulled back.
+  const openingFocus = useRef<Element | null>(null);
+  useEffect(() => {
+    openingFocus.current = document.activeElement;
+  }, []);
+  const ready = !query.isPending && query.data !== undefined;
+  useEffect(() => {
+    if (focusWhenReady && ready && document.activeElement === openingFocus.current) {
+      select.current?.focus();
+    }
+  }, [focusWhenReady, ready]);
 
   // Load more goes away with the last page: section 2.6 of docs/ui.md.
   useEffect(() => {
@@ -116,7 +138,7 @@ export function Picker({
   const missing = value !== "" && !options.some((item) => item.id === value);
   const plural = `${label.toLowerCase()}s`;
   return (
-    <div ref={box} tabIndex={-1} className="flex flex-col gap-1">
+    <div ref={box} className="flex flex-col gap-1">
       {/* On the page before it says anything, so changing the target is spoken. */}
       <LiveNote className="-mx-5">
         {query.isPending ? <StateView kind="loading" label={`Loading ${plural} ...`} /> : null}

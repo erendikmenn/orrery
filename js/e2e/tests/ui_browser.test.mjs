@@ -2131,6 +2131,16 @@ test("Select sends runs to a dataset and a review queue, at phone width, by keyb
     await addDataset.focus();
     await page.keyboard.press("Enter");
     const datasetDialog = page.getByRole("dialog", { name: "Add to dataset" });
+    await datasetDialog.getByRole("combobox", { name: "Dataset" }).waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.tagName === "SELECT"),
+      `${theme}: the Dataset select opens with the focus`,
+    );
+    assert.equal(
+      await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+      "solid",
+      `${theme}: the focus ring shows on the Dataset select`,
+    );
     await datasetDialog.getByLabel("Dataset").selectOption(dataset.id);
     assert.ok(await noSidewaysScroll(page), `${theme}: the dialog fits the phone`);
     await shot(page, `bulk-dataset-${theme}-360`);

@@ -401,6 +401,44 @@ describe("Add to dataset", () => {
     await screen.findByText(/as version/);
   });
 
+  it("opens on the Dataset select, not on a wrapper the browser could focus instead", async () => {
+    let release: (reply: unknown) => void = () => {};
+    await start([run({ name: "one" })], {
+      "GET /datasets": () =>
+        new Promise((resolve) => {
+          release = () => resolve({ items: [dataset()], next_cursor: null });
+        }),
+    });
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+
+    release(null);
+
+    const select = await within(dialog).findByRole("combobox", { name: "Dataset" });
+    expect(dialog.querySelector("[tabindex]")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(select));
+  });
+
+  it("does not pull the focus back from someone who moved it while the list loaded", async () => {
+    let release: (reply: unknown) => void = () => {};
+    await start([run({ name: "one" })], {
+      "GET /datasets": () =>
+        new Promise((resolve) => {
+          release = () => resolve({ items: [dataset()], next_cursor: null });
+        }),
+    });
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    cancel.focus();
+    release(null);
+
+    await within(dialog).findByRole("combobox", { name: "Dataset" });
+    expect(document.activeElement).toBe(cancel);
+  });
+
   it("says when the workspace has no dataset, and links to the datasets", async () => {
     await start([run({ name: "one" })], {
       "GET /datasets": () => ({ items: [], next_cursor: null }),

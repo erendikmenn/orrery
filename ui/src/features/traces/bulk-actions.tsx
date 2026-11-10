@@ -292,6 +292,7 @@ function AddToDatasetDialog({
         </p>
       ) : null}
       <Picker
+        focusWhenReady
         label="Dataset"
         list={list}
         value={datasetId}
