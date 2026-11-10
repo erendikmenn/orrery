@@ -211,7 +211,7 @@ Code, comments, commit messages and repository docs are written in English.
 | `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
 | `just test-integration` | Starts the databases and the S3-compatible store, then runs Rust tests marked `#[ignore]` (`scripts/test-integration.sh`: `cargo test -- --ignored` with the S3 test's settings). |
 | `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
-| `just ui-e2e` | Starts its own stack (`orrery-uiw`) and the release binary with the UI embedded, then drives the UI in headless Chromium (`js/e2e/tests/ui_browser.test.mjs`); takes everything down after. |
+| `just ui-e2e` | Starts its own stack (`orrery-uiw`) and the release binary with the UI embedded, then drives the UI in headless Chromium (every `js/e2e/tests/ui_browser*.test.mjs`); takes everything down after. |
 | `just lab` | Starts an isolated stack and runs a timed block of the real framework apps with observers (`python/lab/README.md`, `scripts/lab.sh`); needs `deploy/.env` set for the `orrery-w6` project. |
 | `just reality` | Runs the real Claude and Codex CLIs through an isolated stack (compose project `orrery-w8`, ports 25000-25999), budget-guarded in `target/real-llm/budget.jsonl`; arguments go to `orrery-reality`, the default is one pilot run per model (`python/reality/README.md`, `scripts/reality.sh`). **Spends subscription runs.** |
 | `just merge-gate` | The gate for a merge result, on a clean tree: fmt, clippy, unit tests, Python lint and types, runner discovery against the test registry, and the integration tests of the crates changed since a base, by default the first parent (`scripts/merge-gate.sh`). |
