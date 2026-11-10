@@ -38,8 +38,9 @@ const routes = (rows: RunSummary[], extra: FakeRoutes = {}) =>
 const table = () => screen.findByRole("table");
 const button = (name: string) => screen.getByRole("button", { name });
 const press = (name: string) => fireEvent.click(button(name));
-const tick = (name: string) =>
-  fireEvent.click(screen.getByRole("checkbox", { name: `Select ${name}` }));
+const box = (name: string) =>
+  screen.getByRole("checkbox", { name: new RegExp(`^Select ${name}, started `) });
+const tick = (name: string) => fireEvent.click(box(name));
 
 const start = async (rows: RunSummary[], extra: FakeRoutes = {}, path = TRACES) => {
   const app = renderApp(path, routes(rows, extra));
@@ -113,7 +114,7 @@ describe("the Select toggle", () => {
 
     expect(button("Select").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("columnheader", { name: "Select" })).toBeTruthy();
-    expect(screen.getByRole("checkbox", { name: "Select one" })).toBeTruthy();
+    expect(box("one")).toBeTruthy();
     expect(button("Add to dataset")).toBeTruthy();
     expect(button("Add to review queue")).toBeTruthy();
   });
@@ -129,7 +130,23 @@ describe("the Select toggle", () => {
   it("names an unnamed row's checkbox", async () => {
     await start([run({ name: null })]);
 
-    expect(screen.getByRole("checkbox", { name: "Select unnamed" })).toBeTruthy();
+    expect(box("unnamed")).toBeTruthy();
+  });
+
+  it("tells apart two runs that share a name by when they started", async () => {
+    await start([
+      run({ name: "same", start_time: "2026-11-07T11:58:00.000000Z" }),
+      run({ name: "same", start_time: "2026-11-07T11:59:30.000000Z" }),
+    ]);
+
+    const names = screen
+      .getAllByRole("checkbox")
+      .map((checkbox) => checkbox.getAttribute("aria-label"));
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) {
+      expect(name).toMatch(/^Select same, started /);
+    }
   });
 
   it("counts what is ticked, and turning it off forgets the ticks", async () => {
@@ -146,9 +163,7 @@ describe("the Select toggle", () => {
     expect(screen.queryByText("selected")).toBeNull();
     press("Select");
     expect(screen.getByText("selected").textContent).toBe("0 selected");
-    expect((screen.getByRole("checkbox", { name: "Select one" }) as HTMLInputElement).checked).toBe(
-      false,
-    );
+    expect((box("one") as HTMLInputElement).checked).toBe(false);
   });
 
   it("does not follow the row's link when a checkbox is pressed", async () => {
@@ -174,7 +189,9 @@ describe("the Select toggle", () => {
 
     router.history.push(`${TRACES}?q=kept`);
 
-    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Select gone" })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("checkbox", { name: /^Select gone, started / })).toBeNull(),
+    );
     expect(screen.getByText("selected").textContent).toBe("1 selected");
   });
 });

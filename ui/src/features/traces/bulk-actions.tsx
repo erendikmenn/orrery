@@ -115,7 +115,7 @@ function TickBox({ row }: { row: TraceRow }) {
       <input
         type="checkbox"
         className="accent-ink"
-        aria-label={`Select ${row.name ?? "unnamed"}`}
+        aria-label={`Select ${row.name ?? "unnamed"}, started ${new Date(row.startedAt).toLocaleString("en-US")}`}
         checked={ticked.has(row.id)}
         onChange={() => toggleRow(row.id)}
       />
