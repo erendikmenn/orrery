@@ -8,6 +8,7 @@ import { PageHeader } from "../../design/page-header.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
 import { focusPage } from "../shell/route-focus.ts";
+import { rootStateWord } from "../traces/trace-row.ts";
 import { StepDetail } from "./step-detail.tsx";
 import { StepTree } from "./step-tree.tsx";
 import type { StepRow } from "./trace-model.ts";
@@ -80,6 +81,21 @@ function CappedNote({ trace }: { trace: LoadedTrace }) {
   );
 }
 
+/** docs/ui.md section 7.4. `absent` says only that no root arrived, so never in accent. */
+function RootNote({ trace }: { trace: LoadedTrace }) {
+  const word = rootStateWord(trace.rootState);
+  if (word === null) {
+    return null;
+  }
+  return (
+    <p className="px-5 pt-2 text-muted">
+      <span className="font-medium">{word}</span>: its status, latency, input and output are
+      unknown.
+      {trace.remoteParent ? " Its parent is in another process." : ""}
+    </p>
+  );
+}
+
 /** The row of a step, if it is in the tree. The tree can hold 50,000. */
 function rowById(rows: StepRow[], id: string): StepRow | null {
   return rows.find((row) => row.id === id) ?? null;
@@ -124,6 +140,7 @@ export function TracePage() {
         </div>
       ) : null}
       {trace ? <CappedNote trace={trace} /> : null}
+      {trace ? <RootNote trace={trace} /> : null}
       <div className="@container flex min-h-64 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col @min-[860px]:flex-row">
           <section

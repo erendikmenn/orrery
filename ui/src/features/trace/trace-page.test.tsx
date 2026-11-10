@@ -820,6 +820,85 @@ describe("keeping a row in view", () => {
   });
 });
 
+describe("a trace without a root", () => {
+  const placeholder = skeleton({ id: "p", placeholder: true, depth: 0, name: null });
+  const head = skeleton({ id: STEP_A, name: "first child", depth: 1 });
+
+  it("takes its title from head_run_id, not from the shallowest run", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() =>
+        tree([placeholder, head, skeleton({ name: "later", depth: 1 })], {
+          head_run_id: STEP_A,
+          root_state: "awaiting",
+        }),
+      ),
+    );
+
+    expect(await screen.findByRole("heading", { name: "first child" })).toBeDefined();
+  });
+
+  it("says the root has not been received, in muted", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree([placeholder, head], { head_run_id: STEP_A, root_state: "awaiting" })),
+    );
+    await grid();
+
+    const note = screen.getByText("root not received yet");
+    expect(note.parentElement?.className.split(" ")).toContain("text-muted");
+    expect(note.parentElement?.className.split(" ")).not.toContain("text-accent");
+    expect(screen.getByText(/its status, latency, input and output are unknown/)).toBeDefined();
+  });
+
+  it("says a root that has not come for an hour is absent, never a failure", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree([placeholder, head], { head_run_id: STEP_A, root_state: "absent" })),
+    );
+    await grid();
+
+    const note = screen.getByText("no root received");
+    expect(note.parentElement?.className.split(" ")).not.toContain("text-accent");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/failed/i)).toBeNull();
+  });
+
+  it("says when its parent is in another process", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() =>
+        tree([head], { head_run_id: STEP_A, root_state: "awaiting", remote_parent: true }),
+      ),
+    );
+    await grid();
+
+    expect(screen.getByText(/Its parent is in another process/)).toBeDefined();
+  });
+
+  it("says nothing of the root once one arrived", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(typicalRuns())),
+    );
+    await grid();
+
+    expect(screen.queryByText("root not received yet")).toBeNull();
+    expect(screen.queryByText("no root received")).toBeNull();
+    expect(screen.queryByText(/another process/)).toBeNull();
+  });
+
+  it("does not say another process for a local parent still awaited", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree([placeholder, head], { head_run_id: STEP_A, root_state: "awaiting" })),
+    );
+    await grid();
+
+    expect(screen.queryByText(/another process/)).toBeNull();
+  });
+});
+
 describe("the project of a trace", () => {
   it("reads the head's project, which may be another project than the last used", async () => {
     const { api } = renderApp(

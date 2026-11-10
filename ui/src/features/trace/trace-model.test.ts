@@ -112,6 +112,29 @@ describe("prepareTrace", () => {
     expect(model.headId).toBe("top");
   });
 
+  it("takes the head from head_run_id, not the shallowest run", () => {
+    const model = prepareTrace({
+      ...trace([
+        skeleton({ id: "shallow", name: "shallow", depth: 0 }),
+        skeleton({ id: "named", name: "named", depth: 2 }),
+      ]),
+      head_run_id: "named",
+      root_state: "awaiting",
+    });
+    expect(model.headName).toBe("named");
+    expect(model.headId).toBe("named");
+    expect(model.rootState).toBe("awaiting");
+  });
+
+  it("reads remote_parent from the tree", () => {
+    const model = prepareTrace({
+      ...trace([skeleton({ id: "a" })]),
+      root_state: "absent",
+      remote_parent: true,
+    });
+    expect(model.remoteParent).toBe(true);
+  });
+
   it("keeps the stored count when the trace is capped", () => {
     expect(prepareTrace(trace([root, childOne], 61_200)).runCount).toBe(61_200);
   });

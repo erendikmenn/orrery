@@ -1,6 +1,7 @@
 import type { components } from "../../api/schema.gen.ts";
 
 type TraceTree = components["schemas"]["TraceTree"];
+type RootState = components["schemas"]["RootState"];
 
 /** One row of the tree and waterfall. */
 export type StepRow = {
@@ -37,10 +38,17 @@ export type TraceModel = {
   failedCount: number;
   /** Which step opens first: the first failure, else the first real run. */
   defaultStepId: string | null;
-  /** docs/ui.md section 7.4, until `head_run_id` is merged. */
+  /**
+   * The head's id from `head_run_id`. The server names a head even when it is past the
+   * 50,000 runs returned; then the head names the page from the earliest run it did return.
+   */
   headId: string | null;
   headName: string | null;
   headProjectId: string | null;
+  /** Whether the trace's root was delivered. */
+  rootState: RootState;
+  /** The trace has no root and its unstored parents are known to be in another process. */
+  remoteParent: boolean;
 };
 
 /** An API timestamp in milliseconds since the epoch, to the microsecond. */
@@ -80,7 +88,9 @@ export function prepareTrace(tree: TraceTree): TraceModel {
   let realCount = 0;
   let firstError: string | null = null;
   let firstReal: string | null = null;
-  let head: { id: string; name: string | null; projectId: string; depth: number } | null = null;
+  type HeadCandidate = { id: string; name: string | null; projectId: string; depth: number };
+  let namedHead: HeadCandidate | null = null;
+  let shallowest: HeadCandidate | null = null;
 
   const closeUntil = (index: number, depth: number) => {
     while (openAncestors.length > 0) {
@@ -111,13 +121,17 @@ export function prepareTrace(tree: TraceTree): TraceModel {
         failedCount += 1;
         firstError ??= run.id;
       }
-      if (head === null || run.depth < head.depth) {
-        head = {
-          id: run.id,
-          name: run.name ?? null,
-          projectId: run.project_id,
-          depth: run.depth,
-        };
+      const here = {
+        id: run.id,
+        name: run.name ?? null,
+        projectId: run.project_id,
+        depth: run.depth,
+      };
+      if (run.id === tree.head_run_id) {
+        namedHead = here;
+      }
+      if (shallowest === null || run.depth < shallowest.depth) {
+        shallowest = here;
       }
     }
     rows.push({
@@ -142,7 +156,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     tree.end_time === null || tree.end_time === undefined ? null : timeMs(tree.end_time);
   const treeStartMs =
     tree.start_time === null || tree.start_time === undefined ? null : timeMs(tree.start_time);
-  const finalHead = head as { id: string; name: string | null; projectId: string } | null;
+  const finalHead = (namedHead ?? shallowest) as HeadCandidate | null;
 
   return {
     traceId: tree.trace_id,
@@ -159,6 +173,8 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     headId: finalHead?.id ?? null,
     headName: finalHead?.name ?? null,
     headProjectId: finalHead?.projectId ?? null,
+    rootState: tree.root_state,
+    remoteParent: tree.remote_parent,
   };
 }
 
