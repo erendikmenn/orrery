@@ -55,10 +55,19 @@ export function parseLimit(text: string): number | null {
  * something the reader can see and untick. It lives in the page and not the URL: a link
  * cannot carry up to 1,000 ids.
  */
-export function useBulkSelection() {
+export function useBulkSelection(scope: string) {
   const [selecting, setSelecting] = useState(false);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState<Note>(null);
+
+  // Another project's ticks and results are not this project's: section 6 of docs/ui.md.
+  const [scopeSeen, setScopeSeen] = useState(scope);
+  if (scope !== scopeSeen) {
+    setScopeSeen(scope);
+    setSelecting(false);
+    setTicked(new Set());
+    setNote(null);
+  }
 
   const toggleSelecting = useCallback(() => {
     setSelecting((on) => !on);

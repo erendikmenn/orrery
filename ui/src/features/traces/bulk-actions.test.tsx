@@ -236,6 +236,37 @@ describe("a form and the list behind it", () => {
   });
 });
 
+describe("moving to another project", () => {
+  const OTHER = `/w/${WORKSPACE_ID}/p/${"00000000-0000-4000-8000-0000000000aa"}/traces`;
+
+  it("turns Select off and forgets the result of the last action", async () => {
+    const { router } = await start([run({ name: "one" })]);
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+    submit(dialog, "Add to dataset");
+    await screen.findByText(/as version/);
+
+    await act(() => router.navigate({ href: OTHER }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(OTHER));
+    expect(screen.queryByText(/as version/)).toBeNull();
+    expect(button("Select").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("closes a form that was open on the project left behind", async () => {
+    const { router } = await start([run({ name: "one" })]);
+    tick("one");
+    await openDialog("Add to dataset");
+
+    await act(() => router.navigate({ href: OTHER }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(OTHER));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("Add to dataset", () => {
   it("says to select first, and opens nothing, while nothing is selected", async () => {
     await start([run()]);

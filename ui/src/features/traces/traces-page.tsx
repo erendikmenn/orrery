@@ -252,7 +252,8 @@ export function TracesPage() {
   const [dismissedRefusal, setDismissedRefusal] = useState<string | null>(null);
   const filtersButton = useRef<HTMLButtonElement>(null);
   const tableElement = useRef<HTMLDivElement>(null);
-  const bulk = useBulkSelection();
+  const bulkScope = `${workspaceId}/${projectId}`;
+  const bulk = useBulkSelection(bulkScope);
   const { selecting, ticked, toggleRow } = bulk;
   const { runs, rows, readAt, refresh, listKey, matching } = useRuns(
     workspaceId,
@@ -396,6 +397,7 @@ export function TracesPage() {
         ) : null}
       </div>
       <BulkActions
+        key={bulkScope}
         workspaceId={workspaceId}
         bulk={bulk}
         rows={rows}
