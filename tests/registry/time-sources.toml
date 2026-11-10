@@ -54,7 +54,7 @@ controls = "300 s deadline covers reading example multipart and storing its atta
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. READ_TIMEOUT is a fixed constant; no per-request override."
 sites = [
   { function = "<module>", line = 50, code = "pub const READ_TIMEOUT: Duration = Duration::from_secs(300);" },
-  { function = "read", line = 248, code = "let parts = tokio::time::timeout(READ_TIMEOUT, read)" },
+  { function = "read", line = 252, code = "let parts = tokio::time::timeout(READ_TIMEOUT, read)" },
 ]
 
 [[source]]

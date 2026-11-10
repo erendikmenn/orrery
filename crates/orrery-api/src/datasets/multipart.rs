@@ -33,7 +33,7 @@ use orrery_ingest::IngestError;
 use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_stream, read_raw};
 use orrery_ingest::budget::Reservation;
 use orrery_ingest::parts::{MAX_CONTENT_TYPE_BYTES, Part, Parts};
-use orrery_ingest::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_shape};
+use orrery_ingest::shape::{JsonText, OPERATION_BYTES, attachment_bytes};
 use orrery_meta::{KeptAttachments, MAX_EXAMPLES_PER_WRITE};
 use serde_json::{Map, Value};
 
@@ -168,11 +168,15 @@ async fn charge(reservation: &mut Reservation, held: usize) -> Result<(), Failur
     }
 }
 
-/// Reads one JSON part, charging it to `reservation` on top of `held`.
+/// Reads one JSON part, charging it to `reservation` on top of `held`:
+/// twice its bytes as they arrive, then, before it is parsed, what is left of
+/// its share of the copies of its text that decoding takes
+/// ([`orrery_ingest::shape::decoding_bytes`]) and its values.
 async fn read_json(
     field: &mut Part<'_>,
     reservation: &mut Reservation,
     held: &mut usize,
+    text: &mut JsonText,
     what: &str,
 ) -> Result<Value, Failure> {
     let mut bytes = BytesMut::new();
@@ -182,7 +186,7 @@ async fn read_json(
         bytes.extend_from_slice(&chunk);
         tokio::task::coop::consume_budget().await;
     }
-    *held = held.saturating_add(json_shape(&bytes).memory(JSON_VALUE_BYTES));
+    *held = held.saturating_add(text.add(&bytes));
     charge(reservation, *held).await?;
     orrery_ingest::json::parse(&bytes).map_err(|err| Failure::invalid(what, err.to_string()))
 }
@@ -266,6 +270,8 @@ struct Examples {
     positions: HashMap<ExampleId, usize>,
     /// Bytes the request holds (charged to its reservation).
     held: usize,
+    /// The JSON text of the parts read so far.
+    text: JsonText,
     /// Attachments stored so far.
     attachments: usize,
 }
@@ -291,7 +297,8 @@ impl Examples {
             .into());
         }
         self.held = self.held.saturating_add(OPERATION_BYTES);
-        let Value::Object(main) = read_json(field, reservation, &mut self.held, "body").await?
+        let Value::Object(main) =
+            read_json(field, reservation, &mut self.held, &mut self.text, "body").await?
         else {
             return Err(Failure::invalid(
                 "body",
@@ -346,7 +353,9 @@ impl Examples {
                 if slot.is_some() {
                     return Err(twice());
                 }
-                *slot = Some(read_json(field, reservation, &mut self.held, what).await?);
+                *slot = Some(
+                    read_json(field, reservation, &mut self.held, &mut self.text, what).await?,
+                );
             }
             PartName::Attachment(_, attachment) => {
                 check_attachment_name("attachment", attachment)?;
@@ -372,6 +381,11 @@ impl Examples {
                     ));
                 }
                 self.attachments += 1;
+                self.held = self.held.saturating_add(attachment_bytes(
+                    attachment.len(),
+                    field.attachment_content_type().map_or(0, |text| text.len()),
+                ));
+                charge(reservation, self.held).await?;
                 let stored =
                     store_attachment(blob, upload, field, (dataset_id, id), attachment).await?;
                 parts.attachments.insert(attachment.to_owned(), stored);
@@ -402,6 +416,7 @@ async fn read_parts(
         read: Vec::new(),
         positions: HashMap::new(),
         held: reservation.reserved(),
+        text: JsonText::new(MAX_DECODED_BYTES),
         attachments: 0,
     };
     let mut count = 0_usize;
