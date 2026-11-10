@@ -2,8 +2,7 @@
 
 **Status: a plan, partly built.** Everything below is work to do unless this table
 says it is built. As each part lands, its commit updates this table and the
-[architecture status table](architecture.md#implementation-status). A route whose
-screen is still to come exists, and says so.
+[architecture status table](architecture.md#implementation-status).
 
 | Part | Status |
 | --- | --- |
@@ -12,7 +11,7 @@ screen is still to come exists, and says so.
 | Theme rule, the script that applies it before first paint, and the Settings control ([section 2.8](#28-theme-selection)) | Built |
 | Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built, with polling and the JSON tokenizer of section 4.7 |
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
-| Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
+| Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control, polling and bulk actions: Select, Add to dataset, Add to review queue | Built |
 | Workspace settings ([section 7.8](#78-workspace-settings)) | Built: General, API keys, Provider credentials, Feedback keys, Model prices, Jobs and the page of one job |
@@ -491,10 +490,13 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   It takes what the server stores: 1,000 levels of nesting (`MAX_DEPTH` in
   `crates/orrery-core/src/json.rs`), a little more for a response's own wrapping, and
   strings of any length, which it scans without a regular expression.
-- **Off the main thread.** Tokenizing and pretty-printing a run's payloads run in a Web
-  Worker, with the one tokenizer in `api/json-text.ts`; the datasets and evaluator screens
-  tokenize what their forms hold on the main thread. The viewer virtualizes its lines and
-  expands lazily.
+- **Off the main thread.** Tokenizing and pretty-printing a run's payloads, on the trace
+  screen, run in a Web Worker, with the one tokenizer in `api/json-text.ts`. The other
+  screens that read a response as exact text tokenize it on the main thread: a dataset and
+  its examples, the run under review, an evaluator and its revisions, a rule, an experiment
+  and a comparison's feedback, as do the datasets and evaluator forms for what they hold.
+  What that costs on the main thread has not been measured. The viewer virtualizes its
+  lines and expands lazily.
 - **Text only.** Payload strings are rendered as text. Markdown or HTML in a
   payload is never interpreted: a trace holds whatever an agent or a user wrote.
 

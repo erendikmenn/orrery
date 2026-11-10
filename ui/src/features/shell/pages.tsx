@@ -7,18 +7,6 @@ import { PageHeader } from "../../design/page-header.tsx";
 import { StateView } from "../../design/state-view.tsx";
 import { InFrame } from "./in-frame.ts";
 
-/** A route of docs/ui.md whose screen does not exist yet. */
-export function NotBuiltPage({ title }: { title: string }) {
-  return (
-    <>
-      <PageHeader title={title} />
-      <StateView kind="empty" title="This screen is not built yet">
-        Its plan is in docs/ui.md.
-      </StateView>
-    </>
-  );
-}
-
 /** A page that can be reached with or without the frame around it. */
 function OwnPage({ children }: { children: ReactNode }) {
   if (useContext(InFrame)) {
