@@ -1,0 +1,2 @@
+Q: {{inputs.question}}
+A: {{ outputs }}!

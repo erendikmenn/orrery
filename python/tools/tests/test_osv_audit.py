@@ -275,6 +275,7 @@ def test_an_interrupted_audit_leaves_no_earlier_report(
     assert {path.name for path in audit.REPORTS.iterdir()} == {
         "rust.json",
         "rust-harness.json",
+        "rust-fuzz.json",
         "ui.json",
         "js-e2e.json",
         "js-lab.json",

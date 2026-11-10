@@ -73,7 +73,7 @@ use crate::resolve::fence::TraceFence;
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
 use crate::resolve::redaction::RedactionCache;
-use crate::shape::Shape;
+use crate::shape::{LANGSMITH_JSON_TEXT_COPIES, Shape, decoding_bytes, repaired_bytes};
 
 /// The parts a multipart request may hold per operation of
 /// [`IngestConfig::max_operations`]: an operation's main part, its field
@@ -553,14 +553,42 @@ impl Inner {
     /// The decoded body of a JSON request, charged to its reservation.
     async fn decoded_body(&self, request: &mut InFlight) -> Result<Bytes, IngestError> {
         let held = request.raw.len();
-        body::decode_to_bytes(
+        let body = body::decode_to_bytes(
             request.raw.clone(),
             request.encoding,
             self.config.body,
             &mut request.reservation,
             held,
         )
-        .await
+        .await?;
+        self.reserve_text(request, &body, LANGSMITH_JSON_TEXT_COPIES)
+            .await?;
+        Ok(body)
+    }
+
+    /// Reserves what decoding `body` takes on top of the raw body, `copies`
+    /// of its text, before anything is built from it: as text it can be
+    /// three times its size. A request that would take more than the whole
+    /// budget fails with [`IngestError::ExpandsTooMuch`].
+    async fn reserve_text(
+        &self,
+        request: &mut InFlight,
+        body: &Bytes,
+        copies: usize,
+    ) -> Result<(), IngestError> {
+        let text = {
+            let body = body.clone();
+            blocking(move || Ok(repaired_bytes(&body))).await?
+        };
+        let max_decoded = self.config.body.max_decoded_bytes;
+        let total = request
+            .raw
+            .len()
+            .saturating_add(decoding_bytes(text, copies, max_decoded));
+        match request.reservation.ensure(total).await {
+            Err(IngestError::BodyTooLarge { limit }) => Err(IngestError::ExpandsTooMuch { limit }),
+            other => other,
+        }
     }
 
     /// Fails with [`IngestError::Conflict`] when a create of `run_id` is

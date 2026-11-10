@@ -285,6 +285,25 @@ mod tests {
     }
 
     #[test]
+    fn a_token_over_the_limit_is_malformed_before_its_expiry_is_read() {
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let key = attachment_key(scope.workspace_id());
+        let signer = signer(1);
+        let long = "x".repeat(MAX_TOKEN_LEN);
+        let expires_at = NOW + SIGNED_URL_TTL_SECONDS;
+        let token = signer.sign(&scope, &key, &long, expires_at);
+        assert!(token.len() > MAX_TOKEN_LEN);
+        // Validly signed, and refused for its length alone: at a time it has
+        // not expired, and at one it has.
+        for now in [NOW, expires_at] {
+            assert_eq!(
+                signer.verify(&token, now).unwrap_err().reason,
+                TokenRejection::Malformed
+            );
+        }
+    }
+
+    #[test]
     fn only_attachments_of_the_signed_workspace_are_authorized() {
         let scope = WorkspaceScope::new(WorkspaceId::new_v7());
         let signer = signer(1);

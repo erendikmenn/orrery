@@ -108,12 +108,21 @@ async fn acceptance_operation_cap_checks_json_multipart_and_tiny_spans() {
 #[ignore = "needs containers: just test-integration"]
 async fn acceptance_decode_charge_at_budget_and_one_value_over() {
     // The initial streaming reservation is one MiB. One operation costs
-    // 3 KiB and the first document has eight conservative JSON values.
-    // One more array value adds 128 bytes beyond this exact remaining room.
-    let budget = (1 << 20) + 3072 + 8 * 128;
+    // 3 KiB and the first document has fourteen conservative JSON values,
+    // two of them objects at 640 bytes more each: a whole number of the
+    // budget's 1 KiB permits, or it would round up past this exact room.
+    // One more array value adds 128 bytes beyond it.
+    let budget = (1 << 20) + 3072 + 14 * 128 + 2 * 640;
+    assert_eq!(budget % 1024, 0);
     for (body, fits) in [
-        (br#"{"post":[{}],"ignored":[0,0,0]}"#.as_slice(), true),
-        (br#"{"post":[{}],"ignored":[0,0,0,0]}"#.as_slice(), false),
+        (
+            br#"{"post":[{}],"ignored":[0,0,0,0,0,0,0,0,0]}"#.as_slice(),
+            true,
+        ),
+        (
+            br#"{"post":[{}],"ignored":[0,0,0,0,0,0,0,0,0,0]}"#.as_slice(),
+            false,
+        ),
     ] {
         let h = Harness::with_config(IngestConfig {
             buffer_bytes: budget,

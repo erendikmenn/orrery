@@ -1,0 +1,31 @@
+--orrery-fuzz
+Content-Disposition: form-data; name="01a17e76-9c64-738e-9cc4-e33934b7a2de"
+Content-Type: application/json
+Content-Length: 38
+
+{"metadata":{"k":"v"},"split":"train"}
+--orrery-fuzz
+Content-Disposition: form-data; name="01a17e76-9c64-738e-9cc4-e33934b7a2de.inputs"
+Content-Type: application/json
+Content-Length: 10
+
+{"q":"hi"}
+--orrery-fuzz
+Content-Disposition: form-data; name="01a17e76-9c64-738e-9cc4-e33934b7a2de.outputs"
+Content-Type: application/json
+Content-Length: 7
+
+{"a":1}
+--orrery-fuzz
+Content-Disposition: form-data; name="01a17e76-9c64-738e-9cc4-e33934b7a2de.attachment.file"
+Content-Type: text/plain
+Content-Length: 5
+
+hello
+--orrery-fuzz
+Content-Disposition: form-data; name="01a17e76-9c64-738e-9cc4-e33934b7a2de.attachments_operations"
+Content-Type: application/json
+Content-Length: 35
+
+{"retain":["a"],"rename":{"b":"c"}}
+--orrery-fuzz--

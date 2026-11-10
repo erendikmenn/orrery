@@ -56,6 +56,8 @@ lint() {
   step "harness: cargo clippy"
   cargo clippy --manifest-path harness/Cargo.toml --workspace --all-targets --locked \
     --target-dir "${CARGO_TARGET_DIR:-target}" -- -D warnings
+  step "fuzz: cargo fmt --check"
+  cargo fmt --manifest-path fuzz/Cargo.toml --all --check
   step "python: ruff check"
   uv run --directory python --locked ruff check
   step "python: ruff format --check"
@@ -95,6 +97,8 @@ unit_tests() {
   step "harness: cargo test"
   cargo test --manifest-path harness/Cargo.toml --workspace --locked \
     --target-dir "${CARGO_TARGET_DIR:-target}"
+  step "fuzz: replay the committed corpora through the targets' oracles"
+  scripts/fuzz.sh --replay
   step "scripts: campaign guard"
   python3 -m unittest discover -s scripts/lib -p 'test_*.py'
   step "python: pytest"

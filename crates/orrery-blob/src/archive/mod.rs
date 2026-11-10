@@ -7,7 +7,7 @@
 //! [`BlobStore::list_archive_segments`] and
 //! [`BlobStore::read_archive_segment`] read it back for replay.
 
-mod segment;
+pub(crate) mod segment;
 mod writer;
 
 use futures_util::TryStreamExt as _;

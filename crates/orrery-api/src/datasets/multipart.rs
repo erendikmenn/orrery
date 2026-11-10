@@ -22,6 +22,7 @@ use axum::http::{HeaderMap, header};
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt as _};
 use http_body_util::BodyExt as _;
+use orrery_blob::BlobStore;
 use orrery_core::dataset::{
     MAX_ATTACHMENTS_PER_EXAMPLE, MAX_ATTACHMENTS_PER_WRITE, check_attachment_name, parse_time,
 };
@@ -32,13 +33,12 @@ use orrery_ingest::IngestError;
 use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_stream, read_raw};
 use orrery_ingest::budget::Reservation;
 use orrery_ingest::parts::{MAX_CONTENT_TYPE_BYTES, Part, Parts};
-use orrery_ingest::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
+use orrery_ingest::shape::{JsonText, OPERATION_BYTES, attachment_bytes};
 use orrery_meta::{KeptAttachments, MAX_EXAMPLES_PER_WRITE};
 use serde_json::{Map, Value};
 
 use crate::datasets::Failure;
 use crate::datasets::write::{Draft, DraftCreate, DraftUpdate, Upload, split_names};
-use crate::state::AppState;
 
 /// The most bytes a compressed body may have as sent.
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -168,11 +168,15 @@ async fn charge(reservation: &mut Reservation, held: usize) -> Result<(), Failur
     }
 }
 
-/// Reads one JSON part, charging it to `reservation` on top of `held`.
+/// Reads one JSON part, charging it to `reservation` on top of `held`:
+/// twice its bytes as they arrive, then, before it is parsed, what is left of
+/// its share of the copies of its text that decoding takes
+/// ([`orrery_ingest::shape::decoding_bytes`]) and its values.
 async fn read_json(
     field: &mut Part<'_>,
     reservation: &mut Reservation,
     held: &mut usize,
+    text: &mut JsonText,
     what: &str,
 ) -> Result<Value, Failure> {
     let mut bytes = BytesMut::new();
@@ -182,14 +186,14 @@ async fn read_json(
         bytes.extend_from_slice(&chunk);
         tokio::task::coop::consume_budget().await;
     }
-    *held = held.saturating_add(json_values(&bytes).saturating_mul(JSON_VALUE_BYTES));
+    *held = held.saturating_add(text.add(&bytes));
     charge(reservation, *held).await?;
     orrery_ingest::json::parse(&bytes).map_err(|err| Failure::invalid(what, err.to_string()))
 }
 
 /// Streams an attachment part to the blob store.
 async fn store_attachment(
-    state: &AppState,
+    blob: &BlobStore,
     upload: &mut Upload,
     field: &mut Part<'_>,
     (dataset_id, example_id): (DatasetId, ExampleId),
@@ -204,7 +208,7 @@ async fn store_attachment(
         )
     })?;
     let part = upload.next_part();
-    let mut writer = state.blob().example_attachment_writer(
+    let mut writer = blob.example_attachment_writer(
         upload.scope(),
         dataset_id,
         example_id,
@@ -235,14 +239,14 @@ async fn store_attachment(
 /// Reads the body of a multipart example write (see the module
 /// documentation) into drafts, in the order of their main parts.
 pub async fn read(
-    state: &AppState,
+    blob: &BlobStore,
     upload: &mut Upload,
     (dataset_id, kind): (DatasetId, Kind),
     headers: &HeaderMap,
     body: Body,
     reservation: &mut Reservation,
 ) -> Result<Vec<Draft>, Failure> {
-    let read = read_parts(state, upload, dataset_id, kind, headers, body, reservation);
+    let read = read_parts(blob, upload, dataset_id, kind, headers, body, reservation);
     // The time covers the attachments' blob writes too, so the body may
     // have arrived in full.
     let parts = tokio::time::timeout(READ_TIMEOUT, read)
@@ -266,6 +270,8 @@ struct Examples {
     positions: HashMap<ExampleId, usize>,
     /// Bytes the request holds (charged to its reservation).
     held: usize,
+    /// The JSON text of the parts read so far.
+    text: JsonText,
     /// Attachments stored so far.
     attachments: usize,
 }
@@ -291,7 +297,8 @@ impl Examples {
             .into());
         }
         self.held = self.held.saturating_add(OPERATION_BYTES);
-        let Value::Object(main) = read_json(field, reservation, &mut self.held, "body").await?
+        let Value::Object(main) =
+            read_json(field, reservation, &mut self.held, &mut self.text, "body").await?
         else {
             return Err(Failure::invalid(
                 "body",
@@ -312,7 +319,7 @@ impl Examples {
     /// Reads a part other than a main part, after its main part.
     async fn other_part(
         &mut self,
-        (state, upload, dataset_id): (&AppState, &mut Upload, DatasetId),
+        (blob, upload, dataset_id): (&BlobStore, &mut Upload, DatasetId),
         part: PartName<'_>,
         field: &mut Part<'_>,
         reservation: &mut Reservation,
@@ -346,7 +353,9 @@ impl Examples {
                 if slot.is_some() {
                     return Err(twice());
                 }
-                *slot = Some(read_json(field, reservation, &mut self.held, what).await?);
+                *slot = Some(
+                    read_json(field, reservation, &mut self.held, &mut self.text, what).await?,
+                );
             }
             PartName::Attachment(_, attachment) => {
                 check_attachment_name("attachment", attachment)?;
@@ -372,8 +381,13 @@ impl Examples {
                     ));
                 }
                 self.attachments += 1;
+                self.held = self.held.saturating_add(attachment_bytes(
+                    attachment.len(),
+                    field.attachment_content_type().map_or(0, |text| text.len()),
+                ));
+                charge(reservation, self.held).await?;
                 let stored =
-                    store_attachment(state, upload, field, (dataset_id, id), attachment).await?;
+                    store_attachment(blob, upload, field, (dataset_id, id), attachment).await?;
                 parts.attachments.insert(attachment.to_owned(), stored);
             }
         }
@@ -382,7 +396,7 @@ impl Examples {
 }
 
 async fn read_parts(
-    state: &AppState,
+    blob: &BlobStore,
     upload: &mut Upload,
     dataset_id: DatasetId,
     kind: Kind,
@@ -402,6 +416,7 @@ async fn read_parts(
         read: Vec::new(),
         positions: HashMap::new(),
         held: reservation.reserved(),
+        text: JsonText::new(MAX_DECODED_BYTES),
         attachments: 0,
     };
     let mut count = 0_usize;
@@ -425,7 +440,7 @@ async fn read_parts(
             part => {
                 examples
                     .other_part(
-                        (state, &mut *upload, dataset_id),
+                        (blob, &mut *upload, dataset_id),
                         part,
                         &mut field,
                         reservation,

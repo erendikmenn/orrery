@@ -346,6 +346,15 @@ impl ArchiveWriter {
         Self::submit(sender, record, prepared, false, permit).await
     }
 
+    /// Fails as [`append`](Self::append) would for a record it can never
+    /// take, however long it waits: too large for an envelope or for the
+    /// buffer. It takes no buffer space. A caller that writes other stores
+    /// alongside the archive asks first, since a client's retry cannot
+    /// complete the archive after such a refusal.
+    pub fn check(&self, record: &ArchiveRecord) -> Result<(), BlobError> {
+        self.prepare(record).map(|_| ())
+    }
+
     fn prepare(&self, record: &ArchiveRecord) -> Result<Prepared, BlobError> {
         let envelope = record.envelope.to_json()?;
         let bytes = envelope.len() + record.body.len() + RECORD_OVERHEAD;
@@ -654,7 +663,7 @@ mod tests {
     use orrery_core::ids::RequestId;
 
     use super::*;
-    use crate::archive::segment::{ArchiveEnvelope, ArchiveProtocol};
+    use crate::archive::segment::{ArchiveEnvelope, ArchiveProtocol, MAX_ENVELOPE_BYTES};
 
     fn record(workspace: WorkspaceId, received_at: Timestamp, body: &[u8]) -> ArchiveRecord {
         ArchiveRecord {
@@ -973,6 +982,38 @@ mod tests {
             keys.insert(task.await.unwrap().segment_key);
         }
         assert_eq!(keys.len(), 2);
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn check_refuses_what_append_never_takes_and_holds_nothing() {
+        let writer = ArchiveWriter::start(
+            BlobStore::in_memory(),
+            ArchiveConfig {
+                flush_interval: Duration::from_secs(3_600),
+                buffer_bytes: 4 * PERMIT_BYTES,
+                ..config("n")
+            },
+        );
+        let workspace = WorkspaceId::new_v7();
+        let fits = record(workspace, Timestamp::now(), b"small");
+        writer.check(&fits).unwrap();
+
+        // Too large for the buffer, and an envelope too large for any.
+        let body = record(workspace, Timestamp::now(), &vec![b'x'; 5 * PERMIT_BYTES]);
+        let mut header = fits.clone();
+        header.envelope.content_type = Some("x".repeat(MAX_ENVELOPE_BYTES));
+        for refused in [body, header] {
+            assert!(matches!(
+                writer.check(&refused),
+                Err(BlobError::TooLarge { .. })
+            ));
+            assert!(matches!(
+                writer.append(refused).await,
+                Err(BlobError::TooLarge { .. })
+            ));
+        }
+        assert_eq!(writer.budget.available_permits(), 4);
         writer.shutdown().await;
     }
 

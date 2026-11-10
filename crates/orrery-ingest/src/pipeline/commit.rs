@@ -384,15 +384,12 @@ impl Inner {
     /// operation) closes both group commits at once.
     async fn write(
         &self,
-        mut record: Option<ArchiveRecord>,
+        record: Option<ArchiveRecord>,
         batch: WriteBatch,
         feedback: Vec<NewFeedback>,
     ) -> Result<(), IngestError> {
         let scope = batch.scope;
         let materialize = record.is_some();
-        if let Some(record) = &mut record {
-            record.envelope.feedback_materialized = !feedback.is_empty();
-        }
         let urgent = batch.urgent;
         let storage = &self.stores.storage;
         let archived = async {
@@ -528,6 +525,15 @@ impl Inner {
         let rejected_feedback = self
             .check_feedback(&request, &batch.events, &mut feedback, &mut drops)
             .await?;
+        // The stores are written at once, and a retry cannot complete an
+        // archive that refuses a record for its size: nothing else may take
+        // what it never will.
+        let mut record =
+            (!request.replay).then(|| archive_record(&request, seq, rejected_feedback));
+        if let Some(record) = &mut record {
+            record.envelope.feedback_materialized = !feedback.is_empty();
+            self.stores.archive.check(record)?;
+        }
         outcome.rejected = drops.total();
         drops.log();
         let mut events: Vec<&mut RunEvent> = batch
@@ -543,7 +549,6 @@ impl Inner {
         outcome.deferred = deferred.len();
         outcome.feedback = feedback.len();
 
-        let record = (!request.replay).then(|| archive_record(&request, seq, rejected_feedback));
         // Dropping the wait leaves the group commits running, as a client
         // that disconnects does; the answer says nothing was acknowledged.
         // No client waits for a replay.

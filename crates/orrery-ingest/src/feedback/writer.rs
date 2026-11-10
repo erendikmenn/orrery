@@ -434,6 +434,9 @@ impl FeedbackWriter {
         self.check_fence(scope, &writes).await?;
         let companion = record.envelope.protocol != ArchiveProtocol::OrreryFeedback;
         record.envelope.feedback_materialized = companion;
+        // As in a request's commit: a retry cannot complete an archive that
+        // refuses a record for its size, so nothing else may take it.
+        self.archive.check(&record)?;
         let archived = async {
             let original = self.archive.append_urgent(record);
             let resolved = async {

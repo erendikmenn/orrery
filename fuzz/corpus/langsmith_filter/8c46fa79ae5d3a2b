@@ -1,0 +1,1 @@
+or(eq(error, "boom"), eq(total_tokens, 3), in(latency, [1, 2]))

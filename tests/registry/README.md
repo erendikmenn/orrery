@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **7,787** runner-discovered cases in
-the root test suites: 1,336 Rust, 4,421 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **7,811** runner-discovered cases in
+the root test suites: 1,360 Rust, 4,421 pytest (including 2,509 in
 `python/security` and 841 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,842 tests and retains 3,945 with empty mappings. The UI's browser
+body review maps 3,842 tests and retains 3,969 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -270,6 +270,8 @@ It also adds one mapped to QRY-003: a key repeated in a filter is refused.
 It also adds one experiment latency case, mapped to EXP-009: a p50 rounded to 1 µs.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
+The fixes of what the fuzz targets found add 24 unmapped Rust cases. The
+targets themselves live in `fuzz/`, outside this inventory.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

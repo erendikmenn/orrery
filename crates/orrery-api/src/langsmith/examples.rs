@@ -69,7 +69,7 @@ async fn multipart_write(
     let mut reservation = state.read_budget().reservation();
     let mut upload = Upload::new(scope);
     let drafts = match multipart::read(
-        state,
+        state.blob(),
         &mut upload,
         (dataset_id, kind),
         headers,

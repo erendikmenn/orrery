@@ -1142,11 +1142,12 @@ async fn operations_are_capped_and_charged_before_they_are_decoded() {
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn concurrent_requests_larger_than_the_budget_still_make_progress() {
-    // Eight compressed batches of 10 MiB decoded each (about 20 MiB
-    // reserved each) against a budget of 64 MiB: three fit at once.
+    // Eight compressed batches of 10 MiB decoded each (five copies of their
+    // text, about 50 MiB reserved each) against a budget of 160 MiB: three
+    // fit at once.
     let buffer_wait = Duration::from_secs(10);
     let h = Harness::with_config(IngestConfig {
-        buffer_bytes: 64 << 20,
+        buffer_bytes: 160 << 20,
         buffer_wait,
         ..IngestConfig::default()
     })

@@ -22,7 +22,7 @@ use orrery_core::ids::{DatasetId, ExampleId, RunId, WorkspaceScope};
 use orrery_core::patch::Patch;
 use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_to_bytes, read_raw};
 use orrery_ingest::budget::Reservation;
-use orrery_ingest::shape::{JSON_VALUE_BYTES, json_values};
+use orrery_ingest::shape::{JSON_VALUE_BYTES, json_shape};
 use orrery_meta::{
     ExampleFilter, ExamplePaging, MAX_EXAMPLE_LOOKUP, MAX_EXAMPLES_PER_WRITE, WrittenVersion,
 };
@@ -67,7 +67,7 @@ async fn read_body(
     let raw = read_raw(body.into_data_stream(), length, limits, reservation).await?;
     let held = raw.len();
     let decoded = decode_to_bytes(raw, encoding, limits, reservation, held).await?;
-    let values = json_values(&decoded).saturating_mul(JSON_VALUE_BYTES);
+    let values = json_shape(&decoded).memory(JSON_VALUE_BYTES);
     reservation
         .ensure(reservation.reserved().saturating_add(values))
         .await?;

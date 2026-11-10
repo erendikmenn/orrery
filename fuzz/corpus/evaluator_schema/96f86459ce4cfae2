@@ -1,0 +1,1 @@
+{"additionalProperties":false,"description":"d","properties":{"label":{"enum":["a","b"],"type":"string"},"n":{"type":"integer"},"ok":{"type":"boolean"},"score":{"description":"x","maximum":1,"minimum":0,"type":"number"}},"required":["score","label","ok","n"],"title":"t","type":"object"}

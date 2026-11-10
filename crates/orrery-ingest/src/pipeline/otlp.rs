@@ -36,7 +36,8 @@ use crate::otlp::redact::redact;
 use crate::otlp::shape::proto_shape;
 use crate::otlp::{self, OtlpFormat};
 use crate::shape::{
-    OTLP_JSON_VALUE_BYTES, OTLP_MESSAGE_BYTES, Shape, json_array_elements, json_values,
+    OTLP_JSON_TEXT_COPIES, OTLP_JSON_VALUE_BYTES, OTLP_MESSAGE_BYTES, PROTOBUF_TEXT_COPIES, Shape,
+    json_array_elements, json_shape,
 };
 
 /// How an OTLP request arrived.
@@ -102,23 +103,12 @@ fn grpc_message(mut frame: Bytes) -> Result<(Bytes, bool), IngestError> {
     Ok((frame, compressed))
 }
 
-/// Bytes a decoded body of `decoded` bytes takes while it is decoded and
-/// normalized, on top of the raw body: the decoded text, the decoded
-/// messages (protobuf slices the text; a JSON tree takes several times
-/// it) and the normalized events (about twice the text: payloads and raw
-/// attributes). Capped at twice the decoded limit, which the memory
-/// budget always holds on top of the largest body (configuration
-/// invariant), so a request within the limits is never refused for its
-/// estimate; at least the two copies already reserved while decoding.
-fn decoding_bytes(decoded: usize, format: OtlpFormat, max_decoded: usize) -> usize {
-    let factor = match format {
-        OtlpFormat::Protobuf => 4,
-        OtlpFormat::Json => 6,
-    };
-    decoded
-        .saturating_mul(factor)
-        .min(max_decoded.saturating_mul(2))
-        .max(decoded.saturating_mul(2))
+/// Copies of its text that decoding a body of `format` takes.
+const fn text_copies(format: OtlpFormat) -> usize {
+    match format {
+        OtlpFormat::Protobuf => PROTOBUF_TEXT_COPIES,
+        OtlpFormat::Json => OTLP_JSON_TEXT_COPIES,
+    }
 }
 
 /// The OTLP/JSON path to spans: resource spans, scope spans, spans
@@ -138,7 +128,7 @@ fn otlp_shape(body: &[u8], format: OtlpFormat) -> (Shape, usize) {
             let text = crate::json::repair(body);
             let shape = Shape {
                 operations: json_array_elements(&text, JSON_SPANS),
-                values: json_values(text.as_bytes()),
+                ..json_shape(text.as_bytes())
             };
             (shape, OTLP_JSON_VALUE_BYTES)
         }
@@ -289,13 +279,7 @@ impl Inner {
             held,
         )
         .await?;
-        request
-            .reservation
-            .ensure(held.saturating_add(decoding_bytes(
-                body.len(),
-                format,
-                self.config.body.max_decoded_bytes,
-            )))
+        self.reserve_text(&mut request, &body, text_copies(format))
             .await?;
         let (shape, value_bytes) = {
             let body = body.clone();
@@ -528,11 +512,14 @@ mod tests {
     #[test]
     fn decoding_reservations_stay_within_the_configured_bound() {
         const MIB: usize = 1024 * 1024;
+        let decoding_bytes = |text, format, max_decoded| {
+            crate::shape::decoding_bytes(text, text_copies(format), max_decoded)
+        };
         assert_eq!(
             decoding_bytes(MIB, OtlpFormat::Protobuf, 256 * MIB),
-            4 * MIB
+            8 * MIB
         );
-        assert_eq!(decoding_bytes(MIB, OtlpFormat::Json, 256 * MIB), 6 * MIB);
+        assert_eq!(decoding_bytes(MIB, OtlpFormat::Json, 256 * MIB), 8 * MIB);
         // A body near the decoded limit reserves at most twice the limit.
         assert_eq!(
             decoding_bytes(200 * MIB, OtlpFormat::Json, 256 * MIB),

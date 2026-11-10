@@ -15,8 +15,8 @@
 //!
 //! A field part or attachment whose operation has no main part before it
 //! is dropped, and so is a part with a name of no known form. JSON parts
-//! are charged to the request's memory reservation; attachments never
-//! are, since they are not held.
+//! are charged to the request's memory reservation, with what decoding
+//! them takes; attachments never are, since they are not held.
 
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::op::{OpKind, timestamp};
 use crate::parts::{Part, Parts};
-use crate::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
+use crate::shape::{JsonText, OPERATION_BYTES, attachment_bytes};
 
 /// The longest attachment name accepted.
 pub const MAX_ATTACHMENT_NAME_BYTES: usize = 1_024;
@@ -136,6 +136,9 @@ pub struct PartLimits {
     pub max_operations: usize,
     /// Parts of any kind.
     pub max_parts: usize,
+    /// The most bytes the body may decode to, which caps what its JSON
+    /// parts are charged ([`decoding_bytes`]).
+    pub max_decoded: usize,
 }
 
 /// Memory one part of any kind takes while the request is read, besides
@@ -181,11 +184,13 @@ fn multipart_error(err: multer::Error) -> IngestError {
 
 /// Reads one JSON part, charging it to `reservation` on top of `held`
 /// bytes: twice its bytes (the bytes and their decoded form) as they
-/// arrive, then its values ([`crate::shape`]) before it is parsed.
+/// arrive, then, before it is parsed, what is left of its share of the
+/// request's decoding ([`crate::shape::decoding_bytes`]) and its values.
 async fn read_json_part(
     field: &mut Part<'_>,
     reservation: &mut Reservation,
     held: &mut usize,
+    text: &mut JsonText,
 ) -> Result<Bytes, IngestError> {
     let mut bytes = BytesMut::new();
     while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
@@ -194,7 +199,7 @@ async fn read_json_part(
         bytes.extend_from_slice(&chunk);
         tokio::task::coop::consume_budget().await;
     }
-    *held = held.saturating_add(json_values(&bytes).saturating_mul(JSON_VALUE_BYTES));
+    *held = held.saturating_add(text.add(&bytes));
     charge(reservation, *held).await?;
     Ok(bytes.freeze())
 }
@@ -309,6 +314,7 @@ where
     let mut latest: HashMap<(OpKind, RunId), usize> = HashMap::new();
     let mut latest_of_run: HashMap<RunId, usize> = HashMap::new();
     let mut operations: usize = 0;
+    let mut text = JsonText::new(limits.max_decoded);
     while let Some(mut field) = multipart.next_part().await.map_err(multipart_error)? {
         request.parts += 1;
         if request.parts > limits.max_parts {
@@ -333,7 +339,7 @@ where
         charge(reservation, held).await?;
         match part {
             Some(PartName::Main(kind, run_id)) => {
-                let bytes = read_json_part(&mut field, reservation, &mut held).await?;
+                let bytes = read_json_part(&mut field, reservation, &mut held, &mut text).await?;
                 let main = match json::parse(&bytes) {
                     Ok(Value::Object(map)) => Ok(map),
                     Ok(_) => Err(RejectReason::InvalidJson),
@@ -355,7 +361,7 @@ where
                 latest_of_run.insert(run_id, position);
             }
             Some(PartName::Field(kind, run_id, field_name)) => {
-                let bytes = read_json_part(&mut field, reservation, &mut held).await?;
+                let bytes = read_json_part(&mut field, reservation, &mut held, &mut text).await?;
                 match latest
                     .get(&(kind, run_id))
                     .and_then(|&position| request.ops.get_mut(position))
@@ -367,6 +373,11 @@ where
                 }
             }
             Some(PartName::Attachment(run_id, attachment)) => {
+                held = held.saturating_add(attachment_bytes(
+                    attachment.len(),
+                    field.attachment_content_type().map_or(0, |text| text.len()),
+                ));
+                charge(reservation, held).await?;
                 let op = latest_of_run
                     .get(&run_id)
                     .and_then(|&position| request.ops.get_mut(position));
@@ -375,7 +386,7 @@ where
                 }
             }
             Some(PartName::Feedback(id)) => {
-                let bytes = read_json_part(&mut field, reservation, &mut held).await?;
+                let bytes = read_json_part(&mut field, reservation, &mut held, &mut text).await?;
                 request.feedback.push((id, bytes));
             }
             None => {
@@ -476,7 +487,33 @@ mod tests {
     const LIMITS: PartLimits = PartLimits {
         max_operations: 1_000,
         max_parts: 8_000,
+        max_decoded: 256 * 1024 * 1024,
     };
+
+    /// The bytes of a JSON part are not what decoding it takes: a part of
+    /// invalid UTF-8 is three times its size as text, and is charged for
+    /// that text's copies before it is parsed.
+    #[tokio::test]
+    async fn json_parts_are_charged_what_decoding_them_takes() {
+        let blob = BlobStore::in_memory();
+        let sink = AttachmentSink {
+            blob: &blob,
+            scope: WorkspaceScope::new(WorkspaceId::new_v7()),
+            request_id: RequestId::new_v7(),
+            limit: 1 << 20,
+        };
+        let size = 2 * 1024 * 1024;
+        let main = [b"{\"t\":\"".as_slice(), &vec![0xff; size], b"\"}"].concat();
+        let mut body = part(&format!("post.{RUN}"), "application/json", &main);
+        body.extend_from_slice(b"--B--\r\n");
+        let budget = MemoryBudget::new(1024 * 1024 * 1024, Duration::ZERO);
+        let mut reservation = budget.reservation();
+        let chunks = stream::iter(vec![Ok(Bytes::from(body))]);
+        read_multipart(chunks, "B", &sink, LIMITS, &mut reservation, 0)
+            .await
+            .unwrap();
+        assert!(reservation.reserved() >= 3 * size * crate::shape::LANGSMITH_JSON_TEXT_COPIES);
+    }
 
     #[tokio::test]
     async fn parts_are_grouped_by_operation() {

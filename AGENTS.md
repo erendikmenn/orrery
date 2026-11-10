@@ -57,6 +57,8 @@ crates/
   orrery-api/       HTTP API (axum)
   orrery-queue/     Postgres-backed job queue
   orrery-server/    the `orrery` binary (role selection, wiring)
+harness/            load generator and fault proxy (independent workspace)
+fuzz/               AFL++ fuzz targets and corpora (independent workspace)
 python/
   worker/           `orrery-worker` package (eval worker, src layout)
   e2e/              end-to-end tests driving real SDKs against orrery
@@ -215,6 +217,7 @@ Code, comments, commit messages and repository docs are written in English.
 | `just lab` | Starts an isolated stack and runs a timed block of the real framework apps with observers (`python/lab/README.md`, `scripts/lab.sh`); needs `deploy/.env` set for the `orrery-w6` project. |
 | `just reality` | Runs the real Claude and Codex CLIs through an isolated stack (compose project `orrery-w8`, ports 25000-25999), budget-guarded in `target/real-llm/budget.jsonl`; arguments go to `orrery-reality`, the default is one pilot run per model (`python/reality/README.md`, `scripts/reality.sh`). **Spends subscription runs.** |
 | `just merge-gate` | The gate for a merge result, on a clean tree: fmt, clippy, unit tests, Python lint and types, runner discovery against the test registry, and the integration tests of the crates changed since a base, by default the first parent (`scripts/merge-gate.sh`). |
+| `just fuzz <target> [seconds]` | Fuzzes one target with AFL++ (`fuzz/README.md`; `just fuzz --list` names them). Not part of `just check`. |
 | `just dev-up` / `just dev-down` / `just dev-reset` | Start / stop / stop and wipe the local ClickHouse + Postgres. |
 | `just run` | Run `orrery --role all` locally (extra args go to orrery). |
 | `just ui-dev` | Start the Vite dev server. |

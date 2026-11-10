@@ -10,6 +10,8 @@ mod experiments;
 #[cfg(test)]
 mod fake_store;
 mod feedback;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod quantiles;
 mod query;
 mod read_rows;

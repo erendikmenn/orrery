@@ -54,7 +54,7 @@ controls = "300 s deadline covers reading example multipart and storing its atta
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. READ_TIMEOUT is a fixed constant; no per-request override."
 sites = [
   { function = "<module>", line = 50, code = "pub const READ_TIMEOUT: Duration = Duration::from_secs(300);" },
-  { function = "read", line = 248, code = "let parts = tokio::time::timeout(READ_TIMEOUT, read)" },
+  { function = "read", line = 252, code = "let parts = tokio::time::timeout(READ_TIMEOUT, read)" },
 ]
 
 [[source]]
@@ -280,12 +280,12 @@ controls = "250 ms archive-group flush timer; UUIDv7 segment key; monotonic writ
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. ArchiveConfig.flush_interval is exposed; shutdown forces a flush. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
   { function = "default", line = 87, code = "flush_interval: Duration::from_millis(250)," },
-  { function = "collect", line = 442, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
-  { function = "collect", line = 463, code = "() = tokio::time::sleep_until(deadline) => break," },
-  { function = "write_segment", line = 553, code = "let started = Instant::now();" },
-  { function = "write_segment", line = 558, code = "Uuid::now_v7()," },
-  { function = "write_segment", line = 582, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "write_segment", line = 604, code = "elapsed_ms = started.elapsed().as_millis()," },
+  { function = "collect", line = 451, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
+  { function = "collect", line = 472, code = "() = tokio::time::sleep_until(deadline) => break," },
+  { function = "write_segment", line = 562, code = "let started = Instant::now();" },
+  { function = "write_segment", line = 567, code = "Uuid::now_v7()," },
+  { function = "write_segment", line = 591, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "write_segment", line = 613, code = "elapsed_ms = started.elapsed().as_millis()," },
 ]
 
 [[source]]
@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 485, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 486, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 527, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 542, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 559, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 571, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 603, code = "RequestId::new_v7()," },
-  { function = "create_filed", line = 639, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 488, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 489, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 530, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 545, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 562, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 574, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 606, code = "RequestId::new_v7()," },
+  { function = "create_filed", line = 642, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -622,8 +622,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place_spans", line = 431, code = ".saturating_sub(self.config.max_start_age);" },
-  { function = "place_spans", line = 434, code = ".saturating_add(self.config.max_start_ahead);" },
+  { function = "place_spans", line = 415, code = ".saturating_sub(self.config.max_start_age);" },
+  { function = "place_spans", line = 418, code = ".saturating_add(self.config.max_start_ahead);" },
 ]
 
 [[source]]
@@ -1281,10 +1281,10 @@ controls = "Expand feedback filing query range by one day; direct storage feedba
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Query range and FeedbackRowChange times are explicit; prepare_feedback_rows wrapper stamps now."
 sites = [
   { function = "<module>", line = 52, code = "const START_SLACK_MICROS: i64 = 86_400_000_000;" },
-  { function = "filter_sql", line = 159, code = "let from = params.time(query.range.from.saturating_add_micros(-START_SLACK_MICROS));" },
-  { function = "filter_sql", line = 160, code = "let to = params.time(query.range.to.saturating_add_micros(START_SLACK_MICROS));" },
-  { function = "prepare_feedback_rows", line = 468, code = "let now = Timestamp::now();" },
-  { function = "prepare_feedback_row_change", line = 554, code = "at: Timestamp::now()," },
+  { function = "filter_sql", line = 167, code = "let from = params.time(query.range.from.saturating_add_micros(-START_SLACK_MICROS));" },
+  { function = "filter_sql", line = 168, code = "let to = params.time(query.range.to.saturating_add_micros(START_SLACK_MICROS));" },
+  { function = "prepare_feedback_rows", line = 476, code = "let now = Timestamp::now();" },
+  { function = "prepare_feedback_row_change", line = 562, code = "at: Timestamp::now()," },
 ]
 
 [[source]]
@@ -1294,28 +1294,28 @@ criterion_ids = ["QRY-015", "OPS-010"]
 controls = "CH server max_execution_time below an independent client deadline per kind of read: three seconds for reads and pages, 36 seconds for aggregates, the query timeout for ingest identities, plus 20 percent for feedback mutations. Aggregates have a liveness check, which needs 27 seconds of silence (or a longer read deadline); an abandoned heavy read keeps its turn for one second. connect5s, TCP keepalive60s, idle pool2s; query latency metrics."
 test_control = "ClickHouseConfig.query_timeout, ReadLimits.deadline and ReadLimits.aggregate_deadline independently control server/client limits; endpoints can stall. Network constants, the liveness period and silence and the cancellation grace are fixed; the liveness tests run them on Tokio's paused clock, the rest on real timers."
 sites = [
-  { function = "<module>", line = 76, code = "pub query_timeout: Duration," },
-  { function = "default", line = 122, code = "aggregate_deadline: Duration::from_secs(36)," },
-  { function = "local", line = 139, code = "query_timeout: Duration::from_secs(30)," },
-  { function = "heavy", line = 266, code = "let turn = tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())" },
-  { function = "heavy", line = 273, code = "answered = tokio::time::timeout(left, read) => answered.ok()," },
-  { function = "heavy", line = 278, code = "tokio::time::sleep(CANCELLATION_GRACE).await;" },
-  { function = "timed", line = 356, code = "let result = tokio::time::timeout(limit, read)" },
-  { function = "<module>", line = 828, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 831, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 839, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
-  { function = "watch_liveness", line = 863, code = "tokio::time::sleep(period).await;" },
-  { function = "watch_liveness", line = 866, code = "tokio::time::sleep(retry).await;" },
-  { function = "watch_liveness", line = 869, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
-  { function = "execution_limit", line = 908, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 914, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 939, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 949, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 956, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 957, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 961, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 972, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 973, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 78, code = "pub query_timeout: Duration," },
+  { function = "default", line = 124, code = "aggregate_deadline: Duration::from_secs(36)," },
+  { function = "local", line = 141, code = "query_timeout: Duration::from_secs(30)," },
+  { function = "heavy", line = 268, code = "let turn = tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())" },
+  { function = "heavy", line = 275, code = "answered = tokio::time::timeout(left, read) => answered.ok()," },
+  { function = "heavy", line = 280, code = "tokio::time::sleep(CANCELLATION_GRACE).await;" },
+  { function = "timed", line = 358, code = "let result = tokio::time::timeout(limit, read)" },
+  { function = "<module>", line = 830, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 833, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 841, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
+  { function = "watch_liveness", line = 865, code = "tokio::time::sleep(period).await;" },
+  { function = "watch_liveness", line = 868, code = "tokio::time::sleep(retry).await;" },
+  { function = "watch_liveness", line = 871, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
+  { function = "execution_limit", line = 910, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 916, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 941, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 951, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 958, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 959, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 963, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 974, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 975, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

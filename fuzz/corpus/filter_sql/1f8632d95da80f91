@@ -1,0 +1,1 @@
+and(eq(feedback_key, "q"), gte(feedback_score, 0.5), neq(feedback_value, "x"))

@@ -9,6 +9,8 @@ exceptions recorded in ADR 0011, ADR 0020 and ADR 0032. Five package sets are ch
   `license` field; a crate with only a license file fails).
 - Rust harness: the same check in the independent harness/ workspace, using
   its own Cargo.lock and reporting violations as rust-harness.
+- Rust fuzz targets: likewise for the independent fuzz/ workspace, reported as
+  rust-fuzz.
 - Python: every distribution installed in the current environment, which
   `uv run --locked` syncs from python/uv.lock (PEP 639 `License-Expression`,
   else the license classifiers, else a short `License` field).
@@ -255,7 +257,7 @@ def check(packages: Iterable[Package]) -> list[str]:
     return problems
 
 
-RUST_PROJECTS = (("rust", "."), ("rust-harness", "harness"))
+RUST_PROJECTS = (("rust", "."), ("rust-harness", "harness"), ("rust-fuzz", "fuzz"))
 
 
 def rust_packages(repo: Path, ecosystem: str = "rust") -> Iterator[Package]:
@@ -366,6 +368,7 @@ ISOLATED_PROJECTS = (
     ("python/lab/envs/crewai", "test"),
     ("python/lab/envs/pydantic-ai", "test"),
     ("python/oracle/live", "dev"),
+    ("fuzz/openapi", "test"),
 )
 
 

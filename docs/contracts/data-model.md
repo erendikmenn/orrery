@@ -905,7 +905,12 @@ project deletions (as tombstones outside the archive, below)), is
 archived **before** it is acknowledged
 ([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)), so that
 replay can rebuild ClickHouse completely: human labels survive, and deleted
-feedback, runs and projects stay deleted. A segment holds the records of
+feedback, runs and projects stay deleted. The archive and ClickHouse are
+written at once, so a failed archive write can leave a stored row for the
+client's retry to archive. A record the archive can never take, for an
+envelope over its limit or more than its buffer holds, cannot be retried into
+it: such a request is refused with 413 before either is written. A segment
+holds the records of
 one workspace and one receive hour from one group commit; it is one zstd
 frame with a content checksum, written once and changed only by the scrub
 ([4.4](#44-personal-data)). A record is

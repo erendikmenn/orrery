@@ -44,6 +44,7 @@ async fn lim006_007_charge_boundaries_waits_and_release() {
     let shape = Shape {
         operations: 1,
         values: 1,
+        objects: 0,
     };
     assert_eq!(shape.memory(128), 3_200);
     assert_eq!(shape.memory(256), 3_328);

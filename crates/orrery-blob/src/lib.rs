@@ -13,6 +13,8 @@
 pub mod archive;
 mod attachment;
 mod error;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod http;
 pub mod keys;
 pub mod orphans;

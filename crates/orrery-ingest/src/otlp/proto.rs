@@ -21,7 +21,7 @@ use bytes::Bytes;
 /// Text of a `string` field: borrowed when it is valid UTF-8, else with
 /// invalid sequences replaced by U+FFFD.
 pub fn text(bytes: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(bytes)
+    crate::json::lossy(bytes)
 }
 
 /// `ExportTraceServiceRequest`.
