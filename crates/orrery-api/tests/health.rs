@@ -216,9 +216,8 @@ async fn lim048_readiness_bounds_a_delayed_real_clickhouse_connection() {
     let blob = BlobStore::open(&Url::from_directory_path(dir.path()).unwrap())
         .await
         .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:44509")
-        .await
-        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = Url::parse(&env_or("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:18123")).unwrap();
     let address = format!(
         "{}:{}",
@@ -231,7 +230,7 @@ async fn lim048_readiness_bounds_a_delayed_real_clickhouse_connection() {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let _ = tokio::io::copy_bidirectional(&mut client, &mut actual).await;
     });
-    let storage = clickhouse("http://127.0.0.1:44509");
+    let storage = clickhouse(&relay_url);
     let state = state(&db, storage.clone(), blob);
     let started = std::time::Instant::now();
     let (status, body) = get(&state, "/readyz").await;

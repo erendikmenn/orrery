@@ -22,6 +22,7 @@ use url::Url;
 struct ChangingDns {
     calls: AtomicUsize,
     mixed: bool,
+    port: u16,
 }
 
 impl Resolve for ChangingDns {
@@ -31,7 +32,7 @@ impl Resolve for ChangingDns {
         port: u16,
     ) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<IpAddr>>> + Send>> {
         assert_eq!(host, "acceptance.invalid");
-        assert_eq!(port, 42101);
+        assert_eq!(port, self.port);
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         let addresses = if self.mixed {
             vec![
@@ -59,15 +60,15 @@ async fn acceptance_connection_uses_one_dns_answer_and_refuses_mixed_addresses()
             async { Json(json!({"choices":[{"message":{"content":"checked-address"}}]})) }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:42101")
-        .await
-        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
     let dns = Arc::new(ChangingDns {
         calls: AtomicUsize::new(0),
         mixed: false,
+        port,
     });
     let client = LlmClient::with_resolver(
         EgressPolicy::new(&["acceptance.invalid".to_owned()], true).unwrap(),
@@ -79,7 +80,7 @@ async fn acceptance_connection_uses_one_dns_answer_and_refuses_mixed_addresses()
         Roots::Empty,
     )
     .unwrap();
-    let base = Url::parse("http://acceptance.invalid:42101").unwrap();
+    let base = Url::parse(&format!("http://acceptance.invalid:{port}")).unwrap();
     let key = SecretString::new("fake-provider-key".to_owned());
     let headers = BTreeMap::new();
     let answer = client
@@ -104,6 +105,7 @@ async fn acceptance_connection_uses_one_dns_answer_and_refuses_mixed_addresses()
     let mixed = Arc::new(ChangingDns {
         calls: AtomicUsize::new(0),
         mixed: true,
+        port,
     });
     let guarded = LlmClient::with_resolver(
         EgressPolicy::new(&[], false).unwrap(),
@@ -112,7 +114,7 @@ async fn acceptance_connection_uses_one_dns_answer_and_refuses_mixed_addresses()
         Roots::Empty,
     )
     .unwrap();
-    let base = Url::parse("https://acceptance.invalid:42101").unwrap();
+    let base = Url::parse(&format!("https://acceptance.invalid:{port}")).unwrap();
     let error = guarded
         .chat_completion(ChatCall {
             base_url: &base,
