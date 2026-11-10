@@ -235,6 +235,40 @@ mod tests {
     }
 
     #[test]
+    fn dependency_failures_name_the_store_and_hide_the_cause() {
+        let overloaded =
+            Failure::dependency(ErrorCode::Overloaded, "trace store", &"private cause");
+        assert_eq!(overloaded.code, ErrorCode::Overloaded);
+        assert_eq!(
+            overloaded.message,
+            "the trace store is overloaded; retry later"
+        );
+        let down = Failure::dependency(ErrorCode::Unavailable, "blob store", &"private cause");
+        assert_eq!(down.code, ErrorCode::Unavailable);
+        assert_eq!(down.message, "the blob store is unavailable; retry later");
+        let other = Failure::dependency(ErrorCode::Internal, "metadata store", &"private cause");
+        assert_eq!(other.code, ErrorCode::Internal);
+        assert_eq!(other.message, "internal error");
+    }
+
+    #[test]
+    fn only_an_invalid_field_answers_as_a_field_error() {
+        let conflict = || Failure {
+            code: ErrorCode::Conflict,
+            field: Some("name".to_owned()),
+            message: "taken".to_owned(),
+        };
+        assert_eq!(
+            conflict().langsmith(),
+            LangSmithError::new(ErrorCode::Conflict, "taken")
+        );
+        let api = conflict().api();
+        assert_eq!(api.code, ErrorCode::Conflict);
+        assert_eq!(api.message, "taken");
+        assert!(api.details.is_none());
+    }
+
+    #[test]
     fn rejections_map_to_statuses() {
         let id = ExampleId::new_v7();
         let code = |rejection| Failure::from(WriteError::Rejected(rejection)).code;

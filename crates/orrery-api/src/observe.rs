@@ -198,6 +198,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_standard_method_has_its_label_and_others_share_one() {
+        for (method, label) in [
+            (Method::GET, "GET"),
+            (Method::POST, "POST"),
+            (Method::PUT, "PUT"),
+            (Method::PATCH, "PATCH"),
+            (Method::DELETE, "DELETE"),
+            (Method::HEAD, "HEAD"),
+            (Method::OPTIONS, "OPTIONS"),
+            (Method::TRACE, "OTHER"),
+        ] {
+            assert_eq!(method_label(&method), label);
+        }
+    }
+
+    #[test]
     fn client_request_ids_are_kept_when_safe() {
         let mut headers = HeaderMap::new();
         headers.insert(REQUEST_ID, HeaderValue::from_static("abc-123_x.y:z/+="));

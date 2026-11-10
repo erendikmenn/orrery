@@ -643,6 +643,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_query_names_the_store_only_when_it_is_unavailable() {
+        let answer = store_error(&StorageError::ShuttingDown);
+        assert_eq!(answer.code, ErrorCode::Unavailable);
+        assert_eq!(answer.detail, "the trace store is unavailable; retry later");
+        let answer = store_error(&StorageError::Corrupt("private detail".to_owned()));
+        assert_eq!(answer.code, ErrorCode::Internal);
+        assert_eq!(answer.detail, "internal error");
+    }
+
+    #[test]
     fn pages_stop_before_the_payload_budget() {
         assert_eq!(within_budget(&[], 10), 0);
         assert_eq!(within_budget(&[4, 4, 4], 10), 2);

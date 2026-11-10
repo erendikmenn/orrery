@@ -173,3 +173,13 @@ pub async fn update_run(
         Err(err) => failed(&err),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_without_ingest_answers_that_it_is_unavailable() {
+        assert_eq!(not_served().status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}

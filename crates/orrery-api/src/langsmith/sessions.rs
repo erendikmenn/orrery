@@ -450,3 +450,39 @@ pub async fn delete(
         Err(not_found())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_failure_hides_its_cause_but_not_a_client_error() {
+        let unavailable = store_error(&"private cause", ErrorCode::Unavailable, "a read");
+        assert_eq!(unavailable.detail, "a store is unavailable; retry later");
+        let internal = store_error(&"private cause", ErrorCode::Internal, "a read");
+        assert_eq!(internal.detail, "internal error");
+        let conflict = store_error(&"what happened", ErrorCode::Conflict, "a read");
+        assert_eq!(conflict.detail, "what happened");
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+    }
+
+    #[test]
+    fn a_taken_id_or_name_answers_conflict() {
+        for constraint in [PROJECT_NAME_CONSTRAINT, PROJECT_ID_CONSTRAINT] {
+            let answer = meta_error(&MetaError::Conflict {
+                constraint: Some(constraint.to_owned()),
+            });
+            assert_eq!(answer.code, ErrorCode::Conflict);
+            assert_eq!(answer.detail, "Session already exists");
+        }
+    }
+
+    #[test]
+    fn a_session_name_is_1_to_1024_bytes_without_nul() {
+        assert!(check_name("n").is_ok());
+        assert!(check_name(&"n".repeat(1024)).is_ok());
+        assert!(check_name("").is_err());
+        assert!(check_name(&"n".repeat(1025)).is_err());
+        assert!(check_name("a\0b").is_err());
+    }
+}
