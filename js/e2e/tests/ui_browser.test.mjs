@@ -2077,3 +2077,93 @@ test("the queue screens hold at phone width, by keyboard, in both themes", { ski
     await closePage(page);
   }
 });
+
+test("Select sends runs to a dataset and a review queue, at phone width, by keyboard, in both themes", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const headers = { "content-type": "application/json", "x-workspace-id": first.id };
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const created = await fetch(`${endpoint}/api/v1/datasets`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: `bulk_${theme}_${suffix}` }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const dataset = await created.json();
+    const queue = await queueWithItems(first.id, `bulk_${theme}_${suffix}`, [], []);
+
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 780 }, colorScheme });
+    await page.goto(`${endpoint}/w/${first.id}/p/${mainProjectId}/traces`);
+    await traces(page).waitFor();
+    assert.equal(await traces(page).getByRole("checkbox").count(), 0, `${theme}: calm by default`);
+
+    const select = page.getByRole("button", { name: "Select", exact: true });
+    await select.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await select.getAttribute("aria-pressed"), "true", `${theme}: pressed`);
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll with the column`);
+
+    const boxes = traces(page).getByRole("checkbox");
+    await boxes.first().waitFor();
+    const size = await boxes.first().evaluate((box) => {
+      const label = box.closest("label").getBoundingClientRect();
+      return Math.min(label.width, label.height);
+    });
+    assert.ok(size >= 44, `${theme}: a checkbox has a 44 px target, not ${size}`);
+
+    await boxes.nth(0).focus();
+    await page.keyboard.press("Space");
+    assert.equal(
+      await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+      "solid",
+      `${theme}: the focus ring shows on a checkbox`,
+    );
+    await boxes.nth(1).focus();
+    await page.keyboard.press("Space");
+    assert.match(page.url(), /\/traces/, `${theme}: a checkbox does not open its row`);
+    await page.getByRole("main").getByText("2 selected").waitFor();
+    await shot(page, `bulk-${theme}-360`);
+
+    const addDataset = page.getByRole("button", { name: "Add to dataset", exact: true });
+    await addDataset.focus();
+    await page.keyboard.press("Enter");
+    const datasetDialog = page.getByRole("dialog", { name: "Add to dataset" });
+    await datasetDialog.getByLabel("Dataset").selectOption(dataset.id);
+    assert.ok(await noSidewaysScroll(page), `${theme}: the dialog fits the phone`);
+    await shot(page, `bulk-dataset-${theme}-360`);
+    await datasetDialog.getByRole("button", { name: "Add to dataset" }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("link", { name: dataset.name }).waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.textContent === "Add to dataset"),
+      `${theme}: focus returns to Add to dataset`,
+    );
+    await page.getByRole("main").getByText("0 selected").waitFor();
+    const examples = await api(endpoint, `/datasets/${dataset.id}/examples?limit=10`, {
+      workspaceId: first.id,
+    });
+    assert.equal(examples.items.length, 2, `${theme}: two examples landed`);
+    assert.ok(
+      examples.items.every((example) => example.source_run_id),
+      `${theme}: each example names its run`,
+    );
+
+    const addQueue = page.getByRole("button", { name: "Add to review queue", exact: true });
+    await addQueue.click();
+    const queueDialog = page.getByRole("dialog", { name: "Add to review queue" });
+    await queueDialog.getByLabel("At most").fill("3");
+    await queueDialog.getByLabel("Review queue").selectOption(queue.id);
+    await queueDialog.getByRole("button", { name: "Add to review queue" }).click();
+    await page.getByRole("link", { name: queue.name }).waitFor();
+    const items = await api(endpoint, `/annotation-queues/${queue.id}/items?limit=10`, {
+      workspaceId: first.id,
+    });
+    assert.equal(items.items.length, 3, `${theme}: all matching took the limit`);
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll with the note`);
+    await shot(page, `bulk-done-${theme}-360`);
+    await closePage(page);
+  }
+});
