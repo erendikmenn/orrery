@@ -1304,6 +1304,10 @@ describe("the experiments panel", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Experiments" }));
     expect(await screen.findByText("No experiments on this dataset yet")).toBeTruthy();
+    // The form opens on this dataset, not on an empty choice.
+    expect(screen.getByRole("link", { name: "New experiment" }).getAttribute("href")).toContain(
+      `dataset=${DATASET_ID}`,
+    );
   });
 });
 

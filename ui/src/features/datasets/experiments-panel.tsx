@@ -93,6 +93,7 @@ export function ExperimentsPanel({
           <Link
             to="/w/$workspaceId/experiments/new"
             params={{ workspaceId }}
+            search={{ dataset: datasetId }}
             className={STANDALONE_LINK}
           >
             New experiment
