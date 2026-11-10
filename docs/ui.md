@@ -549,8 +549,8 @@ that never connect, so it needs no container. It shows that `/` and a deep link 
 `Error` body, that a process that does not serve the API still answers 404 at `/`, and
 that the headers above are present. The rules themselves are unit tests in `assets.rs`.
 
-**In a browser.** `just ui-e2e` (`scripts/ui-e2e.sh`) runs
-`js/e2e/tests/ui_browser.test.mjs` against the release binary, which embeds the UI,
+**In a browser.** `just ui-e2e` (`scripts/ui-e2e.sh`) runs every
+`js/e2e/tests/ui_browser*.test.mjs` against the release binary, which embeds the UI,
 on a compose project of its own (`orrery-uiw`), in local mode and with API keys. It
 sends runs through the real `langsmith` SDK and drives headless Chromium through
 `playwright-core`: opening a project with no sign-in, the project and workspace
@@ -569,6 +569,17 @@ and the font and licence files from the binary. Every page fails on a request to
 another origin, a content security policy report or a script error. Screenshots of
 both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
 Chromium.
+
+`ui_browser_quality.test.mjs` adds, in a workspace of its own with data made through the
+real API and SDK: every screen of Traces, datasets, evaluators, rules, experiments, the
+comparison and review queues in both themes and at both widths, each with no sideways
+scroll, a focus ring on each tab stop, 44 px targets at phone width and only the colours
+of section 2.2; a workspace's empty states and an unknown id's not-found page; runs from
+Traces carried through a dataset and an experiment over it to a comparison with an SDK
+experiment; a rule evaluating a trace sent after it; a review whose feedback the SDK
+reads and whose run is copied to a dataset; a judge tested against a provider local to
+the test; what a URL names across a reload and back; and reads and a write with an API
+key.
 
 ## 6. Shared states
 
