@@ -747,7 +747,8 @@ describe("large data", () => {
     expect(api.requestsTo("GET /feedback/{feedback_id}")).toHaveLength(1);
     expect(within(dialog).getByRole("heading", { name: "Value", level: 4 })).toBeTruthy();
     // The button went away: focus goes to what it loaded, inside the modal.
-    await waitFor(() => expect(document.activeElement?.textContent).toContain("a long comment"));
+    const loaded = within(dialog).getByText("a long comment, in full").parentElement;
+    await waitFor(() => expect(document.activeElement).toBe(loaded));
   });
 
   it("says when feedback was left out of these rows", async () => {
@@ -1029,6 +1030,28 @@ describe("picking and shaping the comparison", () => {
       });
     });
 
+    it("keeps a key on offer while the read of every key is still out", async () => {
+      renderApp(
+        BOTH,
+        routes({
+          "POST /experiments/compare": (request) =>
+            (request.body as { limit: number }).limit === 1
+              ? new Promise(() => {})
+              : narrowed(request),
+        }),
+      );
+      await screen.findByRole("table", { name: "Comparison" });
+      fireEvent.click(screen.getByRole("button", { name: "helpful", pressed: true }));
+      await screen.findByRole("button", { name: "helpful", pressed: false });
+      await waitFor(() =>
+        expect(screen.queryByText("Reading which scores are better when lower ...")).toBeNull(),
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      expect(toggles()).toEqual(["correct", "extra", "helpful", "tone"]);
+    });
+
     it("reads every key once for a link that names only some", async () => {
       const { api } = renderApp(
         `${BOTH}&keys=correct`,
@@ -1252,14 +1275,17 @@ describe("what the plan states, pinned", () => {
   });
 
   it("makes columns of the URL's keys, and names the baseline's column", async () => {
+    // Other keys in the aggregates, so a column can come only from the URL's list.
     renderApp(
       `${BOTH}&keys=helpful`,
       routes({
         "POST /experiments/compare": () =>
           comparison([row([run(1)], [run(1)])], {
             experiments: [
-              base("baseline run", EXPERIMENT_ID, { aggregates: aggregates(sized(["helpful"])) }),
-              other({ aggregates: aggregates(sized(["helpful"])) }),
+              base("baseline run", EXPERIMENT_ID, {
+                aggregates: aggregates(sized(["correct", "helpful"])),
+              }),
+              other({ aggregates: aggregates(sized(["correct", "helpful"])) }),
             ],
           }),
       }),
@@ -1511,9 +1537,18 @@ describe("what the plan states, pinned", () => {
           if (!cursor) {
             return compareReply([row([run(1)], [run(1)])], { next_cursor: "next-page" });
           }
-          return failing
-            ? new ApiFailure(500, "internal", "boom")
-            : compareReply([], { next_cursor: null });
+          // Held long enough to render as loading: only then does a table's load effect rerun.
+          return new Promise((resolve) => {
+            setTimeout(
+              () =>
+                resolve(
+                  failing
+                    ? new ApiFailure(500, "internal", "boom")
+                    : compareReply([], { next_cursor: null }),
+                ),
+              25,
+            );
+          });
         },
       }),
     );
