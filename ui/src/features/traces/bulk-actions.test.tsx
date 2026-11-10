@@ -302,6 +302,8 @@ describe("a trace without a root", () => {
   it("does not offer rootless rows through Add to dataset's count", async () => {
     await start([], listed([rootlessTrace(run({ name: "head" }))]));
 
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Select head: not available/ }));
+
     expect(screen.getByText("selected").textContent).toBe("0 selected");
     expect(button("Add to dataset").getAttribute("aria-disabled")).toBe("true");
   });
