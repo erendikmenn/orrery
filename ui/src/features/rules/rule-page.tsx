@@ -53,13 +53,15 @@ export function errorIsCurrent(stats: RuleStats): boolean {
   );
 }
 
-/**
- * The word for a backfill's state. With `stop_reason` (section 8 of docs/ui.md), done
- * and a reason means the range was not fully scanned: that is decided here.
- */
+/** The word for a backfill's state: done with a reason is not the whole range. */
 function backfillWord(backfill: RuleBackfill): string {
-  return backfill.status;
+  return backfill.status === "done" && backfill.stop_reason ? "stopped early" : backfill.status;
 }
+
+/** Why a backfill stopped short, in words: a reason the UI does not know reads as sent. */
+const STOP_REASONS: Record<string, string> = {
+  target_deleted: "its target was deleted",
+};
 
 /** What a target or evaluator read gives to its fact. */
 type NameRead = {
@@ -188,30 +190,38 @@ function BackfillFacts({
   stats?: RuleStats;
   now: number;
 }) {
+  const stopped = backfill.status === "done" && backfill.stop_reason ? backfill.stop_reason : null;
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-3">
-      <Fact label="State">
-        <LiveNote>
-          <span className="text-muted">{backfillWord(backfill)}</span>
-        </LiveNote>
-      </Fact>
-      <Fact label="Runs scanned">{count(backfill.runs_scanned)}</Fact>
-      <Fact label="Jobs enqueued">{count(backfill.jobs_enqueued)}</Fact>
-      {stats && backfill.status === "running" ? (
-        <Fact label="Backfill jobs queued">{count(stats.queued_backfill_jobs)}</Fact>
-      ) : null}
-      <Fact label="Range">
-        <MonoValue>
-          {backfill.start_time} to {backfill.end_time}
-        </MonoValue>
-      </Fact>
-      <Fact label="Started">
-        <TimeAgo value={backfill.started_at} now={now} />
-      </Fact>
-      <Fact label="Finished">
-        <TimeAgo value={backfill.finished_at} now={now} />
-      </Fact>
-    </dl>
+    <>
+      {stopped === null ? null : (
+        <p className="font-medium text-accent">
+          The range was not fully scanned: {STOP_REASONS[stopped] ?? `stopped (${stopped})`}.
+        </p>
+      )}
+      <dl className="flex flex-wrap gap-x-6 gap-y-3">
+        <Fact label="State">
+          <LiveNote>
+            <span className="text-muted">{backfillWord(backfill)}</span>
+          </LiveNote>
+        </Fact>
+        <Fact label="Runs scanned">{count(backfill.runs_scanned)}</Fact>
+        <Fact label="Jobs enqueued">{count(backfill.jobs_enqueued)}</Fact>
+        {stats && backfill.status === "running" ? (
+          <Fact label="Backfill jobs queued">{count(stats.queued_backfill_jobs)}</Fact>
+        ) : null}
+        <Fact label="Range">
+          <MonoValue>
+            {backfill.start_time} to {backfill.end_time}
+          </MonoValue>
+        </Fact>
+        <Fact label="Started">
+          <TimeAgo value={backfill.started_at} now={now} />
+        </Fact>
+        <Fact label="Finished">
+          <TimeAgo value={backfill.finished_at} now={now} />
+        </Fact>
+      </dl>
+    </>
   );
 }
 

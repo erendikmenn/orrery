@@ -382,6 +382,66 @@ describe("a rule's page", () => {
     expect(within(panel).getByText("Jobs enqueued").parentElement?.textContent).toContain("250");
   });
 
+  it("says a done backfill with a reason did not scan the whole range", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({ backfill: { ...running, status: "done", stop_reason: "target_deleted" } }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Backfill" });
+
+    expect(await within(panel).findByText("stopped early")).toBeTruthy();
+    const note = within(panel).getByText(/The range was not fully scanned: its target was deleted/);
+    expect(note.className.split(" ")).toContain("text-accent");
+    expect(within(panel).queryByText("done")).toBeNull();
+  });
+
+  it("does not say so for a done backfill with no reason", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({ backfill: { ...running, status: "done", stop_reason: null } }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Backfill" });
+
+    expect(await within(panel).findByText("done")).toBeTruthy();
+    expect(within(panel).queryByText(/not fully scanned/)).toBeNull();
+  });
+
+  it("reads a stop reason it does not know as sent", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({
+            backfill: { ...running, status: "done", stop_reason: "operator_cancelled" as never },
+          }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Backfill" });
+
+    expect(
+      await within(panel).findByText(/not fully scanned: stopped \(operator_cancelled\)/),
+    ).toBeTruthy();
+  });
+
+  it("reads a running backfill as running, whatever its reason field holds", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () => stats({ backfill: running }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Backfill" });
+
+    expect(await within(panel).findByText("running")).toBeTruthy();
+    expect(within(panel).queryByText(/not fully scanned/)).toBeNull();
+  });
+
   it("says when no backfill has run", async () => {
     renderApp(PAGE, routes());
     expect(await screen.findByText(/No backfill has run/)).toBeTruthy();
