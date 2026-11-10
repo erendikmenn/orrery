@@ -81,6 +81,16 @@ exclude_re = [
   'crates/orrery-ingest/src/shape\.rs:267:9: replace <impl Visitor<.de> for ObjectLevel<._, ._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
   # equivalent: Level sees only the top-level value, which a counted path never names when it is an array: consuming it or not only decides whether serde reports a trailing-characters error, which json_array_elements ignores, and nothing is counted either way.
   'crates/orrery-ingest/src/shape\.rs:169:9: replace <impl Visitor<.de> for Level<._, ._>>::visit_seq -> Result<\(\), A::Error> with Ok\(\(\)\)',
+  # equivalent: the divisor is 2^32 or, mutated, 2^32 - 2 or 2^32 - 1; a test cannot control the random draw, and only the draws 2^32 - 2 and 2^32 - 1 leave the range [0, 1), with probability below 1e-9.
+  'crates/orrery-core/src/job\.rs:370:65: replace \+ with [-*] in random_jitter',
+  # equivalent: an empty attempt also fails the u32 parse that follows, with the same InvalidJobKey, so weakening this check changes nothing: only digits reach the parse and more than 10 of them overflow it.
+  'crates/orrery-core/src/job\.rs:430:13: replace \|\| with && in JobKey::parse_str',
+  # equivalent: when the bucket refills nothing and tokens are missing, >= makes the else arm's division missing / 0.0 = +inf, and the clamp maps it to MAX_RETRY_AFTER, the value the other arm gives.
+  'crates/orrery-core/src/job\.rs:609:49: replace > with >= in TokenBucket::take',
+  # equivalent: the result is a BTreeMap, which orders keys itself; at exactly MAX_STATS_KEYS keys the sort and the no-op truncate leave the same map as skipping them.
+  'crates/orrery-core/src/feedback\.rs:575:23: replace > with >= in StatsAccumulator::finish',
+  # equivalent: expecting only writes the text of a serde error, and the only caller discards that error with map_err(|_| self.error()), so what it writes cannot be seen.
+  'crates/orrery-core/src/json/parser\.rs:228:9: replace <impl serde::de::Visitor<.\_> for LegacyNumber>::expecting -> std::fmt::Result with Ok\(Default::default\(\)\)',
 ]
 
 # The python-worker group (mutmut 3.8.1, `just mutants python-worker`) has no
