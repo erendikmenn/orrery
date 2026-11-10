@@ -1,12 +1,19 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { DATASET_ID, dataset } from "../../test/dataset-fixtures.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
-import { PROJECT_ID, WORKSPACE_ID, project, run, workspace } from "../../test/fixtures.ts";
+import {
+  OTHER_PROJECT_ID,
+  PROJECT_ID,
+  WORKSPACE_ID,
+  project,
+  run,
+  workspace,
+} from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { QUEUE_ID, queue, runItem } from "../../test/queue-fixtures.ts";
 import { renderApp } from "../../test/render-app.tsx";
@@ -254,7 +261,7 @@ describe("a form and the list behind it", () => {
 });
 
 describe("moving to another project", () => {
-  const OTHER = `/w/${WORKSPACE_ID}/p/${"00000000-0000-4000-8000-0000000000aa"}/traces`;
+  const OTHER = `/w/${WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`;
 
   it("turns Select off and forgets the result of the last action", async () => {
     const { router } = await start([run({ name: "one" })]);
@@ -468,6 +475,28 @@ describe("Add to dataset", () => {
     expect(document.activeElement).toBe(cancel);
   });
 
+  it("sends one write when the busy submit button is pressed again", async () => {
+    let finish: (reply: typeof written) => void = () => {};
+    const { api } = await start([run({ name: "one" })], {
+      [FROM_RUNS]: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+    submit(dialog, "Add to dataset");
+
+    const busy = await within(dialog).findByRole("button", { name: "Adding ..." });
+    fireEvent.click(busy);
+    fireEvent.submit(busy.closest("form") as HTMLFormElement);
+
+    expect(api.requestsTo(FROM_RUNS)).toHaveLength(1);
+    finish(written);
+    await screen.findByText(/as version/);
+  });
+
   it("says when the workspace has no dataset, and links to the datasets", async () => {
     await start([run({ name: "one" })], {
       "GET /datasets": () => ({ items: [], next_cursor: null }),
@@ -655,6 +684,28 @@ describe("Add to review queue", () => {
     const dialog = await openDialog("Add to review queue");
 
     expect(await within(dialog).findByText(/This workspace has no review queues yet/)).toBeTruthy();
+  });
+
+  it("sends one write when the busy submit button is pressed again", async () => {
+    let finish: (reply: { items: ReturnType<typeof runItem>[] }) => void = () => {};
+    const { api } = await start([run({ name: "one" })], {
+      [QUEUE_ITEMS]: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    tick("one");
+    const dialog = await openDialog("Add to review queue");
+    await choose("Review queue", QUEUE_ID);
+    submit(dialog, "Add to review queue");
+
+    const busy = await within(dialog).findByRole("button", { name: "Adding ..." });
+    fireEvent.click(busy);
+    fireEvent.submit(busy.closest("form") as HTMLFormElement);
+
+    expect(api.requestsTo(QUEUE_ITEMS)).toHaveLength(1);
+    finish({ items: [runItem()] });
+    await screen.findByRole("link", { name: "support answers" });
   });
 
   it("keeps the form when the write fails, with the choice made", async () => {
