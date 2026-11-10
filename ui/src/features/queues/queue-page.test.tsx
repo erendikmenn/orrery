@@ -274,6 +274,20 @@ describe("a review queue's page", () => {
     expect(api.requestsTo("GET /runs/{run_id}").length).toBeLessThan(page.length);
   });
 
+  it("keeps an item's Remove inside its cell, so its focus ring is whole", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({
+          items: [runItem()],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const remove = await screen.findByRole("button", { name: `Remove ${RUN_ID}` });
+    expect(remove.className).not.toMatch(/-ml-/);
+  });
+
   it("removes an item after asking, and refreshes", async () => {
     let items = [runItem()];
     const { api } = renderApp(

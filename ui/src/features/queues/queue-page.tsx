@@ -134,7 +134,7 @@ function columnsFor(
       header: "Remove",
       cell: (row) => (
         <Button
-          className="relative z-10 -ml-2.5"
+          className="relative z-10"
           aria-label={`Remove ${row.run_id ?? row.thread_id ?? row.id}`}
           onClick={() => onRemove(row)}
         >
