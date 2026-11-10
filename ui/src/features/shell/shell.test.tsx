@@ -601,7 +601,7 @@ describe("safeRedirect", () => {
 
 describe("pages that have no content to show", () => {
   it("says a screen is not built yet, not that it is empty", async () => {
-    renderApp(`/w/${WORKSPACE_ID}/queues`, routes());
+    renderApp(`/w/${WORKSPACE_ID}/settings/jobs`, routes());
 
     expect(await screen.findByText("This screen is not built yet")).toBeDefined();
   });

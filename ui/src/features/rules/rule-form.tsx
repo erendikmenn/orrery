@@ -85,6 +85,7 @@ export function Picker({
   value,
   error,
   empty,
+  noneLabel,
   onChange,
 }: {
   label: string;
@@ -93,6 +94,8 @@ export function Picker({
   error: string | null;
   /** What to say, and where to go, when there is nothing to pick. */
   empty: ReactNode;
+  /** Present when picking nothing is allowed: the words for that choice. */
+  noneLabel?: string;
   onChange: (id: string) => void;
 }) {
   const { query, options } = list;
@@ -136,12 +139,14 @@ export function Picker({
           <SelectField
             ref={select}
             label={label}
-            required
+            required={noneLabel === undefined}
             value={value}
             error={error}
             onChange={(event) => onChange(event.target.value)}
           >
-            {value === "" ? (
+            {noneLabel !== undefined ? (
+              <option value="">{noneLabel}</option>
+            ) : value === "" ? (
               <option value="" disabled>
                 Choose
               </option>

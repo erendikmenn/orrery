@@ -22,6 +22,9 @@ import { ExperimentPage } from "./features/experiments/experiment-page.tsx";
 import { ExperimentsPage } from "./features/experiments/experiments-page.tsx";
 import { NewExperimentPage } from "./features/experiments/new-experiment-page.tsx";
 import { parseComparisonSearch, parseExperimentsSearch } from "./features/experiments/search.ts";
+import { QueuePage } from "./features/queues/queue-page.tsx";
+import { QueuesPage } from "./features/queues/queues-page.tsx";
+import { parseQueueSearch, parseQueuesSearch } from "./features/queues/search.ts";
 import { RulePage } from "./features/rules/rule-page.tsx";
 import { RulesPage } from "./features/rules/rules-page.tsx";
 import { parseRulesSearch } from "./features/rules/search.ts";
@@ -181,6 +184,20 @@ const experimentRoute = createRoute({
   component: ExperimentPage,
 });
 
+const queuesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "queues",
+  validateSearch: parseQueuesSearch,
+  component: QueuesPage,
+});
+
+const queueRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "queues/$queueId",
+  validateSearch: parseQueueSearch,
+  component: QueuePage,
+});
+
 const settingsIndexRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "settings",
@@ -222,8 +239,8 @@ const routeTree = rootRoute.addChildren([
     newExperimentRoute,
     comparisonRoute,
     experimentRoute,
-    notBuilt(workspaceRoute, "queues", "Review queues"),
-    notBuilt(workspaceRoute, "queues/$queueId", "Review queue"),
+    queuesRoute,
+    queueRoute,
     notBuilt(workspaceRoute, "queues/$queueId/review", "Review"),
     settingsIndexRoute,
     settingsGeneralRoute,

@@ -1,0 +1,345 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import { WORKSPACE_ID, workspace } from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import {
+  ITEM_ID,
+  OTHER_ITEM_ID,
+  QUEUE_ID,
+  RUN_ID,
+  TRACE_ID,
+  feedbackConfig,
+  queue,
+  rubricItem,
+  runDetail,
+  runItem,
+  threadItem,
+} from "../../test/queue-fixtures.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+const PAGE = `/w/${WORKSPACE_ID}/queues/${QUEUE_ID}`;
+
+const routes = (extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /datasets": () => ({ items: [], next_cursor: null }),
+    "GET /feedback-configs": () => ({
+      items: [feedbackConfig("quality", { type: "continuous", min: 0, max: 1 })],
+    }),
+    "GET /annotation-queues/{queue_id}": () => queue(),
+    "GET /annotation-queues/{queue_id}/items": () => ({ items: [], next_cursor: null }),
+    "GET /runs/{run_id}": () => runDetail(),
+    ...extra,
+  }) satisfies FakeRoutes;
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1000, 440);
+});
+
+afterEach(() => {
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("a review queue's page", () => {
+  it("shows the counts, reservation, rubric and a way to start", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({
+            reservation_seconds: 300,
+            rubric_instructions: "Score honestly.",
+            rubric_items: [rubricItem({ feedback_key: "quality", is_required: true })],
+          }),
+      }),
+    );
+    await screen.findByRole("heading", { name: "support answers" });
+    expect(screen.getByText("300 s")).toBeTruthy();
+    expect(screen.getByText("Score honestly.")).toBeTruthy();
+    const rubric = screen.getByRole("region", { name: "Rubric" });
+    await within(rubric).findByText("continuous, required");
+    expect(screen.getByRole("link", { name: "Start reviewing" }).getAttribute("href")).toBe(
+      `${PAGE}/review`,
+    );
+  });
+
+  it("names a run by reading it, and a thread by its id, and links each to its feedback", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({
+          items: [
+            runItem({
+              reviewed_by: "ada",
+              status: "completed",
+              reviewed_at: "2026-11-02T00:00:00Z",
+            }),
+            threadItem({ id: OTHER_ITEM_ID }),
+          ],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const run = await screen.findByRole("link", { name: "answer the customer" });
+    const href = run.getAttribute("href") ?? "";
+    expect(href).toContain(`/traces/${TRACE_ID}`);
+    expect(href).toContain(RUN_ID);
+    const thread = screen.getByRole("link", { name: "support-thread-1" });
+    expect(thread.getAttribute("href")).toContain("/threads/support-thread-1");
+    expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(1);
+    const row = screen.getByRole("row", { name: /answer the customer/ });
+    expect(within(row).getByText("completed")).toBeTruthy();
+    expect(within(row).getByText("ada")).toBeTruthy();
+  });
+
+  it("keeps a run's id when its name cannot be read", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({
+          items: [runItem()],
+          next_cursor: null,
+        }),
+        "GET /runs/{run_id}": () => new ApiFailure(404, "not_found", "gone"),
+      }),
+    );
+    expect(await screen.findByRole("link", { name: RUN_ID })).toBeTruthy();
+  });
+
+  it("shows who holds a reservation and until when, in plain time", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({
+          items: [runItem({ reserved_by: "grace", reserved_until: "2099-01-01T10:11:12Z" })],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const row = await screen.findByRole("row", { name: /answer the customer/ });
+    const text = within(row).getByText(/^grace until/).textContent ?? "";
+    expect(text).toMatch(/\d{2}:\d{2}:\d{2}/);
+  });
+
+  it("explains how to add items when a queue has none", async () => {
+    renderApp(PAGE, routes());
+    await screen.findByText("No items yet");
+    expect(screen.getByText(/Add runs from Traces/)).toBeTruthy();
+  });
+
+  it("offers no add form here: items come from Traces and Threads", async () => {
+    renderApp(PAGE, routes());
+    await screen.findByText("No items yet");
+    expect(screen.queryByRole("button", { name: /add/i })).toBeNull();
+  });
+
+  it("filters by status through the URL", async () => {
+    const { api, router } = renderApp(
+      `${PAGE}?status=skipped`,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({ items: [], next_cursor: null }),
+      }),
+    );
+    await screen.findByText("No skipped items");
+    expect(api.requestsTo("GET /annotation-queues/{queue_id}/items")[0]?.query.get("status")).toBe(
+      "skipped",
+    );
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "" } });
+    await screen.findByText("No items yet");
+    expect(router.state.location.search).toEqual({});
+  });
+
+  it("shows the loading state", async () => {
+    renderApp(PAGE, routes({ "GET /annotation-queues/{queue_id}": () => new Promise(() => {}) }));
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+  });
+
+  it("says when the queue is gone, and offers the way back", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () =>
+          new ApiFailure(404, "not_found", "annotation queue not found"),
+      }),
+    );
+    await screen.findByText("annotation queue not found");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("link", { name: "All review queues" })).toBeTruthy();
+  });
+
+  it("reads items a page at a time and one run per row on the page", async () => {
+    const page = Array.from({ length: 50 }, (_, index) =>
+      runItem({ id: `item-${index}`, run_id: `run-${index}`, trace_id: `trace-${index}` }),
+    );
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": (request) =>
+          request.query.get("cursor")
+            ? { items: [], next_cursor: null }
+            : { items: page, next_cursor: "more" },
+      }),
+    );
+    await screen.findAllByRole("row");
+    await waitFor(() =>
+      expect(api.requestsTo("GET /annotation-queues/{queue_id}/items").length).toBeGreaterThan(0),
+    );
+    // A virtualized table reads no run for rows outside its window.
+    await waitFor(() => expect(api.requestsTo("GET /runs/{run_id}").length).toBeGreaterThan(0));
+    expect(api.requestsTo("GET /runs/{run_id}").length).toBeLessThan(page.length);
+  });
+
+  it("removes an item after asking, and refreshes", async () => {
+    let items = [runItem()];
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({ items, next_cursor: null }),
+        "DELETE /annotation-queues/{queue_id}/items/{item_id}": () => {
+          items = [];
+          return undefined;
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: `Remove ${RUN_ID}` }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await screen.findByText("No items yet");
+    expect(api.requestsTo("DELETE /annotation-queues/{queue_id}/items/{item_id}")[0]?.path).toBe(
+      `/annotation-queues/${QUEUE_ID}/items/${ITEM_ID}`,
+    );
+  });
+
+  it("saves an edit whole, carrying rubric text the form has no control for", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({
+            rubric_items: [
+              rubricItem({
+                feedback_key: "quality",
+                value_descriptions: { good: "It helped" },
+                score_descriptions: { "1": "best" },
+              }),
+            ],
+          }),
+        "PUT /annotation-queues/{queue_id}": () => queue({ name: "renamed" }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.requestsTo("PUT /annotation-queues/{queue_id}")).toHaveLength(1),
+    );
+    const body = api.requestsTo("PUT /annotation-queues/{queue_id}")[0]?.body as {
+      rubric_items: unknown[];
+    };
+    expect(body.rubric_items).toEqual([
+      {
+        feedback_key: "quality",
+        description: null,
+        is_required: false,
+        value_descriptions: { good: "It helped" },
+        score_descriptions: { "1": "best" },
+      },
+    ]);
+    await screen.findByText("Saved.");
+  });
+
+  it("keeps the rows when the items cannot be read again, and says they may be stale", async () => {
+    const { queryClient } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": (request) =>
+          request.query.get("cursor")
+            ? new ApiFailure(500, "internal", "next page down")
+            : { items: [runItem()], next_cursor: "more" },
+      }),
+    );
+    await screen.findByRole("link", { name: "answer the customer" });
+    expect(await screen.findByText(/may be out of date/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "answer the customer" })).toBeTruthy();
+    expect(queryClient).toBeTruthy();
+  });
+
+  it("hands focus to Status when the removed row goes away", async () => {
+    let items = [runItem()];
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({ items, next_cursor: null }),
+        "DELETE /annotation-queues/{queue_id}/items/{item_id}": () => {
+          items = [];
+          return undefined;
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: `Remove ${RUN_ID}` }));
+    // The keyboard is on the button, as in a browser: fireEvent alone moves no focus.
+    const confirm = await screen.findByRole("button", { name: "Remove" });
+    confirm.focus();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Status")));
+  });
+
+  it("shows a refused removal in the dialog and keeps the item", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": () => ({
+          items: [runItem()],
+          next_cursor: null,
+        }),
+        "DELETE /annotation-queues/{queue_id}/items/{item_id}": () =>
+          new ApiFailure(404, "not_found", "annotation item not found"),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: `Remove ${RUN_ID}` }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("annotation item not found")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "answer the customer" })).toBeTruthy();
+  });
+
+  it("marks a refused reservation length beside its field when saving", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "PUT /annotation-queues/{queue_id}": () =>
+          new ApiFailure(400, "validation", "must be 1 to 86400", {
+            details: { field: "reservation_seconds" },
+          }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const field = await screen.findByLabelText("Reservation, seconds");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("must be 1 to 86400")).toBeTruthy();
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("deletes after asking, and goes back to the list", async () => {
+    const { api, router } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues": () => ({ items: [], next_cursor: null }),
+        "DELETE /annotation-queues/{queue_id}": () => undefined,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Feedback already submitted is kept.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/queues`));
+    expect(api.requestsTo("DELETE /annotation-queues/{queue_id}")).toHaveLength(1);
+  });
+});
