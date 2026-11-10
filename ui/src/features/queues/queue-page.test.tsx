@@ -245,7 +245,7 @@ describe("a review queue's page", () => {
     await waitFor(() => expect(release).toBeDefined());
     expect(screen.queryByText("No items yet")).toBeNull();
     expect(screen.queryByText("No completed items")).toBeNull();
-    expect(screen.queryByText(/0.*loaded/)).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
     expect(screen.getByText("Loading ...")).toBeTruthy();
     release?.();
     await screen.findByText("No completed items");
