@@ -285,6 +285,21 @@ describe("a failure", () => {
     ).toBeTruthy();
   });
 
+  it("wraps an id that would otherwise widen the page", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          new ApiFailure(400, "invalid", "must name experiments on one dataset"),
+      }),
+    );
+    const remove = await screen.findByRole("button", {
+      name: `Remove ${OTHER_ID} from the comparison`,
+    });
+    const id = within(remove.parentElement as HTMLElement).getByText(OTHER_ID);
+    expect(id.className).toContain("wrap-anywhere");
+  });
+
   it("names the experiment that is gone on a 404, and drops it", async () => {
     let gone = true;
     const { api } = renderApp(

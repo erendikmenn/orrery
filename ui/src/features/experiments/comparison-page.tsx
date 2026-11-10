@@ -570,7 +570,8 @@ function Recovery({
     <ul className="flex flex-col px-5">
       {removable.map((id) => (
         <li key={id} className="flex flex-wrap items-center gap-2">
-          <MonoValue>{id}</MonoValue>
+          {/* A hand-edited link can hold anything: section 2.5, no sideways scroll at 360 px. */}
+          <MonoValue className="min-w-0 wrap-anywhere">{id}</MonoValue>
           {notFound ? <span className="text-muted">is gone</span> : null}
           <Button onClick={() => onRemove(id)}>
             Remove
