@@ -745,7 +745,7 @@ describe("large data", () => {
     fireEvent.click(loadAll);
     expect(await within(dialog).findByText("a long comment, in full")).toBeTruthy();
     expect(api.requestsTo("GET /feedback/{feedback_id}")).toHaveLength(1);
-    expect(within(dialog).getByRole("heading", { name: "Value" })).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { name: "Value", level: 4 })).toBeTruthy();
     // The button went away: focus goes to what it loaded, inside the modal.
     await waitFor(() => expect(document.activeElement?.textContent).toContain("a long comment"));
   });

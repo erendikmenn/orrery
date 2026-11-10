@@ -22,8 +22,8 @@ export function JsonBlock({
 }: {
   label: string;
   text: string;
-  /** Its heading's level: 3 when it sits under a section of its own. */
-  level?: 2 | 3;
+  /** Its heading's level: one below the section it sits under. */
+  level?: 2 | 3 | 4;
 }) {
   const Heading = `h${level}` as const;
   const shown = useMemo(() => pretty(text), [text]);

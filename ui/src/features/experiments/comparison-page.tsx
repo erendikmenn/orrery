@@ -239,7 +239,7 @@ function FeedbackEntry({
       </p>
       {comment ? <p className="wrap-anywhere whitespace-pre-wrap">{comment}</p> : null}
       {full.data?.valueText ? (
-        <JsonBlock label="Value" text={full.data.valueText} level={3} />
+        <JsonBlock label="Value" text={full.data.valueText} level={4} />
       ) : null}
       {entry.truncated && !full.data ? (
         full.isError ? (
