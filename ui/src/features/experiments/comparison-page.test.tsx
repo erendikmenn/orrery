@@ -1190,11 +1190,15 @@ describe("picking and shaping the comparison", () => {
     const table = await screen.findByRole("table", { name: "Comparison" });
     await within(table).findByText(/worse/);
     expect(within(table).getByText('{"question":"the even one"}')).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+    const toggle = screen.getByRole("button", { name: "Only worse than baseline" });
+    fireEvent.click(toggle);
     await waitFor(() =>
       expect(within(table).queryByText('{"question":"the even one"}')).toBeNull(),
     );
     expect(screen.getByText(/cover loaded rows only/)).toBeTruthy();
+    // Pressed reads like the other toggles: accent is for what is wrong, and this is not.
+    expect(toggle.className).toContain("aria-pressed:bg-sel");
+    expect(toggle.className).not.toContain("accent");
   });
 
   it("sorts loaded rows by a score column, with those without a score last", async () => {

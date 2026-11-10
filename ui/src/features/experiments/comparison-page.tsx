@@ -810,7 +810,7 @@ function ComparisonView({
                 setWorseOnly((value) => !value);
               }
             }}
-            className="aria-pressed:bg-soft aria-pressed:text-accent aria-pressed:underline"
+            className="aria-pressed:bg-sel aria-pressed:text-ink aria-pressed:underline"
           >
             Only worse than baseline
           </Button>
