@@ -390,6 +390,24 @@ export function ReviewPage() {
     setNote(message);
     nextRound();
   };
+  // A renewal is not tied to the item on screen: once the reservation has ended, reserving
+  // again can return another item or none, and the answers typed so far go with the form.
+  const renewed = (held: QueueItem, current: QueueItem | null) => {
+    if (current === null) {
+      setNote("Your reservation had ended, and no item is free for you now.");
+      backLink.current?.focus();
+    } else if (current.id !== held.id) {
+      setNote(
+        "Your reservation had ended, so this is a different item. What you had entered was not kept.",
+      );
+    } else {
+      setNote(
+        current.reserved_until
+          ? `Reservation renewed until ${clockTime(current.reserved_until)}.`
+          : "Reservation renewed.",
+      );
+    }
+  };
   const retrying = useRetryFocus(!queue.isFetching && !configs.isFetching, () => backLink.current);
 
   const conflict = (error: unknown) => advance(<ConflictNote error={error} />);
@@ -459,6 +477,7 @@ export function ReviewPage() {
         onDone={advance}
         onConflict={conflict}
         onRetry={nextRound}
+        onRenewed={renewed}
         onConfigsRetry={retrying(() => configs.refetch())}
         reviewerRefused={roundNameBad || fieldError(reservation.error, "reviewer") !== null}
       />
@@ -476,6 +495,7 @@ function ReservationBody({
   onDone,
   onConflict,
   onRetry,
+  onRenewed,
   onConfigsRetry,
   reviewerRefused,
 }: {
@@ -488,6 +508,7 @@ function ReservationBody({
   onDone: (note: ReactNode) => void;
   onConflict: (error: unknown) => void;
   onRetry: () => void;
+  onRenewed: (held: QueueItem, current: QueueItem | null) => void;
   onConfigsRetry: () => void;
   /** The server, or this page, refused the name: fixing it is what starts the next round. */
   reviewerRefused: boolean;
@@ -531,6 +552,15 @@ function ReservationBody({
   if (configs.isPending) {
     return <StateView kind="loading" label="Loading the rubric ..." />;
   }
+  const renew = async () => {
+    if (reservation.isFetching) {
+      return;
+    }
+    const result = await reservation.refetch();
+    if (!result.isError && result.data !== undefined) {
+      onRenewed(item, result.data);
+    }
+  };
   return (
     <div className="flex flex-wrap gap-4 p-5">
       <div className="min-w-0 [flex:999_1_520px]">
@@ -548,7 +578,7 @@ function ReservationBody({
           <Button
             className="-ml-1"
             aria-disabled={reservation.isFetching}
-            onClick={() => !reservation.isFetching && void reservation.refetch()}
+            onClick={() => void renew()}
           >
             {reservation.isFetching ? "Renewing ..." : "Renew"}
           </Button>

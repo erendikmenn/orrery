@@ -288,6 +288,85 @@ describe("the review loop", () => {
     );
   });
 
+  it("says a renewal brought a different item, and that the answers went with the old one", async () => {
+    let served = 0;
+    renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => {
+          served += 1;
+          return served === 1 ? runItem() : runItem({ id: OTHER_ITEM_ID });
+        },
+      }),
+    );
+    fireEvent.change(await quality(), { target: { value: "0.7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Renew" }));
+    await screen.findByText(/this is a different item/);
+    expect(screen.getByText(/this is a different item/).textContent).toContain("not kept");
+    await waitFor(() =>
+      expect((screen.getByLabelText("Score (0 to 1)") as HTMLInputElement).value).toBe(""),
+    );
+  });
+
+  it("says a renewal found nothing left, and hands focus to a control that stays", async () => {
+    let served = 0;
+    renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => {
+          served += 1;
+          return served === 1 ? runItem() : undefined;
+        },
+      }),
+    );
+    await quality();
+    const renew = screen.getByRole("button", { name: "Renew" });
+    renew.focus();
+    fireEvent.click(renew);
+    await screen.findByText("Nothing left to review");
+    await screen.findByText(/no item is free for you/);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getAllByRole("link", { name: "Back to the queue" })[0],
+      ),
+    );
+  });
+
+  it("puts a renewal's new end time where a screen reader hears it", async () => {
+    let served = 0;
+    renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => {
+          served += 1;
+          return runItem({ reserved_until: `2099-01-01T1${served}:00:00Z` });
+        },
+      }),
+    );
+    await quality();
+    fireEvent.click(screen.getByRole("button", { name: "Renew" }));
+    const note = await screen.findByText(/^Reservation renewed until \d{2}:\d{2}:\d{2}\.$/);
+    expect(note.tagName).toBe("OUTPUT");
+  });
+
+  it("says nothing about a renewal that failed, and leaves the form as it was", async () => {
+    let served = 0;
+    renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => {
+          served += 1;
+          return served === 1 ? runItem() : new ApiFailure(500, "internal", "boom");
+        },
+      }),
+    );
+    await quality();
+    fireEvent.click(screen.getByRole("button", { name: "Renew" }));
+    await screen.findByText(/may be out of date/);
+    expect(screen.queryByText(/renewed/)).toBeNull();
+    expect(screen.queryByText(/different item/)).toBeNull();
+  });
+
   it("reads Nothing left to review for a 204", async () => {
     renderApp(PAGE, routes({ [NEXT]: () => undefined }));
     expect(await screen.findByText("Nothing left to review")).toBeTruthy();
