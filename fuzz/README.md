@@ -58,9 +58,13 @@ AFL++ records as a crash. An input slower than 2 s is a hang
 explores `/api/v1` from `api/openapi.yaml`, with its stateful links, against a
 real `orrery --role all`. The script starts an isolated stack through the
 campaign guard (which wants 80 GiB free), and stops it by name. Schemathesis
-has its own project, `openapi/`, whose lockfile `just lint` checks. It starts
-from an empty workspace, so operations on an existing resource mostly answer
-401, 403 or 404 until a run seeds data.
+has its own project, `openapi/`, whose lockfile `just lint` checks. It runs
+with an API key of a bootstrapped workspace and a workspace seeded by
+`openapi/seed.py`: the seeded ids are path parameters, so an operation on an
+existing resource runs its handler. Operations whose body names another
+resource (a random id) still answer 403 or 404 unless their link is followed,
+and the job-key operations (`/worker/...`) refuse this key: Schemathesis lists
+those as `Authentication failed`.
 
 Binaries are built with overflow checks and debug assertions, so arithmetic
 that would wrap silently in a release build is a crash here.

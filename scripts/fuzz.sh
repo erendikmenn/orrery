@@ -136,7 +136,11 @@ fuzz_openapi() {
   trap stop_stack EXIT
   cargo build --locked -p orrery-server
   docker compose -p "${COMPOSE_PROJECT_NAME}" -f deploy/docker-compose.yml up -d --wait
-  ORRERY_MASTER_KEY="$(head -c 32 /dev/urandom | base64)" \
+  # The tenant's key exists only in this process's environment; the seed
+  # script and Schemathesis read it from there.
+  ORRERY_FUZZ_API_KEY="$(fresh_api_key)"
+  export ORRERY_FUZZ_API_KEY
+  ORRERY_BOOTSTRAP_API_KEY="${ORRERY_FUZZ_API_KEY}" ORRERY_MASTER_KEY="$(head -c 32 /dev/urandom | base64)" \
     ORRERY_BLOB_URL="file://${out}/blobs" \
     ./target/debug/orrery --role all --listen "${ORRERY_LISTEN}" \
     --otlp-grpc-listen "${ORRERY_OTLP_GRPC_LISTEN}" >"${out}/orrery.log" 2>&1 &
@@ -150,19 +154,47 @@ fuzz_openapi() {
     echo "error: orrery did not start; log: ${out}/orrery.log" >&2
     exit 1
   fi
+  uv run --project fuzz/openapi --group test --locked python fuzz/openapi/seed.py \
+    "${ORRERY_ENDPOINT}" "${out}/schemathesis.toml"
   echo "fuzzing api_v1_openapi for ${seconds} s; log: ${log}"
-  local status=0
-  nice -n 10 uv run --project fuzz/openapi --group test --locked schemathesis run api/openapi.yaml \
-    --url "${ORRERY_ENDPOINT}/api/v1" --checks not_a_server_error,response_schema_conformance \
-    --phases examples,coverage,fuzzing,stateful --max-time "${seconds}" --workers 2 \
-    --continue-on-failure --no-color --generation-database none \
-    --generation-with-security-parameters false --report junit --report-junit-path "${out}/junit.xml" \
-    >"${log}" 2>&1 || status=$?
+  # The destructive operations run last, in their own short phase: they would
+  # delete the seeded resources every other operation exercises. A failure
+  # of either phase fails the run.
+  local status=0 delete_seconds=$((seconds / 6))
+  [ "${delete_seconds}" -ge 30 ] || delete_seconds=30
+  schemathesis_run "${out}/schemathesis.toml" "$((seconds - delete_seconds))" "${out}/junit.xml" \
+    --exclude-method DELETE >"${log}" 2>&1 || status=$?
   tail -n 30 "${log}"
+  local delete_log="${log%.log}-delete.log"
+  schemathesis_run "${out}/schemathesis.toml" "${delete_seconds}" "${out}/junit-delete.xml" \
+    --include-method DELETE >"${delete_log}" 2>&1 || status=$?
+  tail -n 12 "${delete_log}"
   if [ "${status}" != 0 ]; then
     echo "error: api_v1_openapi failed (${status}); log: ${log}" >&2
     exit 1
   fi
+}
+
+# Schemathesis against /api/v1 with the seeded config: extra arguments select
+# the operations.
+schemathesis_run() {
+  local config="$1" seconds="$2" junit="$3"
+  shift 3
+  nice -n 10 uv run --project fuzz/openapi --group test --locked schemathesis --config-file "${config}" \
+    run api/openapi.yaml --url "${ORRERY_ENDPOINT}/api/v1" \
+    --checks not_a_server_error,response_schema_conformance \
+    --phases examples,coverage,fuzzing,stateful --max-time "${seconds}" --workers 2 \
+    --continue-on-failure --no-color --generation-database none \
+    --generation-with-security-parameters false --report junit --report-junit-path "${junit}" "$@"
+}
+
+# A random API key in the format `orrery admin` issues (orr_<prefix>_<secret>);
+# it is only ever passed through the environment.
+fresh_api_key() {
+  local prefix secret
+  prefix="$(head -c 8 /dev/urandom | base32 | tr -d '=' | tr '[:upper:]' '[:lower:]' | cut -c1-12)"
+  secret="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+  printf 'orr_%s_%s' "${prefix}" "${secret}"
 }
 
 stat_of() {
