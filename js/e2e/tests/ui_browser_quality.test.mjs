@@ -987,6 +987,114 @@ test("quality: a judge tested from its page calls the provider local to the test
   await closePage(page);
 });
 
+test("quality: a trace without a root reads unknown in Traces, opens, cannot be picked, and is a rootless turn in its thread", { skip }, async () => {
+  const project = `rootless-${suffix}`;
+  const threadId = `thread-rootless-${suffix}`;
+  const now = Date.now() - 20_000;
+  const metadata = { extra: { metadata: { thread_id: threadId } } };
+
+  // A rooted turn, so the thread is more than its rootless one.
+  const rooted = new RunTree({
+    name: "rooted-turn",
+    run_type: "chain",
+    project_name: project,
+    client: sdk,
+    tracingEnabled: true,
+    inputs: { question: "rooted" },
+    start_time: now - 5000,
+    ...metadata,
+  });
+  await rooted.postRun();
+  await rooted.end({ answer: "done" }, undefined, now - 4000);
+  await rooted.patchRun();
+
+  // Children whose root is never sent: the parent of their head was not delivered.
+  const absentRoot = new RunTree({
+    name: "never-sent-root",
+    run_type: "chain",
+    project_name: project,
+    client: sdk,
+    tracingEnabled: true,
+    inputs: { question: "root" },
+    start_time: now,
+  });
+  const head = absentRoot.createChild({ name: "child-head", run_type: "llm", start_time: now + 1, ...metadata });
+  await head.postRun();
+  await head.end({ text: "partial" }, undefined, now + 2);
+  await head.patchRun();
+  const failing = absentRoot.createChild({ name: "child-failed", run_type: "tool", start_time: now + 3 });
+  await failing.postRun();
+  await failing.end(undefined, "deliberate child failure", now + 4);
+  await failing.patchRun();
+  await sdk.awaitPendingTraceBatches();
+
+  const created = await until(async () => {
+    const page = await call(`/projects?name_contains=${encodeURIComponent(project)}`);
+    return page.items.find((item) => item.name === project);
+  }, "the rootless project is created");
+  const timeRange = {
+    from: new Date(Date.now() - 3_600_000).toISOString(),
+    to: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const traces = await until(async () => {
+    const body = await call("/traces/query", {
+      body: { project_ids: [created.id], time_range: timeRange, limit: 200 },
+    });
+    const rootless = body.items.find((item) => item.trace_id === absentRoot.id);
+    return rootless?.error_run_count === 1 && body.items.length === 2 ? body.items : null;
+  }, "the rootless trace can be read");
+  const rootless = traces.find((item) => item.trace_id === absentRoot.id);
+  assert.equal(rootless.root_state, "awaiting");
+  assert.equal(rootless.status, null);
+
+  // The row: unknown, never ok, with its state and its failure, and no box to tick.
+  const page = await openPage(endpoint);
+  await page.goto(w(`/p/${created.id}/traces`));
+  const table = page.getByRole("table", { name: "Traces" });
+  const row = table.getByRole("row").filter({ hasText: "child-head" });
+  await row.getByText("root not received yet").waitFor();
+  assert.equal(await row.getByRole("cell").nth(1).innerText(), "unknown\n1 failed");
+  const failedWord = row.getByText("1 failed");
+  assert.match((await failedWord.getAttribute("class")) ?? "", /text-accent/);
+  const rootWord = row.getByText("root not received yet");
+  assert.match((await rootWord.getAttribute("class")) ?? "", /text-muted/);
+  await shot(page, "rootless-traces-row");
+
+  // Select offers no box for it, and says why; the rooted row beside it can be ticked.
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  await page.getByText("Traces without a root cannot be selected.").waitFor();
+  const box = table.getByRole("checkbox", { name: /^Select child-head: not available/ });
+  assert.equal(await box.isDisabled(), true);
+  const rootedRow = table.getByRole("row").filter({ hasText: "rooted-turn" });
+  await rootedRow.getByRole("checkbox").check();
+  assert.equal(await rootedRow.getByRole("checkbox").isChecked(), true);
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+
+  // Its own page names the head from head_run_id, and says the root has not come.
+  await table.getByRole("link", { name: "child-head" }).click();
+  await page.getByRole("heading", { name: "child-head", exact: true }).waitFor();
+  await page.getByText("root not received yet").waitFor();
+  await page.getByText(/its status, latency, input and output are unknown/).waitFor();
+  await shot(page, "rootless-trace-page");
+
+  // In Threads: the rootless turn reads unknown, and the summary counts it apart.
+  await page.goto(w(`/p/${created.id}/threads/${encodeURIComponent(threadId)}`));
+  const turns = page.getByRole("list", { name: "Turns" });
+  await turns.locator("li").first().waitFor();
+  await until(async () => {
+    const detail = await call(`/projects/${created.id}/threads/${encodeURIComponent(threadId)}`);
+    return detail.thread.rootless_turn_count === 1;
+  }, "the thread counts its rootless turn");
+  const rootlessTurn = turns.locator("li").filter({ hasText: "child-head" });
+  await rootlessTurn.getByText("root not received yet").waitFor();
+  await rootlessTurn.getByText("unknown").first().waitFor();
+  assert.equal(await rootlessTurn.getByText("ok", { exact: true }).count(), 0);
+  await rootlessTurn.getByText("1 failed").waitFor();
+  await shot(page, "rootless-thread-turn");
+
+  await closePage(page);
+});
+
 test("quality: what the URL names survives a reload and the back button", { skip }, async () => {
   const reading = (page) => page.locator("main output").first();
   const views = [

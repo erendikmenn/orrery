@@ -479,10 +479,11 @@ test("scrolling reads the next page, and Refresh goes back to one", { skip }, as
   await closePage(page);
 });
 
-test("Every run lists a child that Traces does not", { skip }, async () => {
+test("Traces finds a trace by its child's text, and Every run lists the child", { skip }, async () => {
   const page = await openMain();
   await page.getByRole("searchbox", { name: "Search traces" }).fill(childWord);
-  await page.getByText("Nothing matches these filters").waitFor();
+  // A trace matches when any of its runs matches: docs/ui.md section 7.3.
+  await page.getByRole("table", { name: "Traces" }).getByRole("row").filter({ hasText: "with-needle" }).waitFor();
   await page.getByRole("button", { name: "Every run" }).click();
   const runs = page.getByRole("table", { name: "Runs" });
   await runs.getByRole("row").filter({ hasText: "needle-child" }).waitFor();
@@ -2888,7 +2889,7 @@ test(
         assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
         const listed = await rowNamed(page, "agent-run").getByRole("cell").allTextContents();
         assert.equal(listed[0], "agent-run");
-        assert.equal(listed[1], "running");
+        assert.equal(listed[1], "running 1 failed");
         await pictured(page, "traces", tag, wide);
         await openTraceRow(page, "agent-run");
         assert.match(await page.locator("main header").textContent(), /1 step failed/);
