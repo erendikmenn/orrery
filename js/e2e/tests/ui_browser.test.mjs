@@ -1978,6 +1978,8 @@ test("the queue screens hold at phone width, by keyboard, in both themes", { ski
   const first = workspaces.find((item) => item.name !== "ui-e2e-second");
   const key = `phone_${suffix}`;
   await putFeedbackConfig(first.id, key, { type: "continuous", min: 0, max: 1 });
+  const wideKey = `${"k".repeat(200)}_${suffix}`;
+  await putFeedbackConfig(first.id, wideKey, { type: "continuous", min: 0, max: 1 });
   const runIds = await rootRunIds(first.id, 4);
 
   for (const [theme, colorScheme] of [
@@ -2000,6 +2002,17 @@ test("the queue screens hold at phone width, by keyboard, in both themes", { ski
     await page.getByRole("table", { name: "Items" }).waitFor();
     assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the queue`);
     await shot(page, `queue-${theme}-360`);
+    assert.ok(
+      await page
+        .getByRole("button", { name: /^Remove / })
+        .first()
+        .evaluate(
+          (button) =>
+            button.getBoundingClientRect().left >=
+            button.closest('[role="cell"]').getBoundingClientRect().left,
+        ),
+      `${theme}: a row's Remove is whole inside its cell, focus ring included`,
+    );
 
     // Worked by keyboard, with the focus ring showing.
     await page.getByRole("button", { name: "Edit" }).focus();
@@ -2023,17 +2036,40 @@ test("the queue screens hold at phone width, by keyboard, in both themes", { ski
       `${theme}: focus returns to Edit`,
     );
 
+    const wide = await queueWithItems(
+      first.id,
+      `wide_${theme}_${suffix}`,
+      [{ feedback_key: wideKey, description: "d".repeat(460) }],
+      [],
+    );
+    await page.goto(`${endpoint}/w/${first.id}/queues/${wide.id}`);
+    await page.getByRole("region", { name: "Rubric" }).getByText("d".repeat(460)).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: a long rubric key stays on the page`);
+
+    await page.evaluate(() => window.localStorage.setItem("orrery.reviewer", "ada"));
     await page.goto(`${endpoint}/w/${first.id}/queues/${queue.id}/review`);
     const review = page.getByRole("form", { name: "Review" });
     await review.getByLabel("Score (0 to 1)").waitFor();
     assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the review`);
     await shot(page, `review-${theme}-360`);
 
+    // A number the browser cannot read reports an empty value: it must not count as no answer.
     await review.getByLabel("Score (0 to 1)").focus();
-    await page.keyboard.type("0.5");
+    await page.keyboard.type("1e");
+    await review.getByRole("button", { name: "Submit" }).click();
+    await review.getByText("Enter a number.").waitFor();
+
+    await review.getByLabel("Score (0 to 1)").fill("0.5");
     await review.getByRole("button", { name: "Submit" }).focus();
     await page.keyboard.press("Enter");
     await page.getByText("Saved.").waitFor();
+    // The item is held under the reviewer's name, so the submit must carry it too.
+    const completed = await api(
+      endpoint,
+      `/annotation-queues/${queue.id}/items?status=completed`,
+      { workspaceId: first.id },
+    );
+    assert.equal(completed.items[0]?.reviewed_by, "ada", `${theme}: the named reviewer is stored`);
     await until(
       () => page.evaluate(() => document.activeElement?.textContent === "Back to the queue"),
       `${theme}: focus goes to the control that stays`,
