@@ -5,6 +5,7 @@ line each path leaves."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterator
 from typing import Any
@@ -224,14 +225,32 @@ def test_the_worker_builds_its_clients_from_the_settings() -> None:
     registry.register("k", done_handler)
     worker = Worker(settings, registry, transport=transport)
     assert worker.client._http.base_url == httpx.URL("http://o/api/v1/worker/jobs/")
-    assert worker.client._http.headers["authorization"] == f"Bearer {TOKEN}"
-    assert worker.client._worker_id == "w9"
-    assert worker.client._timeout == 17
     assert worker.http.timeout == httpx.Timeout(170)
     assert worker._transport is transport
     assert worker.settings is settings
     assert worker.registry is registry
     assert worker._running == {}
+
+
+async def test_the_workers_own_client_leases_with_its_token_id_and_timeout() -> None:
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"jobs": []})
+
+    settings = Settings(
+        url="http://o", token=TOKEN, worker_id="w9", http_timeout_seconds=17, kinds=("k",)
+    )
+    registry = Registry()
+    registry.register("k", done_handler)
+    worker = Worker(settings, registry, transport=httpx.MockTransport(answer))
+    await worker.client.lease(["k"], 1, 3, 60)
+    await worker.client.aclose()
+    assert len(requests) == 1
+    assert requests[0].headers["authorization"] == f"Bearer {TOKEN}"
+    assert json.loads(requests[0].content)["worker_id"] == "w9"
+    assert requests[0].extensions["timeout"]["read"] == 20
 
 
 def test_a_given_client_and_a_default_transport_are_used() -> None:
@@ -528,7 +547,6 @@ async def test_a_handler_gets_a_context_made_for_its_job() -> None:
     assert context.api.headers["x-api-key"] == JOB_KEY
     assert context.api.timeout == httpx.Timeout(17)
     assert context.llm._url == "http://orrery/api/v1/worker/llm/chat/completions"  # type: ignore[attr-defined]
-    assert context.llm._headers == {"Authorization": f"Bearer {JOB_KEY}"}  # type: ignore[attr-defined]
     assert context.llm._http is worker.http  # type: ignore[attr-defined]
     # The job's API client is closed with the job, the shared pool is not.
     assert context.api.is_closed

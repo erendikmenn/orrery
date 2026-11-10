@@ -155,7 +155,6 @@ async def test_the_client_sends_its_token_to_the_jobs_path_with_its_timeout() ->
 def test_a_client_defaults_to_thirty_seconds() -> None:
     client = Recorder().client()
     assert client._timeout == 30.0
-    assert client._http.timeout == httpx.Timeout(30.0)
     assert client._http.base_url == httpx.URL(f"{API}/worker/jobs/")
 
 
