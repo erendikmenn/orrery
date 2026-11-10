@@ -90,6 +90,59 @@ describe("polling a target", () => {
     vi.useRealTimers();
   });
 
+  it("reads an open run again, and stops when it ends", async () => {
+    startClock();
+    let open = true;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /runs/{run_id}": () =>
+          open ? runDetail({ status: "pending", end_time: null }) : runDetail(),
+      }),
+    );
+    await screen.findByText("running");
+    await pollTick();
+    await waitFor(() => expect(api.requestsTo("GET /runs/{run_id}").length).toBeGreaterThan(1));
+    open = false;
+    await pollTick();
+    await screen.findByText("ok");
+    const reads = api.requestsTo("GET /runs/{run_id}").length;
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo("GET /runs/{run_id}").length).toBe(reads);
+  });
+
+  it("does not read a closed run again", async () => {
+    startClock();
+    const { api } = renderApp(PAGE, routes());
+    await screen.findByText("ok");
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(1);
+  });
+
+  it("stops reading an open run once it is gone", async () => {
+    startClock();
+    let gone = false;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /runs/{run_id}": () =>
+          gone
+            ? new ApiFailure(404, "not_found", "run is gone")
+            : runDetail({ status: "pending", end_time: null }),
+      }),
+    );
+    await screen.findByText("running");
+    gone = true;
+    await pollTick();
+    await screen.findByText(/may be out of date/);
+    const reads = api.requestsTo("GET /runs/{run_id}").length;
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo("GET /runs/{run_id}").length).toBe(reads);
+  });
+
   it("reads a thread again while its latest turn runs, and stops when it ends", async () => {
     startClock();
     let turn = run({ status: "pending", end_time: null });
