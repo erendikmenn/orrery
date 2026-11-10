@@ -1629,6 +1629,12 @@ async fn the_run_loop_logs_only_ticks_that_did_something_or_failed() {
     // The default runtime of tokio::test runs every task on this thread,
     // so this subscriber sees the run loop's events.
     let log = TickLog::default();
+    // tracing caches whether a callsite is enabled when it is first hit, and
+    // while one dispatcher is registered it asks only the hitting thread's.
+    // A test on another thread whose scheduler logs a tick first would then
+    // disable the tick event here too. A second registered dispatcher makes
+    // tracing ask every dispatcher, this subscriber included.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let _guard = tracing::subscriber::set_default(log.clone());
     let f = Fixture::new().await;
     let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
