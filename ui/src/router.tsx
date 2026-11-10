@@ -24,6 +24,7 @@ import { NewExperimentPage } from "./features/experiments/new-experiment-page.ts
 import { parseComparisonSearch, parseExperimentsSearch } from "./features/experiments/search.ts";
 import { QueuePage } from "./features/queues/queue-page.tsx";
 import { QueuesPage } from "./features/queues/queues-page.tsx";
+import { ReviewPage } from "./features/queues/review-page.tsx";
 import { parseQueueSearch, parseQueuesSearch } from "./features/queues/search.ts";
 import { RulePage } from "./features/rules/rule-page.tsx";
 import { RulesPage } from "./features/rules/rules-page.tsx";
@@ -198,6 +199,12 @@ const queueRoute = createRoute({
   component: QueuePage,
 });
 
+const reviewRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "queues/$queueId/review",
+  component: ReviewPage,
+});
+
 const settingsIndexRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "settings",
@@ -241,7 +248,7 @@ const routeTree = rootRoute.addChildren([
     experimentRoute,
     queuesRoute,
     queueRoute,
-    notBuilt(workspaceRoute, "queues/$queueId/review", "Review"),
+    reviewRoute,
     settingsIndexRoute,
     settingsGeneralRoute,
     notBuilt(workspaceRoute, "settings/api-keys", "API keys"),
