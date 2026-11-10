@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -204,6 +204,7 @@ function ReviewForm({
   });
 
   const reviewer = round.reviewer === "" ? {} : { reviewer: round.reviewer };
+  const blindNote = useId();
   const busy = submit.isPending;
   const failure =
     submit.error instanceof ApiError && submit.error.status === 409 ? null : submit.error;
@@ -323,6 +324,11 @@ function ReviewForm({
           fields={["add_to_dataset_id", ...rubric.map((entry) => `scores.${entry.feedback_key}`)]}
         />
       ) : null}
+      {unreadable ? (
+        <p id={blindNote} className="text-muted">
+          The target could not be read, so this item can only be skipped.
+        </p>
+      ) : null}
       <div className="-ml-2.5 flex flex-wrap items-center gap-2">
         {gone ? (
           <Button strong onClick={() => onDone("Moved on from an item that has gone.")}>
@@ -330,20 +336,20 @@ function ReviewForm({
           </Button>
         ) : (
           <>
-            <Button strong type="submit" aria-disabled={busy || unreadable}>
+            <Button
+              strong={!unreadable}
+              type="submit"
+              aria-disabled={busy || unreadable}
+              aria-describedby={unreadable ? blindNote : undefined}
+            >
               {busy ? "Sending ..." : "Submit"}
             </Button>
-            <Button aria-disabled={busy} onClick={skip}>
+            <Button strong={unreadable} aria-disabled={busy} onClick={skip}>
               Skip
             </Button>
           </>
         )}
       </div>
-      {unreadable ? (
-        <p className="text-muted">
-          The target could not be read, so this item can only be skipped.
-        </p>
-      ) : null}
       <p className="text-muted">
         A review cannot be resubmitted. To correct one, change its feedback on the run or thread.
       </p>

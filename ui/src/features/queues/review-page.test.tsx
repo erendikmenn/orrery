@@ -699,6 +699,22 @@ describe("the review loop", () => {
     await waitFor(() => expect(api.requestsTo(SUBMIT)).toHaveLength(1));
   });
 
+  it("shows a Submit that cannot work as dimmed, with the reason above it", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /runs/{run_id}": () => new ApiFailure(404, "not_found", "project is gone"),
+      }),
+    );
+    const note = await screen.findByText(/can only be skipped/);
+    const submit = submitButton();
+    expect(submit.className).toContain("text-muted");
+    expect(submit.className).not.toContain("text-ink");
+    expect(screen.getByRole("button", { name: "Skip" }).className).toContain("text-ink");
+    expect(submit.getAttribute("aria-describedby")).toBe(note.id);
+    expect(note.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("does not score blind on a key whose config has gone: free text instead", async () => {
     const { api } = renderApp(PAGE, routes({ "GET /feedback-configs": () => ({ items: [] }) }));
     const fields = await screen.findAllByRole("textbox", { name: "Value" });
