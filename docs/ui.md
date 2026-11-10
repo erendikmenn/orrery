@@ -1203,8 +1203,10 @@ editable. Item counts come from `item_counts`.
 
 The reviewer's name is optional and kept per browser. Without it, the server records
 the caller (`local`, or `api-key:<key id>`). The reservation's end shows as a plain
-time. Reserving again renews it. A submitted review cannot be resubmitted; corrections
-go through feedback, and the item links to them.
+time. Reserving again renews it. Once a reservation has ended, reserving again can
+return another item or none, so a Renew says when that happened and that the answers
+typed so far were not kept. A submitted review cannot be resubmitted; corrections go
+through feedback, and the item links to them.
 
 **States.**
 
@@ -1212,8 +1214,10 @@ go through feedback, and the item links to them.
   reads "Nothing left to review".
 - Loading: standard.
 - Error: a 409 means another reviewer holds the item or it was already submitted: move
-  to the next one. A 404 means the queue, item or target project is gone. A 400 marks
-  the rubric item at fault.
+  to the next one. A 404 means the queue, item or target project is gone. A 404 for the
+  dataset a copy names keeps the answers and asks for another dataset. It is told apart
+  by its message, because the contract gives a 404 no field. A 400 marks the rubric item
+  at fault.
 - Running spans: a run still open can be reviewed, and shows as in 7.4.
 - Large data: items page oldest first, and carry ids only
   ([L7](#92-limits-inside-served-screens)). Payloads follow section 4.7.
@@ -1221,8 +1225,12 @@ go through feedback, and the item links to them.
 **What the plan left open.** A key whose config has gone is answered as free text. A
 reviewer's name applies from the next item, because the reservation is held under the
 name it was made with. A target that cannot be read can only be skipped, so nobody
-scores blind. The screen has no form to add items: they come from the bulk actions of
-Traces and the actions of a step and a thread (sections 7.3 to 7.5).
+scores blind. A number the browser cannot read is refused, because it reports such text
+as empty. A result names how many items this visit has handled, so a second "Saved."
+reaches a screen reader. A rubric row keeps the value and score text the form has no
+control for only while it names the key that text was written for. The screen has no
+form to add items: they come from the bulk actions of Traces and the actions of a step
+and a thread (sections 7.3 to 7.5).
 
 **Unmerged API.** None.
 
