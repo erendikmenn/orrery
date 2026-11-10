@@ -72,6 +72,11 @@ export function useQueueItems(
       }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
+    // The rows stay while a filter changes. Another queue's rows are not this queue's.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[0] === workspaceId && previousQuery.queryKey[2] === queueId
+        ? previous
+        : undefined,
   });
   const rows = useMemo(() => query.data?.pages.flatMap((page) => page.items) ?? [], [query.data]);
   return { items: query, rows };

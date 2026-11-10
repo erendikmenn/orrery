@@ -158,6 +158,53 @@ describe("a review queue's page", () => {
     expect(router.state.location.search).toEqual({});
   });
 
+  it("keeps the rows on screen while a changed filter is read", async () => {
+    let release: (() => void) | undefined;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": (request) =>
+          request.query.get("status") === "completed"
+            ? new Promise((resolve) => {
+                release = () => resolve({ items: [], next_cursor: null });
+              })
+            : { items: [runItem()], next_cursor: null },
+      }),
+    );
+    await screen.findByRole("link", { name: "answer the customer" });
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "completed" } });
+    await waitFor(() => expect(release).toBeDefined());
+    expect(screen.getByRole("link", { name: "answer the customer" })).toBeTruthy();
+    expect(screen.queryByText("Loading ...")).toBeNull();
+    release?.();
+    await screen.findByText("No completed items");
+    expect(screen.queryByRole("link", { name: "answer the customer" })).toBeNull();
+  });
+
+  it("waits for the answer before saying a changed filter matched nothing", async () => {
+    let release: (() => void) | undefined;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}/items": (request) =>
+          request.query.get("status") === "completed"
+            ? new Promise((resolve) => {
+                release = () => resolve({ items: [], next_cursor: null });
+              })
+            : { items: [], next_cursor: null },
+      }),
+    );
+    await screen.findByText("No items yet");
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "completed" } });
+    await waitFor(() => expect(release).toBeDefined());
+    expect(screen.queryByText("No items yet")).toBeNull();
+    expect(screen.queryByText("No completed items")).toBeNull();
+    expect(screen.queryByText(/0.*loaded/)).toBeNull();
+    expect(screen.getByText("Loading ...")).toBeTruthy();
+    release?.();
+    await screen.findByText("No completed items");
+  });
+
   it("shows the loading state", async () => {
     renderApp(PAGE, routes({ "GET /annotation-queues/{queue_id}": () => new Promise(() => {}) }));
     expect(await screen.findByText("Loading ...")).toBeTruthy();

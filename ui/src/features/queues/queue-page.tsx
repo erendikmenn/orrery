@@ -217,7 +217,7 @@ function ItemsSection({
           ))}
         </SelectField>
         <output className="min-h-11 content-center text-muted">
-          {items.isSuccess || hasRows ? (
+          {(items.isSuccess && !items.isPlaceholderData) || hasRows ? (
             <>
               <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
               {items.hasNextPage ? ", more to load" : ""}
@@ -248,7 +248,8 @@ function ItemsSection({
           onLoadMore={items.isFetchNextPageError ? undefined : items.fetchNextPage}
           listKey={status ?? "all"}
         />
-      ) : items.isPending ? (
+      ) : items.isPending || items.isPlaceholderData ? (
+        // An empty previous answer is still no answer for this filter: section 6.
         <StateView kind="loading" />
       ) : items.isError ? (
         <StateView kind="error" error={items.error} onRetry={retrying(() => items.refetch())} />
