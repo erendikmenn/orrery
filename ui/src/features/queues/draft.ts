@@ -6,7 +6,8 @@ const MAX_RESERVATION_SECONDS = 86_400;
 
 /**
  * One rubric row. `value_descriptions` and `score_descriptions` have no control, but a
- * save replaces the whole queue, so a row carries them through unchanged.
+ * save replaces the whole queue, so a row carries them through unchanged, while it still
+ * names the key they were written for.
  */
 export type RubricRow = {
   /** Only tells rows apart on the page. */
@@ -16,6 +17,8 @@ export type RubricRow = {
   is_required: boolean;
   value_descriptions?: RubricItem["value_descriptions"];
   score_descriptions?: RubricItem["score_descriptions"];
+  /** The key those descriptions belong to. */
+  described_key?: string;
 };
 
 export type QueueDraft = {
@@ -59,6 +62,7 @@ export function draftFromQueue(queue: Queue): QueueDraft {
       is_required: item.is_required ?? false,
       value_descriptions: item.value_descriptions,
       score_descriptions: item.score_descriptions,
+      described_key: item.feedback_key,
     })),
   };
 }
@@ -117,8 +121,12 @@ export function writeFromDraft(draft: QueueDraft): QueueWriteResult {
       rubric_items: draft.rubric.map((row) => ({
         feedback_key: row.feedback_key,
         description: orNull(row.description),
-        value_descriptions: row.value_descriptions,
-        score_descriptions: row.score_descriptions,
+        ...(row.described_key === row.feedback_key
+          ? {
+              value_descriptions: row.value_descriptions,
+              score_descriptions: row.score_descriptions,
+            }
+          : {}),
         is_required: row.is_required,
       })),
     },

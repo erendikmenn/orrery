@@ -256,6 +256,45 @@ describe("a review queue's page", () => {
     await screen.findByText("Saved.");
   });
 
+  it("leaves a rubric row's value text behind when its key changes", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /feedback-configs": () => ({
+          items: [
+            feedbackConfig("quality", { type: "continuous", min: 0, max: 1 }),
+            feedbackConfig("other", { type: "continuous", min: 0, max: 1 }),
+          ],
+        }),
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({
+            rubric_items: [
+              rubricItem({
+                feedback_key: "quality",
+                value_descriptions: { good: "for quality only" },
+                score_descriptions: { "1": "best quality" },
+              }),
+            ],
+          }),
+        "PUT /annotation-queues/{queue_id}": () => queue(),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const key = await screen.findByLabelText("Feedback key 1");
+    await within(key).findByRole("option", { name: "other" });
+    fireEvent.change(key, { target: { value: "other" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.requestsTo("PUT /annotation-queues/{queue_id}")).toHaveLength(1),
+    );
+    const body = api.requestsTo("PUT /annotation-queues/{queue_id}")[0]?.body as {
+      rubric_items: unknown[];
+    };
+    expect(body.rubric_items).toEqual([
+      { feedback_key: "other", description: null, is_required: false },
+    ]);
+  });
+
   it("keeps the rows when the items cannot be read again, and says they may be stale", async () => {
     const { queryClient } = renderApp(
       PAGE,

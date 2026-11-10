@@ -64,6 +64,42 @@ describe("queue drafts", () => {
   });
 });
 
+describe("rubric text a row carries", () => {
+  const draft = () =>
+    draftFromQueue(
+      queue({
+        rubric_items: [
+          rubricItem({
+            feedback_key: "quality",
+            value_descriptions: { good: "for quality" },
+            score_descriptions: { "1": "best" },
+          }),
+        ],
+      }),
+    );
+
+  it("goes with the row only while it names the same key", () => {
+    const [row] = draft().rubric;
+    const changed = writeFromDraft({
+      ...draft(),
+      rubric: [{ ...(row as NonNullable<typeof row>), feedback_key: "other" }],
+    });
+    expect(changed.ok && changed.write.rubric_items?.[0]).toEqual({
+      feedback_key: "other",
+      description: null,
+      is_required: false,
+    });
+  });
+
+  it("comes back when the key is set back before saving", () => {
+    const result = writeFromDraft(draft());
+    expect(result.ok && result.write.rubric_items?.[0]).toMatchObject({
+      value_descriptions: { good: "for quality" },
+      score_descriptions: { "1": "best" },
+    });
+  });
+});
+
 describe("search and view helpers", () => {
   it("keeps only a status the contract has", () => {
     expect(parseQueueSearch({ status: "skipped" })).toEqual({ status: "skipped" });
