@@ -12,6 +12,7 @@ import json
 import os
 import random
 import string
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -36,6 +37,11 @@ TEXTS = [
     "{{x}}",
 ]
 NUMBERS = [0, 1, -1, 2**31, 2**63, -(2**63), 1.5, 1e308]
+LEASE = "POST /api/v1/worker/jobs/lease"
+# (job id, worker id, attempt) of every job a random lease took. A lease left to
+# expire is requeued by the reaper on its own clock, which would write the jobs
+# table during a later test that asserts its request wrote nothing.
+LEASED: list[tuple[str, str, int]] = []
 
 
 def generate(schema: dict[str, Any], rng: random.Random, depth: int = 0) -> Any:
@@ -140,11 +146,20 @@ def request_for(op: Operation, tenant: Tenant, rng: random.Random) -> tuple[str,
 
 
 @pytest.fixture(scope="module")
-def fuzzed(stack: Stack) -> Tenant:
+def fuzzed(stack: Stack) -> Iterator[Tenant]:
     organization = stack.tenants[0].ids["organization_id"]
     tenant = stack.seed("FUZZ", organization)
     tenant.keys["worker"] = stack.admin("create-worker-token", "--name", "fuzz")["token"]
-    return tenant
+    yield tenant
+    # Release what the random leases still hold, as a worker that stops does.
+    for job_id, worker_id, attempt in LEASED:
+        if stack.sql(f"SELECT status FROM jobs WHERE id='{job_id}'") != "leased":
+            continue
+        body = {"worker_id": worker_id, "attempt": attempt, "error": "fuzz", "retryable": True}
+        response = stack.request(
+            tenant, "POST", f"/api/v1/worker/jobs/{job_id}/fail", key="worker", body=body
+        )
+        assert response.status_code == 200, response.text[:300]
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -166,6 +181,9 @@ def test_api019_random_requests_stay_inside_the_contract(
         response.text[:300],
     )
     validate_answer(op, response)
+    if op.label == LEASE and response.status_code == 200 and isinstance(body, dict):
+        for job in response.json()["jobs"]:
+            LEASED.append((job["id"], body["worker_id"], job["attempts"]))
 
 
 def test_api019_an_absent_default_dataset_answers_a_declared_status(
