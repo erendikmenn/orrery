@@ -214,8 +214,8 @@ def normalize(
         for item in attrs:
             entry = object_json(item)
             attributes[str(entry["key"])] = span_mapping.value_of(entry["value"])
-        span_mapping.declare(attributes)
         attributes, removed = redact(attributes, DEFAULT_REDACTED)
+        span_mapping.declare(attributes)
         trace, run, parent = otel_ids(
             bytes.fromhex(str(fields["traceId"])),
             bytes.fromhex(str(fields["spanId"])),

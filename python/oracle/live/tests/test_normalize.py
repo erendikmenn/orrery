@@ -216,6 +216,12 @@ def test_an_empty_value_attribute_counts_as_absent(field):
     assert row[field + "s"] == '{"from":"ai"}'
 
 
+def test_a_default_redacted_key_is_removed_before_the_declared_set_is_asked():
+    row = predict({"key": "user.email", "value": {"stringValue": "a@example.invalid"}})
+    assert '"redacted":{"span":["user.email"]}' in stored(row)["attributes"]
+    assert "a@example.invalid" not in row["attributes"]
+
+
 def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
     rid = UUID("00000000-0000-4000-8000-000000000001")
     env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=6)
