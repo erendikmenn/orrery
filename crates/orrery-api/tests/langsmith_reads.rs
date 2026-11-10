@@ -1077,3 +1077,59 @@ async fn a_query_by_id_shows_the_same_identity_as_a_read_by_id() {
     assert_eq!(runs[0]["session_id"], json!(loser.id));
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn upserts_and_patches_change_every_field_they_name() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let create = |name: &str| json!({"name": name});
+    let post = |uri: &'static str, body: Value| {
+        let router = router.clone();
+        async move { send(&router, request(Method::POST, uri, key, Some(&body))).await }
+    };
+    let first = post("/langsmith/sessions", create("first")).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let second = post("/langsmith/sessions", create("second")).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+
+    let upserted = post(
+        "/langsmith/sessions?upsert=true",
+        json!({"name": "first", "extra": {"metadata": {"team": "b"}},
+               "end_time": "2026-01-02T03:04:05Z"}),
+    )
+    .await;
+    assert_eq!(upserted.status, StatusCode::OK, "{}", upserted.body);
+    assert_eq!(upserted.body["id"], first.body["id"]);
+    assert_eq!(upserted.body["extra"]["metadata"]["team"], "b");
+    assert!(
+        upserted.body["end_time"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-01-02T03:04:05")
+    );
+
+    // Only a taken name upserts: a taken id stays a conflict.
+    let taken = post(
+        "/langsmith/sessions?upsert=true",
+        json!({"id": first.body["id"], "name": "second"}),
+    )
+    .await;
+    assert_eq!(taken.status, StatusCode::CONFLICT, "{}", taken.body);
+
+    let id = first.body["id"].as_str().unwrap();
+    let patched = send(
+        &router,
+        request(
+            Method::PATCH,
+            &format!("/langsmith/sessions/{id}"),
+            key,
+            Some(&json!({"description": "patched"})),
+        ),
+    )
+    .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.body["description"], "patched");
+    f.drop().await;
+}
