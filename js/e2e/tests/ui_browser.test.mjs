@@ -1875,11 +1875,11 @@ test("a trace of fifty thousand steps stays usable", { skip }, async () => {
   // End reaches the last row by keyboard, and only rows around it are in the page.
   await stepNamed(page, "step-0").focus();
   await page.keyboard.press("End");
-  await stepNamed(page, "step-49999").waitFor();
+  await stepNamed(page, `step-${50_000 - 1}`).waitFor();
   await until(
     async () =>
       (await page.evaluate(() => document.activeElement?.querySelector("a")?.textContent)) ===
-      "step-49999",
+      `step-${50_000 - 1}`,
     "focus reaches the last row",
   );
   assert.ok((await stepsGrid(page).locator("[data-step]").count()) < 100);

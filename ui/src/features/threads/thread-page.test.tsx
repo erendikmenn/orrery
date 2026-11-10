@@ -14,7 +14,7 @@ type ThreadSummary = components["schemas"]["ThreadSummary"];
 type RunSummary = components["schemas"]["RunSummary"];
 type Feedback = components["schemas"]["Feedback"];
 
-const THREAD_ID = "support-48213";
+const THREAD_ID = "support-8213";
 const AT = (id: string = THREAD_ID) =>
   `/w/${WORKSPACE_ID}/p/${PROJECT_ID}/threads/${encodeURIComponent(id)}`;
 
