@@ -5,7 +5,9 @@
 #   mutation_score  minimum score in percent; left out, the group is reported
 #                   and never gated
 #   line_coverage   the coverage target of the same plan row, recorded here;
-#                   no tool reads it yet
+#                   no tool reads it yet, so a run's `passed` covers mutation only
+#   branch_coverage the plan's branch target, where the row has one (Python
+#                   worker only); like line_coverage, recorded and not read
 #   needs_stack     the run brings up ClickHouse, Postgres and S3 and includes
 #                   the ignored tests. Must be true when a package of the group
 #                   has tests marked `needs containers`.
@@ -209,6 +211,7 @@ name = "Python worker"
 tool = "mutmut"
 needs_stack = false
 line_coverage = 90.0
+branch_coverage = 85.0
 mutation_score = 80.0
 files = ["python/worker/src/orrery_worker/**/*.py"]
 

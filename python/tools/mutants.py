@@ -102,6 +102,7 @@ class Group:
     tool: str
     needs_stack: bool
     line_coverage: float | None
+    branch_coverage: float | None
     files: tuple[str, ...]
     scopes: tuple[Scope, ...]
 
@@ -170,6 +171,7 @@ def parse_group(entry: Mapping[str, Any]) -> Group:
         tool=entry.get("tool", CARGO_TOOL),
         needs_stack=entry["needs_stack"],
         line_coverage=entry.get("line_coverage"),
+        branch_coverage=entry.get("branch_coverage"),
         files=files,
         scopes=tuple(scopes),
     )
