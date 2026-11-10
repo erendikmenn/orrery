@@ -512,6 +512,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lease_is_no_longer_held_at_the_instant_it_ends() {
+        let end = Timestamp::from_micros(1_000_000);
+        let lock = JobLock {
+            status: "leased".to_owned(),
+            attempts: 1,
+            max_attempts: 3,
+            locked_by: Some("token/w".to_owned()),
+            locked_until: Some(end.to_datetime()),
+            lease_reserved: true,
+            rate_limit_keys: Vec::new(),
+            estimated_units: 1,
+        };
+        let fence = Fence {
+            job_id: JobId::new_v7(),
+            holder: crate::model::Holder::new("token", "w").unwrap(),
+            attempt: 1,
+        };
+        assert!(lock.holds(&fence, Timestamp::from_micros(999_999)));
+        assert!(!lock.holds(&fence, end));
+    }
+
+    #[test]
     fn errors_are_cut_on_a_character_boundary() {
         assert_eq!(cut("short"), "short");
         let long = "é".repeat(MAX_ERROR_LEN);
