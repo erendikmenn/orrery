@@ -112,10 +112,10 @@ function columnsFor(
       header: "Reviewer",
       cell: (row) => {
         const { who, when } = holderOf(row, now);
+        const text = when ? `${who} ${when}` : who;
         return (
-          <span title={who} className="block truncate text-muted">
-            {who}
-            {when ? ` ${when}` : ""}
+          <span title={text} className="block truncate text-muted">
+            {text}
           </span>
         );
       },

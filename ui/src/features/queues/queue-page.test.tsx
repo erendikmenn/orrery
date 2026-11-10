@@ -142,8 +142,10 @@ describe("a review queue's page", () => {
       }),
     );
     const row = await screen.findByRole("row", { name: /answer the customer/ });
-    const text = within(row).getByText(/^grace until/).textContent ?? "";
+    const cell = within(row).getByText(/^grace until/);
+    const text = cell.textContent ?? "";
     expect(text).toMatch(/\d{2}:\d{2}:\d{2}/);
+    expect(cell.getAttribute("title")).toBe(text);
   });
 
   it("explains how to add items when a queue has none", async () => {
