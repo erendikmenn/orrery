@@ -714,7 +714,9 @@ selection, or "all matching" through `run_filter` and `max_items`.
   time when its root arrives, so a refreshed page is deduplicated by `trace_id`.
 
 **What the plan left open.** Only a ticked row still in the list counts, so what is sent
-is something the reader can see and untick; turning Select off forgets the ticks. The
+is something the reader can see and untick; turning Select off forgets the ticks. A form
+keeps the runs it opened with, so a list read again behind it cannot change what it
+sends or leave it with nothing to send. The
 ticks live in the page and not the URL, because a link cannot carry 1,000 ids. Add to
 dataset copies an open run as it stands and says so first. Add to review queue starts on
 the selection when there is one. All matching sends the list's own query over the window

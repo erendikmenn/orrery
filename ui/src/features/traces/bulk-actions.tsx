@@ -463,7 +463,8 @@ export function BulkActions({
   /** The query of the list on screen, for "all matching". */
   matching: () => RunQuery;
 }) {
-  const [open, setOpen] = useState<"dataset" | "queue" | null>(null);
+  // A form keeps the runs it opened with: a refetch behind it must not change what it sends.
+  const [form, setForm] = useState<{ kind: "dataset" | "queue"; runs: TraceRow[] } | null>(null);
   const selected = useMemo(
     () => rows.filter((row) => bulk.ticked.has(row.id)),
     [rows, bulk.ticked],
@@ -471,7 +472,7 @@ export function BulkActions({
   const count = selected.length;
   const refusal = selectionRefusal(count);
   const done = (added: Added) => {
-    setOpen(null);
+    setForm(null);
     bulk.finish(added);
   };
 
@@ -487,7 +488,7 @@ export function BulkActions({
             onClick={() => {
               if (refusal === null) {
                 bulk.setNote(null);
-                setOpen("dataset");
+                setForm({ kind: "dataset", runs: selected });
               } else {
                 bulk.setNote(refusal);
               }
@@ -498,7 +499,7 @@ export function BulkActions({
           <Button
             onClick={() => {
               bulk.setNote(null);
-              setOpen("queue");
+              setForm({ kind: "queue", runs: selected });
             }}
           >
             Add to review queue
@@ -508,20 +509,20 @@ export function BulkActions({
       <LiveNote className="px-5 pt-1 wrap-anywhere text-muted">
         {bulk.note === null ? null : <NoteText note={bulk.note} workspaceId={workspaceId} />}
       </LiveNote>
-      {open === "dataset" ? (
+      {form?.kind === "dataset" ? (
         <AddToDatasetDialog
           workspaceId={workspaceId}
-          runs={selected}
-          onClose={() => setOpen(null)}
+          runs={form.runs}
+          onClose={() => setForm(null)}
           onDone={done}
         />
       ) : null}
-      {open === "queue" ? (
+      {form?.kind === "queue" ? (
         <AddToQueueDialog
           workspaceId={workspaceId}
-          runs={selected}
+          runs={form.runs}
           matching={matching}
-          onClose={() => setOpen(null)}
+          onClose={() => setForm(null)}
           onDone={done}
         />
       ) : null}

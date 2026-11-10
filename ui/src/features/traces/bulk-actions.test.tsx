@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -175,6 +176,63 @@ describe("the Select toggle", () => {
 
     await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Select gone" })).toBeNull());
     expect(screen.getByText("selected").textContent).toBe("1 selected");
+  });
+});
+
+describe("a form and the list behind it", () => {
+  const listThatLosesTheRow = () => {
+    const other = run({ name: "other" });
+    let items: RunSummary[] = [run({ name: "one" }), other];
+    return {
+      first: items[0] as RunSummary,
+      empty: () => {
+        items = [other];
+      },
+      extra: { "POST /runs/query": () => ({ items, next_cursor: null }) },
+    };
+  };
+
+  /** Reads the list again the way a poll would, and waits for its row to go. */
+  const rereadWithoutTheRow = async (app: { queryClient: QueryClient }, empty: () => void) => {
+    empty();
+    await act(() => app.queryClient.refetchQueries({ queryKey: [WORKSPACE_ID, "runs"] }));
+    await waitFor(() => expect(screen.getByText("selected").textContent).toBe("0 selected"));
+  };
+
+  it("the dataset form sends the runs it opened with", async () => {
+    const { first, empty, extra } = listThatLosesTheRow();
+    const app = await start([], extra);
+    tick("one");
+    const dialog = await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+
+    await rereadWithoutTheRow(app, empty);
+
+    expect(within(dialog).getByText(/1 run/)).toBeTruthy();
+    submit(dialog, "Add to dataset");
+    await screen.findByText(/as version/);
+    expect(app.api.requestsTo(FROM_RUNS)[0]?.body).toEqual({
+      runs: [{ run_id: first.id, trace_id: first.trace_id }],
+      use_outputs_as_reference: true,
+    });
+  });
+
+  it("the queue form keeps its choice and sends the runs it opened with", async () => {
+    const { first, empty, extra } = listThatLosesTheRow();
+    const app = await start([], extra);
+    tick("one");
+    const dialog = await openDialog("Add to review queue");
+    await choose("Review queue", QUEUE_ID);
+
+    await rereadWithoutTheRow(app, empty);
+
+    expect(
+      (within(dialog).getByRole("radio", { name: "The 1 run selected" }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    submit(dialog, "Add to review queue");
+    await screen.findByRole("link", { name: "support answers" });
+    expect(app.api.requestsTo(QUEUE_ITEMS)[0]?.body).toEqual({ run_ids: [first.id] });
   });
 });
 
