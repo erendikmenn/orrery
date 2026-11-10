@@ -69,6 +69,11 @@ describe("which actions an experiment offers", () => {
     });
     expect(canCancel(cancelled)).toBe(false);
     expect(canRetry(cancelled)).toBe(false);
+    const datasetGone = runnerExperiment({
+      status: "finished",
+      progress: progress({ state: "finished", stop_reason: "dataset_deleted" }),
+    });
+    expect(canRetry(datasetGone)).toBe(false);
   });
 });
 

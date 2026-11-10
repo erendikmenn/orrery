@@ -246,6 +246,54 @@ describe("an experiment of orrery's runner", () => {
     expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
   });
 
+  it("offers no Retry once its dataset was deleted", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            status: "finished",
+            progress: progress({ state: "finished", stop_reason: "dataset_deleted" }),
+          }),
+      }),
+    );
+
+    await screen.findByText(/Its dataset was deleted/);
+    expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
+  });
+
+  it("still handles the 409 when the dataset goes under the page, and hides Retry", async () => {
+    let gone = false;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            status: "finished",
+            progress: gone
+              ? progress({ state: "finished", stop_reason: "dataset_deleted" })
+              : progress({ state: "finished" }),
+          }),
+        "POST /experiments/{experiment_id}/retry": () => {
+          gone = true;
+          return new ApiFailure(409, "conflict", "its dataset was deleted");
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
+    const before = api.requestsTo("GET /experiments/{experiment_id}").length;
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
+
+    expect(await within(dialog).findByText("its dataset was deleted")).toBeTruthy();
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBeGreaterThan(before),
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Retry failed" })).toBe(dialog);
+  });
+
   it("offers neither once cancelled", async () => {
     renderApp(
       PAGE,

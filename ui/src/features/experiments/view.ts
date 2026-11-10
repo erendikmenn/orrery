@@ -18,15 +18,15 @@ export const canCancel = (experiment: Experiment): boolean =>
   experiment.runner === "orrery" && experiment.progress?.state === "running";
 
 /**
- * Only orrery's runner can be retried, and not once cancelled. When campaign/decisions
- * lands, retry is also refused after a dataset deletion: section 8 of docs/ui.md hides it
- * then, and this is the one place to do that.
+ * Only orrery's runner can be retried, and not once cancelled or once its dataset is
+ * deleted: the server answers 409 for both (docs/ui.md section 7.12), so Retry is hidden.
  */
 export const canRetry = (experiment: Experiment): boolean =>
   experiment.runner === "orrery" &&
   experiment.progress !== null &&
   experiment.progress !== undefined &&
-  experiment.progress.state !== "cancelled";
+  experiment.progress.state !== "cancelled" &&
+  experiment.progress.stop_reason !== "dataset_deleted";
 
 /** `4.2%` of a rate from 0 to 1. Null means no runs, which is not 0. */
 export function formatRate(rate: number | null | undefined): string {
