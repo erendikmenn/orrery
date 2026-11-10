@@ -485,4 +485,13 @@ mod tests {
         assert_eq!(ExperimentStatus::Running.as_str(), "running");
         assert_eq!(ExperimentStatus::Finished.as_str(), "finished");
     }
+
+    #[test]
+    fn feedback_key_lists_stop_exactly_at_their_limits() {
+        let keys = |count: usize| vec!["k".to_owned(); count];
+        assert!(validate_feedback_keys(Some(&keys(MAX_FEEDBACK_KEYS))).is_ok());
+        assert!(validate_feedback_keys(Some(&keys(MAX_FEEDBACK_KEYS + 1))).is_err());
+        assert!(validate_feedback_keys(Some(&["k".repeat(MAX_KEY_LEN)])).is_ok());
+        assert!(validate_feedback_keys(Some(&["k".repeat(MAX_KEY_LEN + 1)])).is_err());
+    }
 }
