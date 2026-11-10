@@ -1,8 +1,9 @@
 # Fuzz targets
 
 This is an independent Cargo workspace with its own `Cargo.lock`, like
-[harness/](../harness/README.md). `just check` does not build it; `just lint`
-checks the licenses of everything in its lockfile and the dependency audit
+[harness/](../harness/README.md). `just check` replays every corpus through its
+target (`scripts/fuzz.sh --replay`) but does not build the instrumented
+binaries; `just lint` checks the licenses of everything in its lockfile and the dependency audit
 covers it. The targets call product code in process: no stack is needed, except
 for `api_v1_openapi` (below).
 
