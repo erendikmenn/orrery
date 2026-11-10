@@ -16,7 +16,7 @@ import { StatusText } from "../../design/status-text.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { Fact } from "../datasets/fact.tsx";
 import { LiveNote } from "../datasets/live-note.tsx";
-import { useDataset } from "../datasets/queries.ts";
+import { datasetKey, useDataset } from "../datasets/queries.ts";
 import { useCredentials } from "../evaluators/queries.ts";
 import { firstControl, useRetryFocus } from "../rules/retry-focus.ts";
 import {
@@ -44,15 +44,18 @@ const FEEDBACK_COLUMNS = 3;
 
 const count = (value: number) => <MonoValue>{formatTokens(value)}</MonoValue>;
 
+/** The server's 404 for a dataset is how a deletion after the run ended is known. */
+const isGone = (error: unknown): boolean => error instanceof ApiError && error.status === 404;
+
 function DatasetFact({ workspaceId, id }: { workspaceId: string; id: string }) {
   const dataset = useDataset(workspaceId, id);
   const box = useRef<HTMLDivElement>(null);
   const retrying = useRetryFocus(!dataset.isFetching, () => firstControl(box.current));
-  const gone = dataset.error instanceof ApiError && dataset.error.status === 404;
+  const gone = isGone(dataset.error);
   return (
     <Fact label="Dataset">
       <div ref={box} tabIndex={-1}>
-        {dataset.data ? (
+        {dataset.data && !gone ? (
           <Link
             to="/w/$workspaceId/datasets/$datasetId"
             params={{ workspaceId, datasetId: id }}
@@ -470,6 +473,9 @@ export function ExperimentPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const experiment = useExperiment(workspaceId, experimentId);
+  const datasetId = experiment.data?.value.dataset_id;
+  const dataset = useDataset(workspaceId, datasetId ?? "", datasetId !== undefined);
+  const datasetGone = isGone(dataset.error);
   const [asking, setAsking] = useState<Pending>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const allLink = useRef<HTMLAnchorElement>(null);
@@ -489,6 +495,13 @@ export function ExperimentPage() {
         queryKey: experimentKey(workspaceId, experimentId),
         exact: true,
       });
+      // Retry's 409 can mean the dataset went: only its read says so for a run that had ended.
+      if (datasetId !== undefined) {
+        void queryClient.invalidateQueries({
+          queryKey: datasetKey(workspaceId, datasetId),
+          exact: true,
+        });
+      }
     }
   };
 
@@ -553,7 +566,8 @@ export function ExperimentPage() {
   // A poll can end the run while its dialog is open, which removes the button behind it.
   const openerGone =
     value !== undefined &&
-    ((asking === "cancel" && !canCancel(value)) || (asking === "retry" && !canRetry(value)));
+    ((asking === "cancel" && !canCancel(value)) ||
+      (asking === "retry" && !canRetry(value, datasetGone)));
   useLayoutEffect(() => {
     if (openerGone) {
       afterDialog.current = deleteButton.current;
@@ -596,7 +610,7 @@ export function ExperimentPage() {
         <>
           <div className="flex max-w-3xl flex-col gap-5 px-5 py-4">
             <div className="-ml-2.5 flex flex-wrap items-center gap-2">
-              {canRetry(value) ? (
+              {canRetry(value, datasetGone) ? (
                 <LeavingButton handsTo={deleteButton} onClick={() => open("retry")}>
                   Retry failed
                 </LeavingButton>

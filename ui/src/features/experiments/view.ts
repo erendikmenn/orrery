@@ -20,8 +20,11 @@ export const canCancel = (experiment: Experiment): boolean =>
 /**
  * Only orrery's runner can be retried, and not once cancelled or once its dataset is
  * deleted: the server answers 409 for both (docs/ui.md section 7.12), so Retry is hidden.
+ * `stop_reason` names only a deletion that stopped a running experiment, so one that had
+ * already ended is known by its dataset's 404, which the caller passes as `datasetGone`.
  */
-export const canRetry = (experiment: Experiment): boolean =>
+export const canRetry = (experiment: Experiment, datasetGone: boolean): boolean =>
+  !datasetGone &&
   experiment.runner === "orrery" &&
   experiment.progress !== null &&
   experiment.progress !== undefined &&

@@ -74,7 +74,7 @@ export function useDatasetList(workspaceId: string, q: string | undefined) {
   return { datasets: query, rows };
 }
 
-export function useDataset(workspaceId: string, datasetId: string) {
+export function useDataset(workspaceId: string, datasetId: string, enabled = true) {
   return useQuery({
     queryKey: datasetKey(workspaceId, datasetId),
     queryFn: async ({ signal }) =>
@@ -84,6 +84,7 @@ export function useDataset(workspaceId: string, datasetId: string) {
           signal,
         }),
       ),
+    enabled,
   });
 }
 

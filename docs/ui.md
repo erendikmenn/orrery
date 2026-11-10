@@ -1272,9 +1272,11 @@ cannot be sorted shows all of its text on hover, as its cells do.
 - Empty: none yet: run one here, or with the SDK's `evaluate()`.
 - Loading: standard. List items carry aggregates, so this read can be slow.
 - Error: Cancel and Retry apply only to `runner: orrery`, and are hidden otherwise; Retry
-  is hidden too once cancelled or once `stop_reason` is `dataset_deleted`, since the server
-  answers 409 for both. A 409 shows its message and reads the experiment again, for when
-  its state moved under the page. A target error is a result, carried by its run, so it reads
+  is hidden too once cancelled or once the dataset is deleted, since the server answers 409
+  for both. The deletion is known from `stop_reason` being `dataset_deleted`, which only an
+  experiment running at that moment gets, or from the dataset's own 404 for one that had
+  already ended. A 409 shows its message and reads the experiment and its dataset again, for
+  when its state moved under the page. A target error is a result, carried by its run, so it reads
   as an error row, not a failed experiment.
 - Running spans:
   - For `runner: orrery`, show `progress`: planned, pending, targets and evaluations

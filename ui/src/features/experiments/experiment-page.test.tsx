@@ -262,18 +262,45 @@ describe("an experiment of orrery's runner", () => {
     expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
   });
 
+  it("offers no Retry for a finished run whose dataset was deleted later", async () => {
+    // The server stamps stop_reason only on what was running at the deletion.
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({ status: "finished", progress: progress({ state: "finished" }) }),
+        "GET /datasets/{dataset_id}": () => new ApiFailure(404, "not_found", "no such dataset"),
+      }),
+    );
+
+    await screen.findByText("deleted");
+    expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
+  });
+
+  it("keeps Retry when the dataset could not be read for another reason", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({ status: "finished", progress: progress({ state: "finished" }) }),
+        "GET /datasets/{dataset_id}": () => new ApiFailure(403, "forbidden", "not yours"),
+      }),
+    );
+
+    await screen.findByText(/not yours/);
+    expect(screen.getByRole("button", { name: "Retry failed" })).toBeTruthy();
+  });
+
   it("still handles the 409 when the dataset goes under the page, and hides Retry", async () => {
     let gone = false;
     const { api } = renderApp(
       PAGE,
       routes({
+        // The experiment had ended, so the deletion leaves its stop_reason null.
         "GET /experiments/{experiment_id}": () =>
-          runnerExperiment({
-            status: "finished",
-            progress: gone
-              ? progress({ state: "finished", stop_reason: "dataset_deleted" })
-              : progress({ state: "finished" }),
-          }),
+          runnerExperiment({ status: "finished", progress: progress({ state: "finished" }) }),
+        "GET /datasets/{dataset_id}": () =>
+          gone ? new ApiFailure(404, "not_found", "no such dataset") : dataset(),
         "POST /experiments/{experiment_id}/retry": () => {
           gone = true;
           return new ApiFailure(409, "conflict", "its dataset was deleted");
@@ -292,6 +319,9 @@ describe("an experiment of orrery's runner", () => {
     );
     await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull());
     expect(screen.getByRole("dialog", { name: "Retry failed" })).toBe(dialog);
+    // What was read before the deletion no longer links to a dataset that is gone.
+    expect(screen.queryByRole("link", { name: "golden answers" })).toBeNull();
+    expect(await screen.findByText("deleted")).toBeTruthy();
   });
 
   it("offers neither once cancelled", async () => {

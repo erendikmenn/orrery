@@ -45,12 +45,12 @@ describe("what an experiment's state reads as", () => {
 describe("which actions an experiment offers", () => {
   it("offers neither to the SDK's", () => {
     expect(canCancel(sdkExperiment({ status: "running" }))).toBe(false);
-    expect(canRetry(sdkExperiment())).toBe(false);
+    expect(canRetry(sdkExperiment(), false)).toBe(false);
   });
 
   it("offers both while it runs", () => {
     expect(canCancel(runnerExperiment())).toBe(true);
-    expect(canRetry(runnerExperiment())).toBe(true);
+    expect(canRetry(runnerExperiment(), false)).toBe(true);
   });
 
   it("offers only retry once finished", () => {
@@ -59,7 +59,9 @@ describe("which actions an experiment offers", () => {
       progress: progress({ state: "finished" }),
     });
     expect(canCancel(finished)).toBe(false);
-    expect(canRetry(finished)).toBe(true);
+    expect(canRetry(finished, false)).toBe(true);
+    // Deleted after it ended: stop_reason stays null, only the dataset's 404 says so.
+    expect(canRetry(finished, true)).toBe(false);
   });
 
   it("offers neither once cancelled", () => {
@@ -68,12 +70,12 @@ describe("which actions an experiment offers", () => {
       progress: progress({ state: "cancelled" }),
     });
     expect(canCancel(cancelled)).toBe(false);
-    expect(canRetry(cancelled)).toBe(false);
+    expect(canRetry(cancelled, false)).toBe(false);
     const datasetGone = runnerExperiment({
       status: "finished",
       progress: progress({ state: "finished", stop_reason: "dataset_deleted" }),
     });
-    expect(canRetry(datasetGone)).toBe(false);
+    expect(canRetry(datasetGone, false)).toBe(false);
   });
 });
 
