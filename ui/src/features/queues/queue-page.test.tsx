@@ -158,6 +158,17 @@ describe("a review queue's page", () => {
     expect(router.state.location.search).toEqual({});
   });
 
+  it("offers Clear filters when a filter matches nothing, and hands focus to Status", async () => {
+    const { router } = renderApp(`${PAGE}?status=skipped`, routes());
+    await screen.findByText("No skipped items");
+    const clear = screen.getByRole("button", { name: "Clear filters" });
+    clear.focus();
+    fireEvent.click(clear);
+    await screen.findByText("No items yet");
+    expect(router.state.location.search).toEqual({});
+    expect(document.activeElement).toBe(screen.getByLabelText("Status"));
+  });
+
   it("keeps the rows on screen while a changed filter is read", async () => {
     let release: (() => void) | undefined;
     renderApp(

@@ -256,6 +256,17 @@ function ItemsSection({
       ) : status !== undefined ? (
         <StateView kind="empty" title={`No ${status} items`}>
           <p>Another status may have some.</p>
+          <Button
+            strong
+            className="-ml-2.5"
+            onClick={() => {
+              void navigate({ search: {}, replace: true });
+              // Clear filters goes away once pressed: section 2.6 of docs/ui.md.
+              statusField.current?.focus();
+            }}
+          >
+            Clear filters
+          </Button>
         </StateView>
       ) : (
         <StateView kind="empty" title="No items yet">
