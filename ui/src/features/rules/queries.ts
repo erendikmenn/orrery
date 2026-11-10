@@ -133,9 +133,12 @@ export function useProjectOptions(workspaceId: string, enabled: boolean) {
   );
 }
 
+export const datasetOptionsKey = (workspaceId: string) =>
+  workspaceKey(workspaceId, "rule-options", "datasets");
+
 export function useDatasetOptions(workspaceId: string, enabled: boolean) {
   return useOptionList(
-    workspaceKey(workspaceId, "rule-options", "datasets"),
+    datasetOptionsKey(workspaceId),
     (cursor, signal) =>
       inWorkspace(workspaceId).get("/datasets", {
         query: { cursor, limit: PAGE_SIZE },

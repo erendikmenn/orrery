@@ -11,7 +11,7 @@ import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
 import { LiveNote } from "../datasets/live-note.tsx";
 import { RequestLine } from "../evaluators/evaluator-form.tsx";
-import { useDatasetOptions } from "../rules/queries.ts";
+import { datasetOptionsKey, useDatasetOptions } from "../rules/queries.ts";
 import { useRetryFocus } from "../rules/retry-focus.ts";
 import { Picker } from "../rules/rule-form.tsx";
 import { type Answers, answerKind, scoresFrom } from "./answers.ts";
@@ -126,6 +126,19 @@ function RubricAnswer({
   );
 }
 
+/**
+ * A submit's 404 names what went missing, and only a chosen copy destination is not the
+ * item or queue under review. So the answers stay and the reviewer picks again.
+ */
+function isDatasetGone(error: unknown, body: Submission | undefined): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    body?.add_to_dataset === true &&
+    /^dataset\b/.test(error.message)
+  );
+}
+
 function ReviewForm({
   workspaceId,
   queue,
@@ -172,7 +185,13 @@ function ReviewForm({
       refresh();
       onDone(body.status === "skipped" ? "Skipped." : "Saved.");
     },
-    onError: (error) => {
+    onError: (error, body) => {
+      if (isDatasetGone(error, body)) {
+        // What is on screen stays: only the chosen dataset is out of date.
+        setDatasetId("");
+        void queryClient.invalidateQueries({ queryKey: datasetOptionsKey(workspaceId) });
+        return;
+      }
       // Someone else changed this item, so what the queue page has cached is out of date.
       if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
         refresh();
@@ -187,7 +206,8 @@ function ReviewForm({
   const busy = submit.isPending;
   const failure =
     submit.error instanceof ApiError && submit.error.status === 409 ? null : submit.error;
-  const gone = failure instanceof ApiError && failure.status === 404;
+  const datasetGone = isDatasetGone(failure, submit.variables);
+  const gone = failure instanceof ApiError && failure.status === 404 && !datasetGone;
 
   const send = (event: FormEvent) => {
     event.preventDefault();
@@ -259,7 +279,12 @@ function ReviewForm({
               type="checkbox"
               className="accent-ink"
               checked={copy}
-              onChange={(event) => setCopy(event.target.checked)}
+              onChange={(event) => {
+                setCopy(event.target.checked);
+                if (datasetGone) {
+                  submit.reset();
+                }
+              }}
             />
             Add this run to a dataset
           </label>
@@ -269,11 +294,19 @@ function ReviewForm({
               list={datasets}
               value={datasetId}
               error={
+                (datasetGone
+                  ? "That dataset has gone. Choose another, or untick the copy."
+                  : null) ??
                 fieldError(failure, "add_to_dataset_id") ??
                 (datasetMissing ? "Choose a dataset." : null)
               }
               empty="This workspace has no dataset yet."
-              onChange={setDatasetId}
+              onChange={(id) => {
+                setDatasetId(id);
+                if (datasetGone) {
+                  submit.reset();
+                }
+              }}
             />
           ) : null}
         </>

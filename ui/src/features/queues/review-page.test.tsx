@@ -164,6 +164,64 @@ describe("the review loop", () => {
     });
   });
 
+  it("keeps the review when the chosen dataset has gone, and asks for another", async () => {
+    let gone = true;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [SUBMIT]: () =>
+          gone
+            ? new ApiFailure(404, "not_found", "dataset not found")
+            : { item: runItem({ status: "completed" }), feedback: [] },
+      }),
+    );
+    const score = (await quality()) as HTMLInputElement;
+    fireEvent.change(score, { target: { value: "0.7" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Add this run to a dataset" }));
+    const picker = (await screen.findByLabelText("Dataset")) as HTMLSelectElement;
+    fireEvent.change(picker, { target: { value: DATASET_ID } });
+    fireEvent.click(submitButton());
+    await screen.findByText(/That dataset has gone/);
+    expect(screen.getByText("dataset not found")).toBeTruthy();
+    expect(score.value).toBe("0.7");
+    expect(picker.value).toBe("");
+    expect(screen.queryByRole("button", { name: "Next item" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+    expect(api.requestsTo(NEXT)).toHaveLength(1);
+
+    fireEvent.change(picker, { target: { value: DATASET_ID } });
+    expect(screen.queryByText(/That dataset has gone/)).toBeNull();
+    gone = false;
+    fireEvent.click(submitButton());
+    await screen.findByText("Saved.");
+    expect(api.requestsTo(SUBMIT)).toHaveLength(2);
+  });
+
+  it("drops the failure of a gone dataset when the copy is unticked", async () => {
+    renderApp(
+      PAGE,
+      routes({ [SUBMIT]: () => new ApiFailure(404, "not_found", "dataset not found") }),
+    );
+    fireEvent.change(await quality(), { target: { value: "0.7" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Add this run to a dataset" }));
+    fireEvent.change(await screen.findByLabelText("Dataset"), { target: { value: DATASET_ID } });
+    fireEvent.click(submitButton());
+    await screen.findByText(/That dataset has gone/);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Add this run to a dataset" }));
+    expect(screen.queryByText("dataset not found")).toBeNull();
+  });
+
+  it("treats a 404 without a copy as the item having gone, whatever it says", async () => {
+    renderApp(
+      PAGE,
+      routes({ [SUBMIT]: () => new ApiFailure(404, "not_found", "dataset not found") }),
+    );
+    fireEvent.change(await quality(), { target: { value: "0.7" } });
+    fireEvent.click(submitButton());
+    expect(await screen.findByRole("button", { name: "Next item" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+  });
+
   it("offers no dataset copy on a thread", async () => {
     renderApp(
       PAGE,
