@@ -213,10 +213,10 @@ fn multipart_body(unit: &[u8], as_field: bool) -> Vec<u8> {
     body
 }
 
-/// Bytes per attachment an in-memory blob store holds (measured 1.7 KiB) for its entry and its
+/// Bytes per attachment an in-memory blob store holds (measured up to 2.3 KiB) for its entry and its
 /// path, which are not the request's memory: without them, a product
 /// reservation is checked against the store's own bookkeeping.
-const MEMORY_STORE_ENTRY_BYTES: usize = 2_048;
+const MEMORY_STORE_ENTRY_BYTES: usize = 3_072;
 
 /// A body of many small values, of a kind `unit` picks, in one field part:
 /// the shape of its JSON, not its bytes, is what it reserves.
