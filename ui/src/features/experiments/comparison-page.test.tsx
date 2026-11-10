@@ -493,6 +493,82 @@ describe("while an experiment runs", () => {
     }
   });
 
+  describe("a band's poll that fails", () => {
+    const running = () => other({ status: "running", end_time: null });
+    const pollRoutes = (failure: () => ApiFailure | Schemas["Experiment"]) =>
+      routes({
+        "POST /experiments/compare": () =>
+          comparison([row([run(1)], [run(0.5)])], { experiments: [baseline(), running()] }),
+        "GET /experiments/{experiment_id}": () => failure(),
+      });
+
+    it("keeps polling after a failure that can pass, and says the band may be stale", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const { api } = renderApp(
+          BOTH,
+          pollRoutes(() => new ApiFailure(500, "internal", "boom")),
+        );
+        await screen.findByRole("table", { name: "Comparison" });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(11000);
+        });
+        expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBeGreaterThan(1);
+        const band = screen.getByRole("region", { name: "second run" });
+        expect(await within(band).findByText("What is shown may be out of date.")).toBeTruthy();
+        expect(within(band).getByRole("button", { name: "Try again" })).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops polling an experiment that is gone, and says so", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const { api } = renderApp(
+          BOTH,
+          pollRoutes(() => new ApiFailure(404, "not_found", "experiment not found")),
+        );
+        await screen.findByRole("table", { name: "Comparison" });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(16000);
+        });
+        expect(api.requestsTo("GET /experiments/{experiment_id}")).toHaveLength(1);
+        const band = screen.getByRole("region", { name: "second run" });
+        expect(await within(band).findByText("What is shown may be out of date.")).toBeTruthy();
+        expect(within(band).queryByRole("button", { name: "Try again" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops the note once a poll answers again", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let broken = true;
+        renderApp(
+          BOTH,
+          pollRoutes(() => (broken ? new ApiFailure(500, "internal", "boom") : running())),
+        );
+        await screen.findByRole("table", { name: "Comparison" });
+        const band = screen.getByRole("region", { name: "second run" });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5100);
+        });
+        await within(band).findByText("What is shown may be out of date.");
+        broken = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5100);
+        });
+        await waitFor(() =>
+          expect(within(band).queryByText("What is shown may be out of date.")).toBeNull(),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("says when no example has a run yet, with Refresh", async () => {
     renderApp(BOTH, routes({ "POST /experiments/compare": () => compareReply([]) }));
     expect(await screen.findByText("No results yet")).toBeTruthy();

@@ -67,7 +67,13 @@ export function experimentPollInterval(
 }
 
 /** The experiment, and the exact text of its target, whose numbers matter. */
-export function useExperiment(workspaceId: string, experimentId: string, enabled = true) {
+export function useExperiment(
+  workspaceId: string,
+  experimentId: string,
+  enabled = true,
+  /** The experiment as another read has it, so a poll that fails first keeps its running. */
+  known?: Experiment,
+) {
   return useQuery({
     queryKey: experimentKey(workspaceId, experimentId),
     enabled,
@@ -78,7 +84,8 @@ export function useExperiment(workspaceId: string, experimentId: string, enabled
           signal,
         }),
       ),
-    refetchInterval: (query) => experimentPollInterval(query.state.data?.value, query.state.error),
+    refetchInterval: (query) =>
+      experimentPollInterval(query.state.data?.value ?? known, query.state.error),
   });
 }
 

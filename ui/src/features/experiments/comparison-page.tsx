@@ -74,12 +74,15 @@ function ExperimentCard({
 }) {
   // Docs/ui.md section 7.13: the band follows a running experiment, and its rows wait.
   const running = experiment.status === "running";
-  const polled = useExperiment(workspaceId, experiment.id, running);
+  const polled = useExperiment(workspaceId, experiment.id, running, experiment);
   const value = running ? (polled.data?.value ?? experiment) : experiment;
   const { aggregates } = value;
   const state = experimentState(value);
+  const card = useRef<HTMLElement>(null);
+  const retrying = useRetryFocus(!polled.isFetching, () => firstControl(card.current));
   return (
     <section
+      ref={card}
       aria-label={value.name}
       className="flex min-w-0 flex-[1_1_240px] flex-col gap-2 rounded-md bg-panel p-3"
     >
@@ -128,6 +131,11 @@ function ExperimentCard({
           </Fact>
         ))}
       </dl>
+      <LiveNote className="-mx-5">
+        {running && polled.isError ? (
+          <StaleNote error={polled.error} onRetry={retrying(() => polled.refetch())} />
+        ) : null}
+      </LiveNote>
     </section>
   );
 }
