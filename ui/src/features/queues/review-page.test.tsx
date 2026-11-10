@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -68,6 +68,127 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("polling a target", () => {
+  const THREAD = "GET /projects/{project_id}/threads/{thread_id}";
+  const summary = {
+    thread_id: "support-thread-1",
+    project_id: "p",
+    turn_count: 1,
+    first_start_time: "2026-11-01T00:00:00Z",
+    last_start_time: "2026-11-01T00:00:00Z",
+  };
+  const pollTick = () => act(() => vi.advanceTimersByTimeAsync(5000));
+  const startClock = () =>
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads a thread again while its latest turn runs, and stops when it ends", async () => {
+    startClock();
+    let turn = run({ status: "pending", end_time: null });
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => threadItem(),
+        [THREAD]: () => ({ thread: summary, turns: [turn], next_cursor: null }),
+      }),
+    );
+    await screen.findByText("running");
+    await waitFor(() => expect(api.requestsTo(THREAD)).toHaveLength(1));
+    await pollTick();
+    await waitFor(() => expect(api.requestsTo(THREAD).length).toBeGreaterThan(1));
+    turn = run({ status: "success" });
+    await pollTick();
+    await screen.findByText("ok");
+    const reads = api.requestsTo(THREAD).length;
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo(THREAD).length).toBe(reads);
+  });
+
+  it("does not read a thread whose latest turn has ended", async () => {
+    startClock();
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => threadItem(),
+        [THREAD]: () => ({
+          thread: summary,
+          turns: [run({ status: "success" })],
+          next_cursor: null,
+        }),
+      }),
+    );
+    await screen.findByText("ok");
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo(THREAD)).toHaveLength(1);
+  });
+
+  it("stops reading a running thread once it is gone", async () => {
+    startClock();
+    let gone = false;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => threadItem(),
+        [THREAD]: () =>
+          gone
+            ? new ApiFailure(404, "not_found", "thread is gone")
+            : {
+                thread: summary,
+                turns: [run({ status: "pending", end_time: null })],
+                next_cursor: null,
+              },
+      }),
+    );
+    await screen.findByText("running");
+    gone = true;
+    await pollTick();
+    await screen.findByText(/may be out of date/);
+    const reads = api.requestsTo(THREAD).length;
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo(THREAD).length).toBe(reads);
+  });
+
+  it("reads only the last loaded page of a running thread", async () => {
+    startClock();
+    let page = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => threadItem(),
+        [THREAD]: (request) => {
+          page += 1;
+          return request.query.get("cursor") === null
+            ? { thread: summary, turns: [run({ name: "first turn" })], next_cursor: "more" }
+            : {
+                thread: summary,
+                turns: [run({ name: "last turn", status: "pending", end_time: null })],
+                next_cursor: null,
+              };
+        },
+      }),
+    );
+    await screen.findByText("first turn");
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await screen.findByText("last turn");
+    const firstPageReads = () =>
+      api.requestsTo(THREAD).filter((request) => request.query.get("cursor") === null).length;
+    expect(firstPageReads()).toBe(1);
+    await pollTick();
+    await pollTick();
+    expect(firstPageReads()).toBe(1);
+    expect(page).toBeGreaterThan(2);
+  });
 });
 
 describe("the review loop", () => {

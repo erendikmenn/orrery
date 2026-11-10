@@ -239,7 +239,6 @@ function RunTarget({ workspaceId, item, onUnreadable }: TargetProps) {
 function ThreadTarget({ workspaceId, item, onUnreadable }: TargetProps) {
   const threadId = item.thread_id as string;
   const { thread, turns, summary } = useTargetThread(workspaceId, item.project_id, threadId);
-  const [now] = useState(() => Date.now());
   const box = useRef<HTMLDivElement>(null);
   const pressedMore = useRef(false);
   const retrying = useRetryFocus(!thread.isFetching, () => box.current);
@@ -266,6 +265,7 @@ function ThreadTarget({ workspaceId, item, onUnreadable }: TargetProps) {
       </div>
     );
   }
+  const now = thread.dataUpdatedAt;
   return (
     <div ref={box} tabIndex={-1} className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

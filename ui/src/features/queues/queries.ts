@@ -1,4 +1,9 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
@@ -16,11 +21,14 @@ export type RubricItem = Schemas["RubricItem"];
 export type FeedbackConfig = Schemas["FeedbackConfig"];
 export type Submission = Schemas["AnnotationSubmission"];
 export type RunDetail = Schemas["RunDetail"];
+type ThreadDetail = Schemas["ThreadDetail"];
 export type PayloadField = Schemas["PayloadFieldName"];
 
 const PAGE_SIZE = 50;
 /** Docs/ui.md section 4.6: the selected step of an open run. */
 const OPEN_RUN_POLL_MS = 3000;
+/** Docs/ui.md section 4.6: a thread's latest turn is pending. */
+const OPEN_THREAD_POLL_MS = 5000;
 /** A row's name changes rarely, and scrolling back must not read it again. */
 const ROW_NAME_STALE_MS = 5 * 60_000;
 
@@ -180,16 +188,34 @@ export function useFullPayload(
 }
 
 export function useTargetThread(workspaceId: string, projectId: string, threadId: string) {
+  const queryClient = useQueryClient();
+  const queryKey = workspaceKey(workspaceId, "queue-target-thread", projectId, threadId);
   const query = useInfiniteQuery({
-    queryKey: workspaceKey(workspaceId, "queue-target-thread", projectId, threadId),
-    queryFn: ({ pageParam, signal }) =>
-      inWorkspace(workspaceId).get("/projects/{project_id}/threads/{thread_id}", {
+    queryKey,
+    queryFn: ({ pageParam, signal }) => {
+      // A poll reaches here for every loaded page, and only the last holds the latest turn.
+      const loaded = queryClient.getQueryData<InfiniteData<ThreadDetail, string | null>>(queryKey);
+      const earlier = loaded?.pageParams.indexOf(pageParam) ?? -1;
+      if (loaded && earlier !== -1 && earlier < loaded.pages.length - 1) {
+        return loaded.pages[earlier] as ThreadDetail;
+      }
+      return inWorkspace(workspaceId).get("/projects/{project_id}/threads/{thread_id}", {
         path: { project_id: projectId, thread_id: threadId },
         query: { cursor: pageParam ?? undefined, limit: PAGE_SIZE },
         signal,
-      }),
+      });
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
+    refetchInterval: (state) => {
+      // Turns are in start order: the latest is the last of the last page, once it is read.
+      const last = state.state.data?.pages.at(-1);
+      return last?.next_cursor === null &&
+        last.turns.at(-1)?.status === "pending" &&
+        (state.state.error === null || describeError(state.state.error).canRetry)
+        ? OPEN_THREAD_POLL_MS
+        : false;
+    },
   });
   const turns = useMemo(() => query.data?.pages.flatMap((page) => page.turns) ?? [], [query.data]);
   return { thread: query, turns, summary: query.data?.pages[0]?.thread };
