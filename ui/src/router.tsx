@@ -9,6 +9,10 @@ import {
   useParams,
 } from "@tanstack/react-router";
 
+import { FeedbackPage } from "./features/feedback/feedback-page.tsx";
+import { parseFeedbackSearch } from "./features/feedback/search.ts";
+import { ProjectsPage } from "./features/projects/projects-page.tsx";
+import { parseProjectsSearch } from "./features/projects/use-projects.ts";
 import { ApiKeysPage } from "./features/settings/api-keys.tsx";
 import { ProviderCredentialsPage } from "./features/settings/credentials.tsx";
 import { FeedbackKeysPage } from "./features/settings/feedback-keys.tsx";
@@ -26,6 +30,12 @@ import {
   WorkspaceShell,
 } from "./features/shell/shell.tsx";
 import { SignInPage } from "./features/shell/sign-in.tsx";
+import { parseStatsSearch } from "./features/stats/search.ts";
+import { StatsPage } from "./features/stats/stats-page.tsx";
+import { parseThreadsSearch } from "./features/threads/search.ts";
+import { ThreadPage } from "./features/threads/thread-page.tsx";
+import { ThreadsPage } from "./features/threads/threads-page.tsx";
+import { TracePage } from "./features/trace/trace-page.tsx";
 import { parseTracesSearch } from "./features/traces/search.ts";
 import { TracesPage } from "./features/traces/traces-page.tsx";
 
@@ -58,6 +68,13 @@ const workspaceIndexRoute = createRoute({
   component: WorkspaceIndex,
 });
 
+const projectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "projects",
+  validateSearch: parseProjectsSearch,
+  component: ProjectsPage,
+});
+
 const projectRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "p/$projectId",
@@ -84,12 +101,39 @@ const tracesRoute = createRoute({
   component: TracesPage,
 });
 
+const threadsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "threads",
+  validateSearch: parseThreadsSearch,
+  component: ThreadsPage,
+});
+
+const threadRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "threads/$threadId",
+  component: ThreadPage,
+});
+
+const statsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "stats",
+  validateSearch: parseStatsSearch,
+  component: StatsPage,
+});
+
+const feedbackRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "feedback",
+  validateSearch: parseFeedbackSearch,
+  component: FeedbackPage,
+});
+
 const traceRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "traces/$traceId",
   validateSearch: (search: Record<string, unknown>): { step?: string } =>
     typeof search.step === "string" ? { step: search.step } : {},
-  component: () => <NotBuiltPage title="Trace" />,
+  component: TracePage,
 });
 
 const settingsIndexRoute = createRoute({
@@ -150,14 +194,8 @@ const routeTree = rootRoute.addChildren([
   signInRoute,
   workspaceRoute.addChildren([
     workspaceIndexRoute,
-    notBuilt(workspaceRoute, "projects", "Projects"),
-    projectRoute.addChildren([
-      tracesRoute,
-      notBuilt(projectRoute, "threads", "Threads"),
-      notBuilt(projectRoute, "threads/$threadId", "Thread"),
-      notBuilt(projectRoute, "stats", "Stats"),
-      notBuilt(projectRoute, "feedback", "Feedback"),
-    ]),
+    projectsRoute,
+    projectRoute.addChildren([tracesRoute, threadsRoute, threadRoute, statsRoute, feedbackRoute]),
     traceRoute,
     notBuilt(workspaceRoute, "datasets", "Datasets"),
     notBuilt(workspaceRoute, "datasets/$datasetId", "Dataset"),

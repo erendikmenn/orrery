@@ -196,6 +196,58 @@ describe("a row that opens something", () => {
   beforeEach(() => onOpen.mockClear());
   afterEach(() => vi.restoreAllMocks());
 
+  it("draws the row's ring for its opener, and leaves another link its own", () => {
+    renderTable(items(1), { columns: LINKED });
+    const row = bodyRows()[0] as HTMLElement;
+    expect(row.className).toContain("has-[.row-opener:focus-visible]:outline-2");
+    expect(row.className).not.toContain("has-[a:focus-visible]");
+  });
+
+  it("presses a row's button from its other values, when the row opens by a button", () => {
+    const pressed = vi.fn<() => void>();
+    const buttonColumns: DataColumn<Item>[] = [
+      {
+        id: "name",
+        header: "Name",
+        opensRow: true,
+        cell: (item) => (
+          <button type="button" className={ROW_LINK} onClick={pressed}>
+            {item.name}
+          </button>
+        ),
+      },
+      { id: "tokens", header: "Tokens", cell: (item) => <span>{item.tokens}</span> },
+    ];
+    renderTable(items(1), { columns: buttonColumns });
+    fireEvent.click(screen.getByText("0"));
+    expect(pressed).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not press anything when a row has no opener", () => {
+    const followed = vi.fn<() => void>();
+    const noOpener: DataColumn<Item>[] = [
+      {
+        id: "name",
+        header: "Name",
+        cell: (item) => (
+          <a
+            href="#x"
+            onClick={(event) => {
+              event.preventDefault();
+              followed();
+            }}
+          >
+            {item.name}
+          </a>
+        ),
+      },
+      { id: "tokens", header: "Tokens", cell: (item) => <span>{item.tokens}</span> },
+    ];
+    renderTable(items(1), { columns: noOpener });
+    fireEvent.click(screen.getByText("0"));
+    expect(followed).not.toHaveBeenCalled();
+  });
+
   it("lifts other values above the stretched link, for their tooltip and selection", () => {
     renderTable(items(1), { columns: LINKED });
 
@@ -221,6 +273,28 @@ describe("a row that opens something", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a click on a button in the row to that button", () => {
+    const pressed = vi.fn<() => void>();
+    const withButton: DataColumn<Item>[] = [
+      ...LINKED,
+      {
+        id: "act",
+        header: "Act",
+        cell: () => (
+          <button type="button" onClick={pressed}>
+            Do
+          </button>
+        ),
+      },
+    ];
+    renderTable(items(1), { columns: withButton });
+
+    fireEvent.click(screen.getByRole("button", { name: "Do" }));
+
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("does not open when the click ends a text selection", () => {
     vi.spyOn(window, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
     renderTable(items(1), { columns: LINKED });
@@ -236,6 +310,23 @@ describe("a row that opens something", () => {
     fireEvent.click(screen.getByRole("cell", { name: "Item 0" }));
 
     expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("a table with nothing focusable in its rows", () => {
+  it("lets the keyboard into its wrapper, named, so the rows can be scrolled", () => {
+    renderTable(items(3), { scrollable: true });
+    const region = screen.getByRole("group", { name: "Items, scrollable" });
+    expect(region.tabIndex).toBe(0);
+    expect(region.contains(screen.getByRole("table"))).toBe(true);
+  });
+
+  it("adds no stop to a table whose rows have links", () => {
+    renderTable(items(3));
+    expect(screen.queryByRole("group")).toBeNull();
+    expect((screen.getByRole("table").parentElement as HTMLElement).hasAttribute("tabindex")).toBe(
+      false,
+    );
   });
 });
 

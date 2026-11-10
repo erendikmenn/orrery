@@ -1,9 +1,10 @@
 // The lines of a value are a labelled group, and no HTML element is that without being a form.
 // oxlint-disable jsx-a11y/prefer-tag-over-role
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, useMemo, useState } from "react";
+import { type CSSProperties, useCallback, useMemo, useRef, useState } from "react";
 
 import { type JsonLine, initialFolds, visibleLines } from "../api/json-lossless.ts";
+import { rangeKeeping } from "./range-keeping.ts";
 
 const INDENT_PX = 14;
 /** A plain list up to this many lines, so the browser's find works on an ordinary value. */
@@ -116,9 +117,15 @@ function VirtualLines({
   label,
 }: { shown: number[]; lines: JsonLine[]; label: string } & Folding) {
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
+  // Folding moves lines to new positions, and a line's measured height goes with the line.
+  const lineAt = useCallback((position: number) => shown[position] as number, [shown]);
+  /** The line holding the focus, which stays in the page however far the view scrolls. */
+  const focusHeld = useRef<number | null>(null);
   // oxlint-disable-next-line react/incompatible-library -- no React Compiler in this build
   const virtualizer = useVirtualizer({
     count: shown.length,
+    getItemKey: lineAt,
+    rangeExtractor: (range) => rangeKeeping(range, focusHeld.current ?? undefined),
     getScrollElement: () => scrollElement,
     estimateSize: () => ESTIMATED_LINE_PX,
     overscan: OVERSCAN,
@@ -126,6 +133,7 @@ function VirtualLines({
     measureElement: (element) => element.getBoundingClientRect().height || ESTIMATED_LINE_PX,
   });
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- these only note where the focus is
     <div
       ref={setScrollElement}
       role="group"
@@ -134,6 +142,15 @@ function VirtualLines({
       // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={0}
       className={SCROLLER}
+      onFocus={(event) => {
+        const position = event.target.closest("[data-index]")?.getAttribute("data-index");
+        focusHeld.current = position ? Number(position) : null;
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          focusHeld.current = null;
+        }
+      }}
     >
       <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {

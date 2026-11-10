@@ -150,7 +150,7 @@ the SDKs reach it, end-to-end tests.
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check`, `evaluate_run` and `run_experiment_target` | Built |
 | The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
 | The worker's `run_experiment_target` (chat templates through the proxy, pinned examples, target trace and reference example) | Built |
-| UI and serving its assets from the binary | In progress: the binary serves the UI at `/` in the `all` and `api` roles, and [docs/ui.md](ui.md) says which screens are built |
+| UI and serving its assets from the binary | In progress: the binary serves the UI at `/` in the `all` and `api` roles, and the shell, Traces, Projects, Trace detail (tree, waterfall, step detail and feedback), Threads, Stats and Feedback are built; [docs/ui.md](ui.md) has the full list |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
 ## 3. System overview
@@ -1768,9 +1768,9 @@ screens, states, and where it differs from this section (its section 11).
   so every view is a shareable link. Server state lives in TanStack Query with
   cursor pagination.
 - **Trace view:** the API returns a payload-free skeleton. The tree is built in
-  a Web Worker for large traces; tree rows are virtualized; the waterfall bars
-  are drawn on a canvas so traces with tens of thousands of runs stay
-  responsive. Payloads load per run on demand; large JSON is parsed off the
+  a Web Worker for large traces; tree rows are virtualized, and each waterfall
+  bar sits in its row, which stays smooth on a synthetic 50,000-run trace
+  ([docs/ui.md](ui.md) section 11). Payloads load per run on demand; large JSON is parsed off the
   main thread and shown as a lazily expanded viewer.
 - **Live data:** polling for open traces in v1; server-sent events later
   ([section 16.1](#161-ai-workers-and-multi-agent-traces)).
@@ -1792,7 +1792,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical runs and feedback from requests of both protocols and feedback changes of both APIs (built; project tombstones join the test with that feature) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | The worker's settings, API client, LLM adapter, lease loop (against a fake orrery on `httpx.MockTransport`: completion, failures, lost leases, shutdown, backoff, logs without secrets) and registry; schema validation and the code-evaluator subprocess with their job kinds | `just test` |
 | UI | vitest component tests of whole screens against a fetch typed by the contract | `just test` |
-| UI end-to-end | The release binary serving its embedded UI, in local mode and with API keys, on a compose project of its own; runs sent through the real `langsmith` SDK; headless Chromium driving sign-in, workspace and project switch, the traces list, search, filters, a refused filter, sort, paging, theme and phone width, workspace settings (rename, a new workspace, a key shown once, revoking the key in use, a provider credential added, tested against a provider local to the test, rotated and deleted with its key never back in the page, feedback keys, model prices with a pattern the server refuses, and a queued job listed, filtered, cancelled and retried on its page; keyboard only and phone width), every admin screen at desktop and phone width in both themes with its empty state, a job in each state through a worker token, and the served headers, caching and fonts. No model call | `just ui-e2e` (`scripts/ui-e2e.sh`), not in CI yet |
+| UI end-to-end | The release binary serving its embedded UI, in local mode and with API keys, on a compose project of its own; runs sent through the real `langsmith` SDK; headless Chromium driving sign-in, workspace and project switch, the traces list, search, filters, a refused filter, sort, paging, theme and phone width, the Projects and Threads screens by keyboard at 360 px in both themes, workspace settings (rename, a new workspace, a key shown once, revoking the key in use, a provider credential added, tested against a provider local to the test, rotated and deleted with its key never back in the page, feedback keys, model prices with a pattern the server refuses, and a queued job listed, filtered, cancelled and retried on its page; keyboard only and phone width), every admin screen at desktop and phone width in both themes with its empty state, a job in each state through a worker token, and the served headers, caching and fonts. No model call | `just ui-e2e` (`scripts/ui-e2e.sh`), not in CI yet |
 | End-to-end | A freshly built `orrery --role all` supervising the real `orrery-worker`, and a second process with API keys on the same stores; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` and `aevaluate()` with a client-side LLM judge; with an orrery-side judge), native runner experiments, authenticated attachment evaluation and annotation reviews through both SDKs; and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); a provider credential stored through the API whose connection test runs as a job leased by the worker, through the LLM proxy, with its usage recorded and its token bucket corrected; real LLM calls through the shared provider chain | `just e2e`, CI `e2e` |
 
 - LLM tests must use the ordered OpenAI → Anthropic → OpenRouter provider

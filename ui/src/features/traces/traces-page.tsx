@@ -1,26 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
-import { ApiError } from "../../api/errors.ts";
-import { workspaceKey } from "../../api/query-client.ts";
+import { ApiError, isNotFound } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
 import { DataTable, type DataColumn, ROW_LINK } from "../../design/data-table.tsx";
 import { formatCost, formatDuration, formatTokens } from "../../design/format.ts";
 import { PageHeader } from "../../design/page-header.tsx";
+import { SearchBox } from "../../design/search-box.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { StatusText } from "../../design/status-text.tsx";
 import { TimeRange, type TimeRangeValue } from "../../design/time-range.tsx";
-import { useDebounced } from "../../design/use-debounced.ts";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { FiltersPanel } from "./filters-panel.tsx";
 import {
@@ -33,11 +24,10 @@ import {
   withoutFilters,
 } from "./search.ts";
 import { type TraceRow, rowHasAttention } from "./trace-row.ts";
-import { useRuns } from "./use-runs.ts";
+import { projectKey, useRuns } from "./use-runs.ts";
 
 const GRID = "minmax(180px, 2fr) 90px 100px 90px 80px 80px";
 const MIN_WIDTH = 640;
-const SEARCH_DELAY_MS = 300;
 
 const FROM = "/w/$workspaceId/p/$projectId/traces";
 
@@ -107,46 +97,6 @@ function columnsFor(workspaceId: string, runsView: boolean): DataColumn<TraceRow
 
 const getRowId = (row: TraceRow) => row.id;
 
-function SearchBox({
-  value,
-  onSearch,
-}: {
-  value: string | undefined;
-  onSearch: (text: string | undefined) => void;
-}) {
-  const [text, setText] = useState(value ?? "");
-  const settled = useDebounced(text.trim(), SEARCH_DELAY_MS);
-  const sent = useRef(value ?? "");
-
-  useEffect(() => {
-    if (settled !== sent.current) {
-      sent.current = settled;
-      onSearch(settled || undefined);
-    }
-  }, [settled, onSearch]);
-
-  // The URL can change from elsewhere: Clear filters, or the back button.
-  useEffect(() => {
-    if ((value ?? "") !== sent.current) {
-      sent.current = value ?? "";
-      setText(value ?? "");
-    }
-  }, [value]);
-
-  return (
-    <label className="ml-auto flex min-w-45 flex-[0_1_280px] items-center">
-      <span className="sr-only">Search traces</span>
-      <input
-        type="search"
-        placeholder="Search traces"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        className="h-11 w-full rounded-md border border-muted bg-panel px-3 text-ink"
-      />
-    </label>
-  );
-}
-
 function SendTraces({ projectName }: { projectName: string }) {
   const { origin } = window.location;
   return (
@@ -169,30 +119,35 @@ function SendTraces({ projectName }: { projectName: string }) {
   );
 }
 
-function NothingHere({
-  search,
-  workspaceId,
-  projectId,
-  now,
-  onClear,
-  onWiden,
-}: {
-  search: TracesSearch;
-  workspaceId: string;
-  projectId: string;
-  now: number;
-  onClear: () => void;
-  onWiden: () => void;
-}) {
-  const project = useQuery({
-    queryKey: workspaceKey(workspaceId, "project", projectId),
+function useProject(workspaceId: string, projectId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: projectKey(workspaceId, projectId),
     queryFn: ({ signal }) =>
       inWorkspace(workspaceId).get("/projects/{project_id}", {
         path: { project_id: projectId },
         signal,
       }),
+    enabled,
   });
+}
 
+function NothingHere({
+  search,
+  project,
+  now,
+  onClear,
+  onWiden,
+}: {
+  search: TracesSearch;
+  project: ReturnType<typeof useProject>;
+  now: number;
+  onClear: () => void;
+  onWiden: () => void;
+}) {
+  // Waits even when filtered: a project that does not exist has no filters to clear.
+  if (project.isPending) {
+    return <StateView kind="loading" />;
+  }
   if (isNarrowed(search)) {
     return (
       <StateView kind="empty" title="Nothing matches these filters">
@@ -201,9 +156,6 @@ function NothingHere({
         </Button>
       </StateView>
     );
-  }
-  if (project.isPending) {
-    return <StateView kind="loading" />;
   }
   if (project.isError) {
     return <StateView kind="error" error={project.error} onRetry={() => project.refetch()} />;
@@ -311,16 +263,24 @@ export function TracesPage() {
   const activeFilters = panelFilterCount(search);
   const pagesLoaded = runs.data?.pages.length ?? 0;
   const hasRows = rows.length > 0;
+  // The run query answers an empty page for an unknown project and refuses an id that is
+  // not a UUID, where getProject answers 404: only that read tells.
+  const projectRefused = refusedField?.startsWith("project_ids") === true;
+  const listEmpty =
+    !hasRows && !runs.isPending && !runs.isPlaceholderData && (!runs.isError || projectRefused);
+  const project = useProject(workspaceId, projectId, listEmpty);
+  const projectGone = isNotFound(project.error);
+  const countKnown = hasRows || (runs.isSuccess && !project.isPending && !projectGone);
 
   return (
     <>
       <PageHeader title={runsView ? "Runs" : "Traces"}>
-        <SearchBox value={search.q} onSearch={onSearch} />
+        <SearchBox label="Search traces" value={search.q} onSearch={onSearch} />
       </PageHeader>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 text-muted">
         {/* Always there: a live region only speaks when text changes inside it. */}
-        <output>
-          {runs.isSuccess || hasRows ? (
+        <output className="empty:-mr-3">
+          {countKnown ? (
             <>
               <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
               {runs.hasNextPage ? ", more to load" : ""}
@@ -355,6 +315,7 @@ export function TracesPage() {
         </Button>
         <TimeRange
           value={{ range: search.range ?? "24h", from: search.from, to: search.to }}
+          showing={runs.data?.pages[0]?.window}
           onChange={applyRange}
         />
         {pagesLoaded > 1 || runs.isFetchNextPageError ? (
@@ -396,7 +357,9 @@ export function TracesPage() {
             tableRef={tableElement}
           />
         </ReadAt>
-      ) : runs.isPending || runs.isPlaceholderData ? (
+      ) : projectGone ? (
+        <StateView kind="error" error={project.error} />
+      ) : runs.isPending || runs.isPlaceholderData || (projectRefused && project.isPending) ? (
         <StateView kind="loading" />
       ) : runs.isError ? (
         refusal && filtersShown ? null : (
@@ -405,8 +368,7 @@ export function TracesPage() {
       ) : (
         <NothingHere
           search={search}
-          workspaceId={workspaceId}
-          projectId={projectId}
+          project={project}
           now={readAt}
           onClear={clearFilters}
           onWiden={widenRange}

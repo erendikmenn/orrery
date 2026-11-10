@@ -63,3 +63,34 @@ export function run(
     ...fields,
   };
 }
+
+type RunSkeleton = components["schemas"]["RunSkeleton"];
+
+export const TRACE_ID = "00000000-0000-4000-8000-0000000000c1";
+
+/** What a trace tree says of a trace whose root arrived. */
+export const ROOTED_TRACE = {
+  head_run_id: TRACE_ID,
+  root_state: "present",
+  remote_parent: false,
+} as const;
+
+let nextStep = 0;
+
+/** One step of a trace tree, starting at the trace's first instant. */
+export function skeleton(fields: Partial<RunSkeleton> = {}): RunSkeleton {
+  nextStep += 1;
+  return {
+    id: `00000000-0000-4000-8000-1${String(nextStep).padStart(11, "0")}`,
+    project_id: PROJECT_ID,
+    name: `step ${nextStep}`,
+    status: "success",
+    start_time: "2026-11-07T11:58:00.000000Z",
+    end_time: "2026-11-07T11:58:01.000000Z",
+    latency_ms: 1000,
+    dotted_order: `step-${nextStep}`,
+    depth: 0,
+    placeholder: false,
+    ...fields,
+  };
+}

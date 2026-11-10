@@ -289,6 +289,182 @@ describe("the count", () => {
   });
 });
 
+describe("a project that does not exist", () => {
+  const missing = {
+    "GET /projects/{project_id}": () => new ApiFailure(404, "not_found", "project not found"),
+  } satisfies FakeRoutes;
+
+  it("shows only that it was not found, with no count beside it", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), missing),
+    );
+
+    expect(await screen.findByText("Not found in this workspace")).toBeDefined();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("says so in a link with filters, which have nothing to clear", async () => {
+    renderApp(
+      `${TRACES}?q=refund&errors=true`,
+      routes(() => page([]), missing),
+    );
+
+    expect(await screen.findByText("Not found in this workspace")).toBeDefined();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("gives no count before the project has answered", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => new Promise<never>(() => {}),
+      }),
+    );
+
+    await waitFor(() => expect(queries(api)).toHaveLength(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(screen.getByText("Loading ...")).toBeDefined();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("says so for an id that is not a UUID, which the run query refuses", async () => {
+    renderApp(
+      TRACES,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "project_ids[0]: UUID parsing failed", {
+            details: { field: "project_ids[0]" },
+          }),
+        missing,
+      ),
+    );
+
+    expect(await screen.findByText("Not found in this workspace")).toBeDefined();
+    expect(screen.queryByText("The request was refused")).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("waits for the project rather than show a refusal it may replace", async () => {
+    renderApp(
+      TRACES,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "project_ids[0]: UUID parsing failed", {
+            details: { field: "project_ids[0]" },
+          }),
+        { "GET /projects/{project_id}": () => new Promise<never>(() => {}) },
+      ),
+    );
+
+    expect(await screen.findByText("Loading ...")).toBeDefined();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  describe("once it has said so", () => {
+    beforeEach(() => useTheClock());
+    afterEach(() => vi.useRealTimers());
+
+    it("stops asking for the list", async () => {
+      const { api } = renderApp(
+        TRACES,
+        routes(() => page([]), missing),
+      );
+      await screen.findByText("Not found in this workspace");
+      const reads = queries(api).length;
+
+      await pollTick();
+      await pollTick();
+      await pollTick();
+
+      expect(queries(api)).toHaveLength(reads);
+    });
+
+    it("keeps saying so when a later read of the list fails", async () => {
+      let failing = false;
+      const { api } = renderApp(
+        TRACES,
+        routes(() => (failing ? new ApiFailure(500, "internal", "ch down") : page([])), missing),
+      );
+      await screen.findByText("Not found in this workspace");
+
+      failing = true;
+      const reads = queries(api).length;
+      // Past the 5 s a page counts as fresh, so the return of the connection reads again.
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(queries(api).length).toBeGreaterThan(reads);
+      expect(screen.getByText("Not found in this workspace")).toBeDefined();
+      expect(screen.queryByText("Something went wrong in orrery")).toBeNull();
+    });
+  });
+
+  it("keeps the count when the project could not be read for another reason", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => new ApiFailure(500, "internal", "the read failed"),
+      }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("the read failed");
+    expect(screen.getByText(/loaded/).textContent).toBe("0 loaded");
+  });
+});
+
+describe("the project read behind the list", () => {
+  /** The shell's own read of the project is the one this page leaves alone. */
+  const projectReads = (api: ReturnType<typeof renderApp>["api"]) =>
+    api.requestsTo("GET /projects/{project_id}").length;
+
+  it("is not made for a list with rows", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    await table();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(projectReads(api)).toBe(1);
+  });
+
+  it("is not made for a list that failed for another reason", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => new ApiFailure(500, "internal", "ch down")),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("ch down");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(projectReads(api)).toBe(1);
+  });
+
+  it("does not hide that filters matched nothing when it fails", async () => {
+    renderApp(
+      `${TRACES}?q=refund`,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => new ApiFailure(500, "internal", "the read failed"),
+      }),
+    );
+
+    expect(await screen.findByText("Nothing matches these filters")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("search and filters", () => {
   it("searches after typing stops, and keeps it in the URL", async () => {
     const { api, router } = renderApp(
@@ -622,6 +798,69 @@ describe("the view, sort and range", () => {
     expect(screen.getByLabelText<HTMLInputElement>("To").value).toBe("2026-11-02T13:00");
   });
 
+  describe("opening Custom", () => {
+    beforeEach(() => {
+      useTheClock();
+      vi.setSystemTime(new Date("2026-11-07T12:00:30.000Z"));
+      vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-180);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    const fields = () => ({
+      from: screen.getByLabelText<HTMLInputElement>("From").value,
+      to: screen.getByLabelText<HTMLInputElement>("To").value,
+    });
+
+    it("fills From and To with the window the list is showing", async () => {
+      renderApp(
+        `${TRACES}?range=7d`,
+        routes(() => page([run()])),
+      );
+
+      fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "custom" } });
+
+      expect(fields()).toEqual({ from: "2026-10-31T15:00", to: "2026-11-07T15:00" });
+    });
+
+    it("fills them with the default window for a custom link without both ends", async () => {
+      renderApp(
+        `${TRACES}?range=custom&from=2026-11-01T10:00:00.000Z`,
+        routes(() => page([run()])),
+      );
+
+      await screen.findByLabelText("From");
+
+      expect(fields()).toEqual({ from: "2026-11-06T15:00", to: "2026-11-07T15:00" });
+    });
+
+    it("fills them from the list's own window once the list has stopped polling", async () => {
+      renderApp(TRACES, routes(paged(2)));
+      await scrollToEnd();
+      await screen.findByRole("button", { name: "Refresh" });
+
+      await act(() => vi.advanceTimersByTimeAsync(2 * 3_600_000));
+      fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+
+      expect(fields()).toEqual({ from: "2026-11-06T15:00", to: "2026-11-07T15:00" });
+    });
+
+    it("does not move the fields while the list polls behind them", async () => {
+      const { api } = renderApp(
+        TRACES,
+        routes(() => page([run()])),
+      );
+      await table();
+      fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+      const opened = fields();
+      const read = queries(api).length;
+
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+
+      expect(queries(api).length).toBeGreaterThan(read);
+      expect(fields()).toEqual(opened);
+    });
+  });
+
   it("refuses a custom range that ends before it starts", async () => {
     const { api } = renderApp(
       TRACES,
@@ -716,6 +955,23 @@ describe("empty", () => {
       `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
       routes(() => page([])),
     );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show 30 days" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
+    expect(screen.queryByLabelText("From")).toBeNull();
+  });
+
+  it("shows 30 d after Show 30 days when Custom was picked and applied on 30 days", async () => {
+    const { router } = renderApp(
+      `${TRACES}?range=30d`,
+      routes(() => page([])),
+    );
+    fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01T10:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-02T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Show 30 days" }));
 

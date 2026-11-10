@@ -223,6 +223,15 @@ async function openPage(origin, options = {}) {
     colorScheme: "light",
     ...options,
   });
+  // A violation of the content security policy is an event in the page, whatever the console
+  // says of it; this logs it in the words the listener below looks for.
+  await context.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      console.error(
+        `content security policy: ${event.effectiveDirective} blocked ${event.blockedURI}`,
+      );
+    });
+  });
   const page = await context.newPage();
   const problems = [];
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
@@ -245,6 +254,25 @@ async function closePage(page) {
   const problems = page.problems;
   await page.context().close();
   assert.deepEqual(problems, []);
+}
+
+/**
+ * The window cannot scroll sideways by itself: the frame is overflow-hidden and `main`
+ * is what scrolls, so a page wider than the screen shows up there.
+ */
+async function assertNoSidewaysScroll(page, where = "") {
+  const place = where ? `${where}: ` : "";
+  const widths = await page.evaluate(() => {
+    const main = document.querySelector("main");
+    return {
+      document: document.documentElement.scrollWidth,
+      window: window.innerWidth,
+      mainContent: main.scrollWidth,
+      main: main.clientWidth,
+    };
+  });
+  assert.equal(widths.document, widths.window, `${place}the document must not scroll sideways`);
+  assert.equal(widths.mainContent, widths.main, `${place}main must not scroll sideways`);
 }
 
 const traces = (page) => page.getByRole("table", { name: "Traces" });
@@ -475,6 +503,19 @@ test("a filter the server refuses shows its reason in the panel", { skip }, asyn
   await closePage(page);
 });
 
+test("a project id that is not a UUID reads as not found, at the gutter", { skip }, async () => {
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  await page.goto(`${endpoint}/w/${first.id}/p/not-a-uuid/traces?errors=true`);
+  await page.getByText("Not found in this workspace").waitFor();
+  assert.equal(await loaded(page).textContent(), "");
+  const errorsOnly = await page.getByRole("button", { name: "Errors only" }).boundingBox();
+  const range = await page.locator("main label").filter({ hasText: "Range" }).boundingBox();
+  assert.equal(errorsOnly.x, range.x);
+  await shot(page, "project-not-found");
+  await closePage(page);
+});
+
 test("the theme changes, stays, and the fonts come from this origin", { skip }, async () => {
   const page = await openMain();
   await until(() => page.evaluate(() => document.fonts.check('13px "Inter"')), "Inter is loaded");
@@ -530,25 +571,11 @@ test(
     await page.getByRole("link", { name: "Settings" }).waitFor();
     await shot(page, "phone-menu");
     await page.getByRole("button", { name: "Menu" }).click();
-    const widths = await page.evaluate(() => ({
-      page: document.documentElement.scrollWidth,
-      window: window.innerWidth,
-    }));
-    assert.equal(widths.page, widths.window);
+    await assertNoSidewaysScroll(page);
     await shot(page, "phone-traces");
     await closePage(page);
   },
 );
-
-/** Asserts the page itself does not scroll sideways, whatever a table or dialog does. */
-async function assertNoSidewaysScroll(page, where) {
-  const widths = await page.evaluate(() => ({
-    page: document.documentElement.scrollWidth,
-    window: window.innerWidth,
-  }));
-  assert.equal(widths.page, widths.window, `${where}: the page scrolls sideways`);
-  await assertFits(page.locator("main"), where);
-}
 
 /** That nothing inside an element makes it scroll sideways. */
 async function assertFits(locator, where) {
@@ -1500,6 +1527,467 @@ test("a key created in Settings signs in, and revoking it signs out", { skip }, 
   await closePage(page);
 });
 
+test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const wide = assertNoSidewaysScroll;
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focused = (page) => page.evaluate(() => document.activeElement?.textContent?.trim());
+  const focusedName = (page) => page.evaluate(() => document.activeElement?.getAttribute("name"));
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const name = `kb-${theme}-${suffix}`;
+    const renamed = `${name}-renamed`;
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    await page.goto(`${endpoint}/w/${first.id}/projects`);
+    const table = page.getByRole("table", { name: "Projects" });
+    await table.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await wide(page);
+
+    // The check can fail: something wider than the screen inside main is caught.
+    await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.id = "too-wide";
+      probe.style.width = "2000px";
+      probe.style.height = "1px";
+      document.querySelector("main").append(probe);
+    });
+    await assert.rejects(wide(page), /main must not scroll sideways/);
+    await page.evaluate(() => document.getElementById("too-wide").remove());
+
+    // A touch target, at the shortest label a row has.
+    const rowEdit = await page.getByRole("button", { name: /^Edit / }).first().boundingBox();
+    assert.ok(rowEdit.width >= 44 && rowEdit.height >= 44, JSON.stringify(rowEdit));
+
+    // In a hovered row the fill of the button is the row's own, so its text has to change.
+    const hovered = page.getByRole("button", { name: /^Edit / }).first();
+    const colour = () => hovered.evaluate((element) => getComputedStyle(element).color);
+    const resting = await colour();
+    await hovered.hover();
+    assert.notEqual(await colour(), resting, "the button under the pointer shows it");
+    await page.mouse.move(0, 0);
+
+    // Tab to New project, with a ring on what the keyboard reached.
+    for (let presses = 0; presses < 40 && (await focused(page)) !== "New project"; presses += 1) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await focused(page), "New project");
+    assert.equal(await focusRing(page), "solid 2px");
+
+    // Create.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focusedName(page)) === "name", "New project focuses Name");
+    await page.keyboard.type(name);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("made by keyboard");
+    await page.keyboard.press("Tab");
+    assert.equal(await focused(page), "Create project");
+    await page.keyboard.press("Enter");
+    await table.getByRole("link", { name, exact: true }).waitFor();
+    await until(async () => (await focused(page)) === "New project", "focus returns");
+    await wide(page);
+
+    // A taken name is marked on the field.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focusedName(page)) === "name", "the form opens again");
+    await page.keyboard.type(mainProject);
+    await page.keyboard.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "has this name" }).waitFor();
+    assert.equal(await page.locator('input[name="name"]').getAttribute("aria-invalid"), "true");
+    await shot(page, `projects-${theme}-name-taken`);
+    await page.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Enter");
+
+    // Rename, from the row's own button, which scrolls into view inside the table.
+    const edit = page.getByRole("button", { name: `Edit ${name}`, exact: true });
+    await edit.focus();
+    assert.equal(await focusRing(page), "solid 2px");
+    await wide(page);
+    await page.keyboard.press("Enter");
+    await until(async () => (await focusedName(page)) === "name", "Edit focuses Name");
+    await page.keyboard.press("Control+A");
+    await page.keyboard.type(renamed);
+    await page.keyboard.press("Enter");
+    await table.getByRole("link", { name: renamed, exact: true }).waitFor();
+    await shot(page, `projects-${theme}`);
+
+    // Delete: the words of the contract, and the safe default.
+    const remove = page.getByRole("button", { name: `Delete ${renamed}`, exact: true });
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("region", { name: `Delete ${renamed}?` });
+    await panel.waitFor();
+    assert.match(await panel.textContent(), /stay readable by run and trace id/);
+    assert.equal(await focused(page), "Cancel");
+    await wide(page);
+    await shot(page, `projects-${theme}-delete`);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(page), "Delete project");
+    await page.keyboard.press("Enter");
+    await until(
+      async () => (await table.getByRole("link", { name: renamed, exact: true }).count()) === 0,
+      "the project leaves the list at once",
+    );
+    await until(async () => (await focused(page)) === "New project", "focus moves away");
+    await closePage(page);
+  }
+});
+
+test("a project write that fails keeps the keyboard where it was", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+  const failure = {
+    status: 500,
+    contentType: "application/json",
+    headers: { "x-request-id": "req-e2e" },
+    body: JSON.stringify({ error: { code: "internal", message: "injected" } }),
+  };
+  // It takes a moment, as a real write does: Chromium drops the focus of a disabled
+  // control at the next frame, so an instant answer would hide that.
+  const writesFail = async (route) => {
+    if (route.request().method() !== "POST" && route.request().method() !== "DELETE") {
+      return route.continue();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return route.fulfill(failure);
+  };
+  await page.route("**/api/v1/projects", writesFail);
+  await page.route("**/api/v1/projects/*", writesFail);
+  const focused = () => page.evaluate(() => document.activeElement?.textContent?.trim());
+  const focusRing = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const alert = page.getByRole("alert").filter({ hasText: "Something went wrong in orrery" });
+  const sending = page.getByText("Sending ...");
+  const whileSending = async (label) => {
+    await sending.waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await focused(), label);
+  };
+  const failsWithFocusOn = async (label) => {
+    await page.keyboard.press("Enter");
+    await whileSending(label);
+    await alert.waitFor();
+    assert.equal(await focused(), label);
+    assert.equal(await focusRing(), "solid 2px");
+    await page.getByRole("button", { name: "Try again" }).focus();
+    await page.keyboard.press("Enter");
+    await whileSending(label);
+    await alert.waitFor();
+    assert.equal(await focused(), label);
+    assert.equal(await focusRing(), "solid 2px");
+  };
+
+  await page.goto(`${endpoint}/w/${first.id}/projects`);
+  const table = page.getByRole("table", { name: "Projects" });
+  await table.waitFor();
+
+  await page.getByRole("button", { name: "New project" }).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(`will-fail-${suffix}`);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await focused(), "Create project");
+  await failsWithFocusOn("Create project");
+  await page.getByRole("button", { name: "Cancel" }).focus();
+  await page.keyboard.press("Enter");
+
+  await page.getByRole("button", { name: /^Delete / }).first().focus();
+  await page.keyboard.press("Enter");
+  await until(async () => (await focused()) === "Cancel", "Delete focuses Cancel");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await focused(), "Delete project");
+  await failsWithFocusOn("Delete project");
+  await closePage(page);
+});
+
+const stepsGrid = (page) => page.getByRole("treegrid", { name: "Steps" });
+const stepNamed = (page, name) =>
+  stepsGrid(page)
+    .getByRole("row")
+    .filter({ has: page.getByRole("link", { name, exact: true }) });
+const detailPanel = (page) => page.getByRole("complementary", { name: "Step detail" });
+
+/** Opens a trace of the main project the way a reader does: from its row in the list. */
+async function openTraceRow(page, name) {
+  await rowNamed(page, name).getByRole("link", { name, exact: true }).click();
+  await stepsGrid(page).waitFor();
+}
+
+test("a trace opens from the list with its tree, its detail and a worker", { skip }, async () => {
+  const page = await openMain();
+  await openTraceRow(page, "with-needle");
+
+  await page.getByRole("heading", { level: 1, name: "with-needle" }).waitFor();
+  await stepNamed(page, "needle-child").waitFor();
+  await page.getByRole("link", { name: "All traces" }).waitFor();
+  assert.match(await page.locator("main header").textContent(), /3,118 tokens/);
+
+  // The root is the first real run, so the panel opens on it, and its payload comes through
+  // the worker: the content security policy must let that run.
+  const panel = detailPanel(page);
+  await panel.getByRole("heading", { level: 2, name: "with-needle" }).waitFor();
+  await panel.getByRole("group", { name: "Input" }).filter({ hasText: needle }).waitFor();
+  await until(async () => page.workers().length > 0, "a Web Worker decodes the run");
+
+  await stepNamed(page, "needle-child").getByRole("link", { name: "needle-child" }).click();
+  await panel.getByRole("heading", { level: 2, name: "needle-child" }).waitFor();
+  await until(async () => /[?&]step=/.test(page.url()), "the URL names the step");
+  await shot(page, "trace-tree-detail-paper");
+  await closePage(page);
+});
+
+test("a failed trace says what failed and where", { skip }, async () => {
+  const page = await openMain();
+  await openTraceRow(page, "failing-0");
+
+  await page.locator("main header").getByText("1 step failed").waitFor();
+  const panel = detailPanel(page);
+  await panel.getByText("deliberate failure").waitFor();
+  assert.match(await stepNamed(page, "failing-0").textContent(), /error/);
+  await shot(page, "trace-failed-paper");
+  await closePage(page);
+});
+
+test("an open trace reads running, and is polled while it is open", { skip }, async () => {
+  const page = await openMain();
+  await openTraceRow(page, "still-open");
+
+  const row = stepNamed(page, "still-open");
+  assert.match(await row.textContent(), /running/);
+  const panel = detailPanel(page);
+  await panel.getByText("No output yet").waitFor();
+  await panel.getByText(/Last event/).waitFor();
+
+  const reads = [];
+  page.on("request", (request) => {
+    if (/\/api\/v1\/traces\//.test(request.url())) {
+      reads.push(request.url());
+    }
+  });
+  await until(async () => reads.length >= 2, "the tree is polled", 10_000);
+  await closePage(page);
+});
+
+test("the trace screen by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focusedStep = (page) =>
+    page.evaluate(() => document.activeElement?.getAttribute?.("data-step") ?? null);
+  const focusedName = (page) =>
+    page.evaluate(() => document.activeElement?.querySelector("a")?.textContent ?? null);
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    await page.goto(`${endpoint}/w/${first.id}/p/${mainProjectId}/traces`);
+    await traces(page).waitFor();
+    await openTraceRow(page, "with-needle");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await assertNoSidewaysScroll(page);
+
+    // Tab reaches a step row, with a ring on it.
+    for (let presses = 0; presses < 50 && (await focusedStep(page)) === null; presses += 1) {
+      await page.keyboard.press("Tab");
+    }
+    assert.ok(await focusedStep(page), "Tab reaches a step of the tree");
+    assert.equal(await focusRing(page), "solid 2px");
+
+    // Right on an open row moves to the child, Left returns, Left again collapses.
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focusedName(page), "needle-child");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await focusedName(page), "with-needle");
+    await page.keyboard.press("ArrowLeft");
+    await until(
+      async () =>
+        (await stepNamed(page, "with-needle").getAttribute("aria-expanded")) === "false",
+      "Left collapses",
+    );
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focusedName(page), "needle-child");
+
+    // Enter selects, and the URL follows.
+    await page.keyboard.press("Enter");
+    await detailPanel(page).getByRole("heading", { level: 2, name: "needle-child" }).waitFor();
+    assert.match(page.url(), /[?&]step=/);
+
+    // More opens by keyboard, and what it holds stays inside the width of the screen.
+    const more = detailPanel(page).getByText("More", { exact: true });
+    await more.focus();
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await detailPanel(page).getByText("Identifiers").waitFor();
+    await assertNoSidewaysScroll(page);
+    await shot(page, `trace-phone-${theme}`);
+    await closePage(page);
+  }
+});
+
+test("a trace of fifty thousand steps stays usable", { skip }, async () => {
+  const page = await openPage(endpoint);
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const traceId = randomUUID();
+  const start = Date.parse("2026-11-07T11:58:00Z");
+  const runs = Array.from({ length: 50_000 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    project_id: mainProjectId,
+    name: `step-${index}`,
+    status: "success",
+    start_time: new Date(start + index).toISOString(),
+    end_time: new Date(start + index + 50).toISOString(),
+    latency_ms: 50,
+    dotted_order: `${index}`,
+    depth: index === 0 ? 0 : 1,
+    placeholder: false,
+  }));
+  const tree = {
+    trace_id: traceId,
+    runs,
+    run_count: 61_000,
+    start_time: runs[0].start_time,
+    end_time: runs.at(-1).end_time,
+  };
+  await page.route(`**/api/v1/traces/${traceId}`, (route) => route.fulfill({ json: tree }));
+
+  await page.goto(`${endpoint}/w/${first.id}/traces/${traceId}`);
+  await stepNamed(page, "step-0").waitFor();
+  await page.getByText(/First 50,000 of 61,000 steps/).waitFor();
+  assert.ok(page.workers().length > 0, "the row list was prepared in a worker");
+  assert.ok((await stepsGrid(page).locator("[data-step]").count()) < 100);
+
+  // End reaches the last row by keyboard, and only rows around it are in the page.
+  await stepNamed(page, "step-0").focus();
+  await page.keyboard.press("End");
+  await stepNamed(page, "step-49999").waitFor();
+  await until(
+    async () =>
+      (await page.evaluate(() => document.activeElement?.querySelector("a")?.textContent)) ===
+      "step-49999",
+    "focus reaches the last row",
+  );
+  assert.ok((await stepsGrid(page).locator("[data-step]").count()) < 100);
+  await closePage(page);
+});
+
+test(
+  "a long trace keeps the keyboard's row in view, and long names on the page",
+  { skip },
+  async () => {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const traceId = randomUUID();
+    const start = Date.parse("2026-11-07T11:58:00Z");
+    const longName = `agent.${"unbroken_segment.".repeat(6)}end`;
+    const idOf = (index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+    const runs = Array.from({ length: 400 }, (_, index) => ({
+      id: idOf(index),
+      project_id: mainProjectId,
+      name: index === 0 ? longName : `step-${index}`,
+      status: "success",
+      start_time: new Date(start + index).toISOString(),
+      end_time: new Date(start + index + 50).toISOString(),
+      latency_ms: 50,
+      dotted_order: `${index}`,
+      depth: index === 0 ? 0 : 1,
+      placeholder: false,
+    }));
+    const tree = {
+      trace_id: traceId,
+      runs,
+      run_count: runs.length,
+      start_time: runs[0].start_time,
+      end_time: runs.at(-1).end_time,
+    };
+    await page.route(`**/api/v1/traces/${traceId}`, (route) => route.fulfill({ json: tree }));
+    await page.route(`**/api/v1/projects/${mainProjectId}`, async (route) => {
+      const response = await route.fetch();
+      const json = { ...(await response.json()), name: "project_".repeat(30) };
+      await route.fulfill({ response, json });
+    });
+    const url = `${endpoint}/w/${first.id}/traces/${traceId}`;
+
+    /** The row's top and bottom against the part of the scroller not under the column heads. */
+    const placeOf = (selector) =>
+      page.evaluate((target) => {
+        const row = document.querySelector(target).getBoundingClientRect();
+        const scroller = document.querySelector('[role="treegrid"]').parentElement;
+        const heads = document.querySelector('[role="treegrid"] [role="rowgroup"]');
+        const top = heads.getBoundingClientRect().bottom;
+        const bottom = scroller.getBoundingClientRect().top + scroller.clientHeight;
+        return { above: top - row.top, below: row.bottom - bottom };
+      }, selector);
+    const assertWhole = ({ above, below }, what) => {
+      assert.ok(above <= 0.5, `${what}: ${above} px under the heads`);
+      assert.ok(below <= 0.5, `${what}: ${below} px below the view`);
+    };
+
+    await page.goto(url);
+    await stepNamed(page, longName).waitFor();
+    await page.getByText(/^in project_/).waitFor();
+    await assertNoSidewaysScroll(page);
+
+    // Every press along the bottom edge shows the whole of the row and its ring.
+    await stepNamed(page, longName).focus();
+    for (let presses = 0; presses < 12; presses += 1) {
+      await page.keyboard.press("ArrowDown");
+      await until(
+        async () =>
+          (await page.evaluate(() => document.activeElement?.getAttribute("data-step") ?? "")) ===
+          idOf(presses + 1),
+        "focus moves to the next row",
+      );
+      assertWhole(await placeOf("[data-step]:focus"), `row ${presses + 1}`);
+    }
+
+    // PageDown keeps the focus on a row, in view.
+    await page.keyboard.press("PageDown");
+    await page.keyboard.press("PageDown");
+    await until(async () => {
+      const id = await page.evaluate(() => document.activeElement?.getAttribute("data-step"));
+      return id && Number(id.slice(-12)) > 13;
+    }, "PageDown keeps the focus on a row further down");
+    // The focus moves before the scroll has landed, so what must end whole is awaited.
+    await until(async () => {
+      const place = await placeOf("[data-step]:focus");
+      return place.above <= 0.5 && place.below <= 0.5;
+    }, "the row PageDown focused is whole");
+
+    // A deep link opens with the step's row whole.
+    await page.goto(`${url}?step=${idOf(300)}`);
+    await page.locator(`[data-step="${idOf(300)}"]`).waitFor();
+    // Whatever the panel below shows, the tree keeps its height: 55% of this 740 px window.
+    await detailPanel(page).locator("h2, [role=alert]").first().waitFor();
+    assert.equal(
+      await page.evaluate(
+        () => document.querySelector('[role="treegrid"]').parentElement.clientHeight,
+      ),
+      407,
+    );
+    await until(async () => {
+      const place = await placeOf(`[data-step="${idOf(300)}"]`);
+      return place.above <= 0.5 && place.below <= 0.5;
+    }, "the selected step's row is whole");
+    await closePage(page);
+  },
+);
+
 test("signing in takes a good key and refuses a bad one", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
@@ -1551,3 +2039,1022 @@ test("a key refused later returns to sign-in, and back to the same page", { skip
   assert.equal(new URL(page.url()).pathname, before);
   await closePage(page);
 });
+
+async function sendTurn(client, project, threadId, turn) {
+  const startedAt = Date.now() - turn.agoMs;
+  const run = new RunTree({
+    name: turn.name,
+    run_type: "chain",
+    project_name: project,
+    client,
+    tracingEnabled: true,
+    inputs: { question: turn.input },
+    start_time: startedAt,
+    extra: { metadata: { thread_id: threadId } },
+  });
+  await run.postRun();
+  if (!turn.open) {
+    await run.end({ answer: turn.output }, turn.error, startedAt + 200);
+    await run.patchRun();
+  }
+}
+
+test("Threads by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const threadsProject = `ui-threads-${suffix}`;
+  const failedThread = `thr/${suffix} one`;
+  const openThread = `thr-open-${suffix}`;
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+  await sendTurn(client, threadsProject, failedThread, {
+    name: "turn-one",
+    input: "first question",
+    output: "first answer",
+    agoMs: 20_000,
+  });
+  await sendTurn(client, threadsProject, failedThread, {
+    name: "turn-two",
+    input: "second question",
+    output: null,
+    error: "the tool failed",
+    agoMs: 10_000,
+  });
+  await sendTurn(client, threadsProject, openThread, {
+    name: "turn-open",
+    input: "still thinking",
+    open: true,
+    agoMs: 5000,
+  });
+  await client.awaitPendingTraceBatches();
+  const project = await until(
+    () => projectByName(endpoint, first.id, threadsProject),
+    "the threads project is created",
+  );
+  const list = `${endpoint}/w/${first.id}/p/${project.id}/threads`;
+  await until(async () => {
+    const to = new Date(Date.now() + 60_000).toISOString();
+    const from = new Date(Date.now() - 3_600_000).toISOString();
+    const body = { time_range: { from, to } };
+    const threads = await api(endpoint, `/projects/${project.id}/threads/query`, {
+      workspaceId: first.id,
+      body,
+    });
+    const failed = threads.items.find((item) => item.thread_id === failedThread);
+    return threads.items.length === 2 && failed?.turn_count === 2 && failed?.error_count === 1;
+  }, "the threads can be read");
+
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const rowRing = (page) =>
+    page.evaluate(() => {
+      const row = document.activeElement.closest('[role="row"]');
+      const style = getComputedStyle(row);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focusedText = (page) => page.evaluate(() => document.activeElement?.textContent ?? "");
+  const focusedHref = (page) =>
+    page.evaluate(() => document.activeElement?.getAttribute?.("href") ?? "");
+  const pressTabUntil = async (page, check, what) => {
+    for (let presses = 0; presses < 80; presses += 1) {
+      if (await check()) {
+        return;
+      }
+      await page.keyboard.press("Tab");
+    }
+    assert.fail(`Tab did not reach ${what}`);
+  };
+
+  let added = 0;
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    await page.goto(list);
+    const table = page.getByRole("table", { name: "Threads" });
+    await table.getByRole("link").first().waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await assertNoSidewaysScroll(page);
+    assert.equal(await table.getByRole("link").count(), 2);
+    await shot(page, `threads-list-phone-${theme}`);
+
+    // Tab reaches a thread's row link, with the ring on its row, and Enter opens it.
+    const encoded = encodeURIComponent(failedThread);
+    await pressTabUntil(
+      page,
+      async () => (await focusedHref(page)).endsWith(encoded),
+      "the thread's row",
+    );
+    assert.equal(await rowRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { level: 1, name: failedThread }).waitFor();
+    assert.ok(page.url().endsWith(encoded), page.url());
+
+    // The summary, the turns in start order, and the failure in the header.
+    await page.getByText("1 turn failed").waitFor();
+    await page.getByRole("heading", { name: "Turn 1" }).waitFor();
+    await page.getByRole("heading", { name: "Turn 2" }).waitFor();
+    const turnNames = await page
+      .getByRole("list", { name: "Turns" })
+      .getByRole("listitem")
+      .allTextContents();
+    assert.match(turnNames[0], /turn-one/);
+    assert.match(turnNames[1], /turn-two/);
+    assert.match(turnNames[1], /error/);
+    await assertNoSidewaysScroll(page);
+
+    // Add feedback by keyboard alone, and the keyboard returns to the button.
+    await page.keyboard.press("Tab");
+    await pressTabUntil(
+      page,
+      async () => (await focusedText(page)).trim() === "Add feedback",
+      "Add feedback",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await until(
+      async () => (await page.evaluate(() => document.activeElement?.tagName)) === "INPUT",
+      "the form takes the keyboard",
+    );
+    await page.keyboard.type(`helpful-${theme}`);
+    await page.keyboard.press("Enter");
+    added += 1;
+    const feedback = page.getByRole("region", { name: "Feedback" });
+    // It reads twice: as an entry, and in the summary above, which the add re-reads.
+    await feedback.getByText(`helpful-${theme}`).nth(1).waitFor();
+    assert.match(
+      await feedback.getByRole("list").first().textContent(),
+      new RegExp(`helpful-${theme}.*\\(1\\)`),
+    );
+    await until(
+      async () => (await focusedText(page)).trim() === "Add feedback",
+      "the keyboard returns to Add feedback",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    assert.equal(await feedback.getByRole("list").nth(1).getByRole("listitem").count(), added);
+    await assertNoSidewaysScroll(page);
+    await shot(page, `thread-phone-${theme}`);
+
+    // The review queue action opens by keyboard and says there is nothing to pick from.
+    await pressTabUntil(
+      page,
+      async () => (await focusedText(page)).trim() === "Add to review queue",
+      "Add to review queue",
+    );
+    await page.keyboard.press("Enter");
+    await page.getByText("This workspace has no review queues yet.").waitFor();
+    await closePage(page);
+
+    // An open turn reads running, and nothing is called finished.
+    const open = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    await open.goto(`${list}/${encodeURIComponent(openThread)}`);
+    await open.getByRole("heading", { name: "Turn 1" }).waitFor();
+    const turn = await open
+      .getByRole("list", { name: "Turns" })
+      .getByRole("listitem")
+      .first()
+      .textContent();
+    assert.match(turn, /running/);
+    assert.match(turn, /No output yet/);
+    assert.doesNotMatch(await open.locator("main").textContent(), /finished|completed/i);
+    await assertNoSidewaysScroll(open);
+    await closePage(open);
+  }
+});
+
+test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const list = await api(endpoint, "/runs/query", {
+    workspaceId: first.id,
+    body: {
+      project_ids: [mainProjectId],
+      time_range: {
+        from: new Date(Date.now() - 3_600_000).toISOString(),
+        to: new Date(Date.now() + 60_000).toISOString(),
+      },
+      root_only: true,
+      limit: 1,
+    },
+  });
+  const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+  await client.createFeedback(list.items[0].id, "ui-stats-helpful", { score: 1 });
+  await until(async () => {
+    const to = new Date(Date.now() + 60_000).toISOString();
+    const from = new Date(Date.now() - 86_400_000).toISOString();
+    const stats = await api(
+      endpoint,
+      `/projects/${mainProjectId}/stats?from=${from}&to=${to}&interval=1h`,
+      { workspaceId: first.id },
+    );
+    return stats.totals.run_count === ALL_TRACES && stats.feedback_stats["ui-stats-helpful"]?.n > 0;
+  }, "the stats can be read");
+
+  const url = `${endpoint}/w/${first.id}/p/${mainProjectId}/stats`;
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const pressTabUntil = async (page, check, what) => {
+    for (let presses = 0; presses < 40; presses += 1) {
+      if (await check()) {
+        return;
+      }
+      await page.keyboard.press("Tab");
+    }
+    assert.fail(`Tab did not reach ${what}`);
+  };
+
+  for (const [theme, colorScheme, viewport] of [
+    ["paper", "light", { width: 360, height: 740 }],
+    ["night", "dark", { width: 360, height: 740 }],
+  ]) {
+    const page = await openPage(endpoint, { viewport, colorScheme });
+    await page.goto(url);
+    await page.getByRole("heading", { level: 1, name: "Stats" }).waitFor();
+    await page.getByText("Runs", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+
+    const main = page.locator("main");
+    assert.match(await main.textContent(), new RegExp(`Runs${ALL_TRACES}`));
+    assert.match(await main.textContent(), new RegExp(`Errors${FAILED_TRACES}`));
+    assert.equal(await page.locator("figure").count(), 6);
+    assert.equal(await page.getByRole("heading", { name: /Feedback on runs/ }).count(), 1);
+    assert.match(
+      await page.getByRole("table", { name: /Feedback on runs/ }).textContent(),
+      /ui-stats-helpful/,
+    );
+    await assertNoSidewaysScroll(page);
+    await shot(page, `stats-phone-${theme}`);
+    await main.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await shot(page, `stats-phone-bottom-${theme}`);
+    await main.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+
+    // Keyboard alone: Tab reaches the chart reader, with the ring, and arrows read buckets.
+    const slider = page.getByRole("slider", { name: "Read one interval" });
+    await pressTabUntil(
+      page,
+      () => slider.evaluate((node) => node === document.activeElement),
+      "the chart reader",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    // The chart the reader lands on is clear of the sticky figures above it.
+    const figuresBottom = await page
+      .getByText("Point at a chart")
+      .locator("..")
+      .evaluate((node) => node.getBoundingClientRect().bottom);
+    const chartTop = await page
+      .locator("figure")
+      .first()
+      .evaluate((node) => node.getBoundingClientRect().top);
+    assert.ok(chartTop >= figuresBottom - 1, `${chartTop} is under ${figuresBottom}`);
+    await page.keyboard.press("Home");
+    const start = await slider.getAttribute("aria-valuetext");
+    assert.match(start, /runs \d+/);
+    // Reading along the charts never moves them: the figures band keeps one height.
+    const band = page
+      .getByText("first token", { exact: true })
+      .locator("xpath=ancestor::dl/parent::div");
+    const heights = new Set();
+    const buckets = Number(await slider.getAttribute("max")) + 1;
+    for (let step = 0; step < buckets; step += 1) {
+      heights.add(await band.evaluate((node) => Math.round(node.getBoundingClientRect().height)));
+      await page.keyboard.press("ArrowRight");
+    }
+    assert.equal(heights.size, 1, `the reader band changed height: ${[...heights]}`);
+    await page.keyboard.press("End");
+    const end = await slider.getAttribute("aria-valuetext");
+    assert.notEqual(end, start);
+    assert.match(end, /runs \d+/);
+    // The figures stay on screen: they sit above the charts, which the slider scrolls to.
+    const figures = await page.getByText("first token", { exact: true }).boundingBox();
+    assert.ok(figures.y >= 0 && figures.y + figures.height <= 740, JSON.stringify(figures));
+    await shot(page, `stats-reading-phone-${theme}`);
+
+    await pressTabUntil(
+      page,
+      () =>
+        page
+          .getByRole("group", { name: /Feedback on runs in this range, scrollable/ })
+          .evaluate((node) => node === document.activeElement),
+      "the scrollable feedback table",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+
+    await page.evaluate(() => document.querySelector("main h1")?.focus());
+    await page.getByRole("button", { name: "Root runs only" }).focus();
+    await page.keyboard.press("Enter");
+    await until(
+      async () =>
+        (await page.getByRole("button", { name: "Root runs only" }).getAttribute("aria-pressed")) ===
+        "false",
+      "the toggle turns off",
+    );
+    await closePage(page);
+  }
+
+  // Desktop, both themes: the page, with a pointer reading one bucket.
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { colorScheme });
+    await page.goto(`${url}?range=1h`);
+    await page.getByText("Runs", { exact: true }).waitFor();
+    const slider = page.getByRole("slider", { name: "Read one interval" });
+    const box = await slider.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + 40);
+    await until(
+      async () => /runs \d+/.test((await slider.getAttribute("aria-valuetext")) ?? ""),
+      "a pointer reads a bucket",
+    );
+    // A click reads the bucket under the pointer, not the neighbour the native slider picks.
+    const count = Number(await slider.getAttribute("max")) + 1;
+    const wanted = Math.floor(count * 0.75);
+    await page.mouse.click(box.x + box.width * ((wanted + 0.05) / count), box.y + 40);
+    assert.equal(await slider.inputValue(), String(wanted));
+    await shot(page, `stats-desktop-${theme}`);
+    await closePage(page);
+  }
+});
+
+test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const name = `ui-feedback-${suffix}`;
+  const client = new Client({
+    apiUrl: `${endpoint}/langsmith`,
+    apiKey: undefined,
+  });
+  await sendTrace(client, name, {
+    name: "fb-trace",
+    tokens: 10,
+    agoMs: 5000,
+    latencyMs: 100,
+  });
+  await client.awaitPendingTraceBatches();
+  const project = await until(
+    () => projectByName(endpoint, first.id, name),
+    "the feedback project is created",
+  );
+  const to = new Date(Date.now() + 60_000).toISOString();
+  const from = new Date(Date.now() - 3_600_000).toISOString();
+  const run = await until(async () => {
+    const page = await api(endpoint, "/runs/query", {
+      workspaceId: first.id,
+      body: {
+        project_ids: [project.id],
+        time_range: { from, to },
+        root_only: true,
+        limit: 10,
+      },
+    });
+    return page.items[0];
+  }, "the run can be read");
+  const send = async (body) => {
+    const response = await fetch(`${endpoint}/api/v1/feedback`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({ source_type: "api", ...body }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    return response.json();
+  };
+  const onRun = { run_id: run.id, trace_id: run.trace_id };
+  await fetch(`${endpoint}/api/v1/feedback-configs/verdict-${suffix}`, {
+    method: "PUT",
+    headers: {
+      "content-type": "application/json",
+      "x-workspace-id": first.id,
+    },
+    body: JSON.stringify({
+      config: {
+        type: "categorical",
+        categories: [
+          { value: 0, label: "bad" },
+          { value: 1, label: "good" },
+        ],
+      },
+    }),
+  }).then((response) => assert.equal(response.status, 200));
+  // Feedback may name a run that is not stored yet: its row must read like any other.
+  await send({
+    run_id: "00000000-0000-4000-8000-00000000dead",
+    project_id: project.id,
+    key: "not-stored-yet",
+    score: 1,
+  });
+  await send({
+    ...onRun,
+    key: "evaluation",
+    score: 0.4,
+    value: { detail: { nested: true } },
+  });
+  await send({
+    ...onRun,
+    key: `judge-${suffix}`,
+    source_type: "model",
+    extra: { error: true },
+    comment: "the judge timed out",
+  });
+
+  const focused = (page) =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      return {
+        text: element?.textContent?.trim() ?? "",
+        label: element?.getAttribute?.("aria-label") ?? "",
+        tag: element?.tagName ?? "",
+      };
+    });
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  // A row's opener hands its ring to the row; any other link in the row keeps its own.
+  const rowRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement.closest('[role="row"]'));
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const pressUntil = async (page, key, check, what) => {
+    for (let presses = 0; presses < 80; presses += 1) {
+      if (await check(await focused(page))) {
+        return;
+      }
+      await page.keyboard.press(key);
+    }
+    assert.fail(`${key} did not reach ${what}`);
+  };
+  const entries = async () =>
+    (
+      await api(endpoint, `/feedback?project_id=${project.id}&limit=100`, {
+        workspaceId: first.id,
+      })
+    ).items;
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const target = await send({
+      ...onRun,
+      key: `review-${theme}`,
+      score: 0.5,
+      comment: "first thought",
+    });
+    // Stored before its key's config got a bound: an edit of the comment alone must still land.
+    const stray = await send({
+      ...onRun,
+      key: `limit-${theme}-${suffix}`,
+      score: 9,
+      comment: "stored before the bound",
+    });
+    await fetch(`${endpoint}/api/v1/feedback-configs/limit-${theme}-${suffix}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({ config: { type: "continuous", min: 0, max: 5 } }),
+    }).then((response) => assert.equal(response.status, 200));
+    const page = await openPage(endpoint, {
+      viewport: { width: 360, height: 740 },
+      colorScheme,
+    });
+    await page.goto(`${endpoint}/w/${first.id}/p/${project.id}/feedback`);
+    const table = page.getByRole("table", { name: "Feedback" });
+    await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await assertNoSidewaysScroll(page);
+    assert.match(await table.textContent(), /not-stored-yet/);
+    await shot(page, `feedback-phone-${theme}`);
+
+    // An error entry says so in a word, and any value of a row opens it.
+    const failedRow = table.getByRole("row").filter({ hasText: `judge-${suffix}` });
+    assert.equal(await failedRow.getByText("error", { exact: true }).isVisible(), true);
+    await table.getByRole("button", { name: `Open judge-${suffix}, model, error` }).waitFor();
+    await failedRow.getByText("the judge timed out").click();
+    const fromValue = page.getByRole("complementary", { name: "Feedback entry" });
+    await fromValue.waitFor();
+    await fromValue.getByRole("button", { name: "Close" }).click();
+    await until(async () => (await fromValue.count()) === 0, "the panel closes");
+    await page.reload();
+    await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
+
+    // Add by keyboard alone, on a key with categories: the server takes the score it chose.
+    await pressUntil(page, "Tab", (now) => now.text === "Add feedback", "Add feedback");
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the form takes the keyboard");
+    await page.keyboard.type(`verdict-${suffix}`);
+    await page.getByLabel("Score").waitFor();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(`kept-${theme}`);
+    await page.keyboard.press("Enter");
+    await until(
+      async () => (await focused(page)).text === "Add feedback",
+      "the keyboard returns to Add feedback",
+    );
+    await assertNoSidewaysScroll(page);
+    await until(
+      async () =>
+        (await entries()).some(
+          (item) =>
+            item.comment === `kept-${theme}` && item.score === 0 && item.source_type === "app",
+        ),
+      "the categorical entry is stored with its score",
+    );
+
+    // A key with no config is free text, sent as the value.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the form takes the keyboard");
+    await page.keyboard.type(`note-${theme}`);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("in plain words");
+    await page.keyboard.press("Enter");
+    await until(
+      async () =>
+        (await entries()).some(
+          (item) => item.key === `note-${theme}` && item.value === "in plain words",
+        ),
+      "the free-text entry is stored as a value",
+    );
+    await until(
+      async () => (await focused(page)).text === "Add feedback",
+      "the keyboard returns to Add feedback again",
+    );
+
+    // A field the server refuses is marked for the eye and tied to its message, and the
+    // button that was pressed is still on screen, however far the message moved it.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the form takes the keyboard");
+    await page.keyboard.type("k".repeat(257));
+    await pressUntil(
+      page,
+      "Tab",
+      (now) => now.tag === "BUTTON" && now.text === "Add feedback",
+      "the form's submit button",
+    );
+    await page.keyboard.press("Enter");
+    const adding = page.getByRole("complementary", { name: "Add feedback" });
+    await adding.getByRole("alert").waitFor();
+    const refusedKey = await adding.getByLabel(/^Key/).evaluate((field) => ({
+      invalid: field.getAttribute("aria-invalid"),
+      message: document
+        .getElementById(field.getAttribute("aria-describedby"))
+        ?.getAttribute("role"),
+      width: getComputedStyle(field).borderTopWidth,
+    }));
+    assert.deepEqual(refusedKey, { invalid: "true", message: "alert", width: "2px" });
+    assert.equal(
+      await adding
+        .getByLabel("Comment")
+        .evaluate((field) => getComputedStyle(field).borderTopWidth),
+      "1px",
+    );
+    const submit = await page.evaluate(() => {
+      const box = document.activeElement.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom, height: window.innerHeight };
+    });
+    // Scrolling lands on fractions of a pixel: one is the rounding, and the button is on screen.
+    assert.ok(submit.top >= 0 && submit.bottom <= submit.height + 1, JSON.stringify(submit));
+    await assertNoSidewaysScroll(page);
+    await adding.getByRole("button", { name: "Cancel" }).click();
+
+    // Open the row by keyboard: the panel takes the keyboard, below the table at this width.
+    await page.reload();
+    await table.getByRole("button", { name: `Open review-${theme}, api` }).waitFor();
+    await pressUntil(
+      page,
+      "Tab",
+      (now) => now.label === `Open review-${theme}, api`,
+      "the row's button",
+    );
+    assert.equal(await rowRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("complementary", { name: "Feedback entry" });
+    await panel.waitFor();
+    await until(async () => (await focused(page)).text === "Entry", "the panel takes the keyboard");
+    await assertNoSidewaysScroll(page);
+    await shot(page, `feedback-entry-phone-${theme}`);
+
+    // Edit by keyboard, against the real merge patch.
+    await pressUntil(page, "Tab", (now) => now.text === "Edit", "Edit");
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).tag === "INPUT", "the edit form opens");
+    await pressUntil(page, "Tab", (now) => now.tag === "INPUT" && now.label === "", "a field");
+    await page.getByLabel("Comment").fill("second thought");
+    await page.getByLabel("Comment").press("Enter");
+    await until(
+      async () =>
+        (
+          await api(endpoint, `/feedback/${target.id}`, {
+            workspaceId: first.id,
+          })
+        ).comment === "second thought",
+      "the correction is stored",
+    );
+    await until(async () => (await focused(page)).text === "Edit", "the keyboard returns to Edit");
+
+    // Delete asks first, with the keyboard on the safe answer.
+    await pressUntil(page, "Tab", (now) => now.text === "Delete", "Delete");
+    await page.keyboard.press("Enter");
+    await until(async () => (await focused(page)).text === "Keep it", "the safe answer has focus");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal((await focused(page)).text, "Delete");
+    await page.keyboard.press("Enter");
+    await until(async () => {
+      const response = await fetch(`${endpoint}/api/v1/feedback/${target.id}`, {
+        headers: { "x-workspace-id": first.id },
+      });
+      return response.status === 404;
+    }, "the entry is deleted");
+    await until(
+      async () => (await panel.count()) === 0 && (await focused(page)).tag !== "BODY",
+      "the keyboard stays on the page",
+    );
+    await assertNoSidewaysScroll(page);
+
+    // A Target link is that cell's only: its ring is its own, and the row draws none.
+    await page.reload();
+    await table.getByRole("link", { name: /^run / }).first().waitFor();
+    await pressUntil(
+      page,
+      "Tab",
+      (now) => now.text.startsWith("run ") && now.tag === "A",
+      "a Target link",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    assert.equal((await rowRing(page)).split(" ")[0], "none");
+    await closePage(page);
+
+    // Beside the list when there is room, with JSON still collapsed.
+    const desktop = await openPage(endpoint, { colorScheme });
+    await desktop.goto(`${endpoint}/w/${first.id}/p/${project.id}/feedback?key=evaluation`);
+    await desktop.getByRole("button", { name: "Open evaluation, api" }).click();
+    const beside = desktop.getByRole("complementary", {
+      name: "Feedback entry",
+    });
+    await beside.getByText("Value").waitFor();
+    assert.equal(await beside.locator("details").first().getAttribute("open"), null);
+    await assertNoSidewaysScroll(desktop);
+    await shot(desktop, `feedback-desktop-${theme}`);
+
+    // The open row says so on its button, which assistive technology reads, not only its tint.
+    assert.equal(
+      await desktop
+        .getByRole("button", { name: "Open evaluation, api" })
+        .getAttribute("aria-current"),
+      "true",
+    );
+
+    // The comment of an entry whose stored score has left the bounds can still be corrected.
+    await desktop.goto(
+      `${endpoint}/w/${first.id}/p/${project.id}/feedback?key=limit-${theme}-${suffix}`,
+    );
+    await desktop.getByRole("button", { name: `Open limit-${theme}-${suffix}, api` }).click();
+    const strayPanel = desktop.getByRole("complementary", { name: "Feedback entry" });
+    await strayPanel.getByRole("button", { name: "Edit" }).click();
+    await strayPanel.getByLabel("Comment").fill("still corrected");
+    await strayPanel.getByLabel("Comment").press("Enter");
+    await until(
+      async () =>
+        (await api(endpoint, `/feedback/${stray.id}`, { workspaceId: first.id })).comment ===
+        "still corrected",
+      "a comment-only edit reaches the server",
+    );
+    await closePage(desktop);
+  }
+});
+
+test(
+  "a request elsewhere, a blocked script and a thrown error each fail a page",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const open = async () => {
+      const page = await openPage(endpoint);
+      await page.goto(`${endpoint}/w/${first.id}/projects`);
+      await page.getByRole("table", { name: "Projects" }).waitFor();
+      return page;
+    };
+
+    // The policy stops a fetch before it is a request, so this one leaves by navigation.
+    const elsewhere = await open();
+    await elsewhere.route("http://elsewhere.invalid/**", (route) =>
+      route.fulfill({ body: "<p>x</p>" }),
+    );
+    await elsewhere.evaluate(() => window.location.assign("http://elsewhere.invalid/page"));
+    await elsewhere.waitForURL("http://elsewhere.invalid/page");
+    await assert.rejects(
+      closePage(elsewhere),
+      /request to another origin: http:\/\/elsewhere\.invalid/,
+    );
+
+    const blocked = await open();
+    await blocked.evaluate(() => fetch("http://elsewhere.invalid/data").catch(() => undefined));
+    await until(() => blocked.problems.length > 0, "the policy's refusal is noticed");
+    await assert.rejects(closePage(blocked), /content security policy: connect-src blocked/);
+
+    const thrown = await open();
+    await thrown.evaluate(() => {
+      setTimeout(() => {
+        throw new Error("deliberate error in a test");
+      });
+    });
+    await until(() => thrown.problems.length > 0, "the error is noticed");
+    await assert.rejects(closePage(thrown), /page error: deliberate error in a test/);
+  },
+);
+
+/** The trace the walk reads: open, with a step that failed inside a step still running. */
+async function sendNestedTrace(client, project) {
+  const startedAt = Date.now() - 30_000;
+  const step = async (parent, name, runType, offsetMs, inputs) => {
+    const run = parent.createChild({
+      name,
+      run_type: runType,
+      inputs,
+      start_time: startedAt + offsetMs,
+    });
+    await run.postRun();
+    return run;
+  };
+  const finish = async (run, offsetMs, outputs, error) => {
+    await run.end(outputs, error, startedAt + offsetMs);
+    await run.patchRun();
+  };
+  const root = new RunTree({
+    name: "agent-run",
+    run_type: "chain",
+    project_name: project,
+    client,
+    tracingEnabled: true,
+    inputs: { question: "plan the walk" },
+    start_time: startedAt,
+  });
+  await root.postRun();
+  const plan = await step(root, "plan", "llm", 100, { prompt: "two steps please" });
+  await finish(plan, 400, {
+    answer: "fetch, then parse",
+    usage_metadata: { input_tokens: 21, output_tokens: 7, total_tokens: 28 },
+  });
+  const tools = await step(root, "tool-loop", "chain", 500, { tools: ["fetch", "parse"] });
+  const fetched = await step(tools, "fetch-doc", "tool", 600, { url: "doc-1" });
+  await finish(fetched, 900, { bytes: 2048 });
+  const parsed = await step(tools, "parse-doc", "tool", 1000, { page: 3 });
+  await finish(parsed, 1500, undefined, "the parser gave up on page 3");
+  return { traceId: root.trace_id, runId: plan.id };
+}
+
+test(
+  "every screen from a real trace, in paper and night, wide and at 360 px",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const project = `ui-walk-${suffix}`;
+    const threadId = `walk-thread-${suffix}`;
+    const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+    const { traceId, runId } = await sendNestedTrace(client, project);
+    await sendTurn(client, project, threadId, {
+      name: "turn-first",
+      input: "where do we start",
+      output: "at the list",
+      agoMs: 20_000,
+    });
+    await sendTurn(client, project, threadId, {
+      name: "turn-second",
+      input: "and then",
+      output: "the tree",
+      agoMs: 10_000,
+    });
+    await client.awaitPendingTraceBatches();
+
+    const projectRow = await until(
+      () => projectByName(endpoint, first.id, project),
+      "the walk's project is created",
+    );
+    const traceRead = `/traces/${traceId}`;
+    await until(async () => {
+      const tree = await api(endpoint, traceRead, { workspaceId: first.id });
+      const failed = tree.runs.find((run) => run.name === "parse-doc");
+      return tree.runs.length === 5 && failed?.status === "error";
+    }, "the nested trace can be read");
+    // After the run is stored: an entry filed before it has no trace to be listed under.
+    await client.createFeedback(runId, "sdk-verdict", { score: 1, comment: "sent by the SDK" });
+    await until(async () => {
+      const page = await api(endpoint, `/feedback?project_id=${projectRow.id}&limit=10`, {
+        workspaceId: first.id,
+      });
+      return page.items.some((item) => item.key === "sdk-verdict");
+    }, "the SDK's feedback can be read");
+
+    const projectUrl = `${endpoint}/w/${first.id}/p/${projectRow.id}`;
+    const pictured = async (page, screen, tag, wide) => {
+      if (!wide) {
+        await assertNoSidewaysScroll(page);
+      }
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, `${screen}-${tag}`);
+    };
+
+    for (const [theme, colorScheme] of [
+      ["paper", "light"],
+      ["night", "dark"],
+    ]) {
+      for (const [width, viewport] of [
+        ["wide", { width: 1360, height: 860 }],
+        ["phone", { width: 360, height: 740 }],
+      ]) {
+        const wide = width === "wide";
+        const tag = `${theme}-${width}`;
+        const page = await openPage(endpoint, { viewport, colorScheme });
+        const nav = async (name) => {
+          if (!wide) {
+            await page.getByRole("button", { name: "Menu" }).click();
+          }
+          await page.getByRole("link", { name, exact: true }).click();
+        };
+
+        // The list, with the open trace reading running, and the trace opened from it.
+        await page.goto(`${projectUrl}/traces`);
+        await traces(page).waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+        const listed = await rowNamed(page, "agent-run").getByRole("cell").allTextContents();
+        assert.equal(listed[0], "agent-run");
+        assert.equal(listed[1], "running");
+        await pictured(page, "traces", tag, wide);
+        await openTraceRow(page, "agent-run");
+        assert.match(await page.locator("main header").textContent(), /1 step failed/);
+
+        // The tree: depth from the parents, a word for what is running and what failed.
+        const levels = {};
+        for (const name of ["agent-run", "plan", "tool-loop", "fetch-doc", "parse-doc"]) {
+          levels[name] = await stepNamed(page, name).getAttribute("aria-level");
+        }
+        assert.deepEqual(levels, {
+          "agent-run": "1",
+          plan: "2",
+          "tool-loop": "2",
+          "fetch-doc": "3",
+          "parse-doc": "3",
+        });
+        assert.match(await stepNamed(page, "tool-loop").textContent(), /running/);
+        assert.match(await stepNamed(page, "agent-run").textContent(), /running/);
+        assert.match(await stepNamed(page, "parse-doc").textContent(), /error/);
+        assert.doesNotMatch(await stepNamed(page, "plan").textContent(), /error|running/);
+
+        // A failed step is where the trace opens, and it says what failed.
+        const panel = detailPanel(page);
+        await panel.getByRole("heading", { level: 2, name: "parse-doc" }).waitFor();
+        await panel.getByText("the parser gave up on page 3").waitFor();
+        await panel.getByRole("group", { name: "Input" }).filter({ hasText: "page" }).waitFor();
+        await pictured(page, "trace-failed-step", tag, wide);
+
+        // The waterfall: bars in the order things started, the failed one in accent, and a
+        // running one reaching the last read.
+        const bars = await stepsGrid(page).evaluate((grid) =>
+          [...grid.querySelectorAll("[data-step]")].map((row) => {
+            const bar = row.querySelector("[aria-hidden] > span:only-child");
+            const within = bar.parentElement.getBoundingClientRect();
+            const box = bar.getBoundingClientRect();
+            return {
+              name: row.querySelector("a").textContent,
+              left: (box.left - within.left) / within.width,
+              right: (box.right - within.left) / within.width,
+              colour: getComputedStyle(bar).backgroundColor,
+            };
+          }),
+        );
+        assert.deepEqual(
+          bars.map((bar) => bar.name),
+          ["agent-run", "plan", "tool-loop", "fetch-doc", "parse-doc"],
+        );
+        assert.ok(bars[0].left < 0.01, `the root starts the axis: ${bars[0].left}`);
+        for (let index = 1; index < bars.length; index += 1) {
+          assert.ok(bars[index].left >= bars[index - 1].left, `${bars[index].name} starts later`);
+        }
+        for (const running of [bars[0], bars[2]]) {
+          assert.ok(running.right > 0.98, `${running.name} runs on: ${running.right}`);
+        }
+        // The two values of `accent` in docs/ui.md section 2.2.
+        const accent = theme === "paper" ? "rgb(189, 59, 24)" : "rgb(242, 135, 95)";
+        const accented = bars.filter((bar) => bar.colour === accent).map((bar) => bar.name);
+        assert.deepEqual(accented, ["parse-doc"]);
+        assert.equal(
+          (await stepsGrid(page).getByRole("columnheader").nth(1).locator("span").count()) === 5,
+          true,
+          "the axis has five ticks",
+        );
+
+        // A click on a bar moves the step, and the keyboard moves through the rows.
+        const planBar = stepNamed(page, "plan").getByRole("gridcell").nth(1);
+        await planBar.click();
+        await panel.getByRole("heading", { level: 2, name: "plan" }).waitFor();
+        await until(async () => /[?&]step=/.test(page.url()), "the URL names the step");
+        await panel
+          .getByRole("group", { name: "Output" })
+          .filter({ hasText: "fetch, then parse" })
+          .waitFor();
+        await stepNamed(page, "plan").focus();
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("Enter");
+        await panel.getByRole("heading", { level: 2, name: "fetch-doc" }).waitFor();
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Enter");
+        await panel.getByRole("heading", { level: 2, name: "tool-loop" }).waitFor();
+        await panel.getByText("No output yet").waitFor();
+        await panel.getByText(/Last event/).waitFor();
+        await pictured(page, "trace-running-step", tag, wide);
+
+        // Add and edit feedback on a step, against the real API.
+        await stepNamed(page, "plan").getByRole("gridcell").nth(1).click();
+        await panel.getByRole("heading", { level: 2, name: "plan" }).waitFor();
+        await panel.getByText("sent by the SDK").waitFor();
+        const key = `walk-${tag}`;
+        await panel.getByRole("button", { name: "Add feedback" }).click();
+        await panel.getByLabel(/^Key/).fill(key);
+        await panel.getByLabel("Value").fill("clear enough");
+        await panel.getByLabel("Comment").fill("first reading");
+        await panel.getByLabel("Comment").press("Enter");
+        const entry = panel.getByRole("listitem").filter({ hasText: key });
+        await entry.waitFor();
+        await entry.getByText("first reading").waitFor();
+        await panel.getByRole("button", { name: "Add feedback" }).waitFor();
+        await entry.getByRole("button", { name: "Edit" }).click();
+        await panel.getByLabel("Comment").fill("second reading");
+        await pictured(page, "trace-step-edit", tag, wide);
+        await panel.getByLabel("Comment").press("Enter");
+        await entry.getByText("second reading").waitFor();
+        await until(async () => {
+          const read = await api(endpoint, `/feedback?project_id=${projectRow.id}&limit=100`, {
+            workspaceId: first.id,
+          });
+          const stored = read.items.find((item) => item.key === key);
+          return stored?.comment === "second reading" && stored?.value === "clear enough";
+        }, "the edited comment is stored");
+        await pictured(page, "trace-step-feedback", tag, wide);
+
+        // Thread, Stats and Feedback, reached the way a reader reaches them.
+        await page.getByRole("link", { name: "All traces" }).click();
+        await traces(page).waitFor();
+        await nav("Threads");
+        const threads = page.getByRole("table", { name: "Threads" });
+        await threads.getByRole("link", { name: threadId }).waitFor();
+        await pictured(page, "threads", tag, wide);
+        await threads.getByRole("link", { name: threadId }).click();
+        await page.getByRole("heading", { level: 1, name: threadId }).waitFor();
+        await page.getByRole("heading", { name: "Turn 2" }).waitFor();
+        await pictured(page, "thread", tag, wide);
+
+        await nav("Stats");
+        await page.getByRole("heading", { level: 1, name: "Stats" }).waitFor();
+        await page.getByText("Runs", { exact: true }).waitFor();
+        assert.equal(await page.locator("figure").count(), 6);
+        await pictured(page, "stats", tag, wide);
+
+        await nav("Feedback");
+        const feedbackTable = page.getByRole("table", { name: "Feedback" });
+        await feedbackTable.getByRole("row").filter({ hasText: "sdk-verdict" }).waitFor();
+        await feedbackTable.getByRole("row").filter({ hasText: key }).waitFor();
+        await pictured(page, "feedback", tag, wide);
+
+        // A new project, and the traces page of a project with none.
+        await page.goto(`${endpoint}/w/${first.id}/projects`);
+        const projects = page.getByRole("table", { name: "Projects" });
+        await projects.getByRole("link", { name: project }).waitFor();
+        await pictured(page, "projects", tag, wide);
+        const created = `made-${tag}-${suffix}`;
+        await page.getByRole("button", { name: "New project" }).click();
+        await page.locator('input[name="name"]').fill(created);
+        await pictured(page, "projects-new", tag, wide);
+        await page.getByRole("button", { name: "Create project" }).click();
+        await projects.getByRole("link", { name: created, exact: true }).click();
+        await page.getByText("No traces yet").waitFor();
+        await pictured(page, "traces-empty", tag, wide);
+
+        await nav("Settings");
+        await page.getByRole("button", { name: "Paper", exact: true }).waitFor();
+        await pictured(page, "settings", tag, wide);
+
+        await page.goto(`${endpoint}/w/${first.id}/traces/${randomUUID()}`);
+        await page.getByText("Not found in this workspace").waitFor();
+        await pictured(page, "trace-not-found", tag, wide);
+        await closePage(page);
+
+        const signIn = await openPage(authEndpoint, { viewport, colorScheme });
+        await signIn.goto(`${authEndpoint}/`);
+        await signIn.getByRole("heading", { name: "Sign in" }).waitFor();
+        await pictured(signIn, "sign-in", tag, wide);
+        await closePage(signIn);
+      }
+    }
+  },
+);

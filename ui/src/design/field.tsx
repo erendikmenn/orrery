@@ -1,4 +1,4 @@
-import { type ComponentProps, type RefObject, useId } from "react";
+import { type ComponentProps, type ReactNode, type RefObject, useId } from "react";
 
 import { ApiError, describeError } from "../api/errors.ts";
 import { StateView } from "./state-view.tsx";
@@ -137,5 +137,31 @@ export function SelectField({ label, error, className, children, ...props }: Sel
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** A text input or select of a form panel. */
+export const FIELD =
+  "h-11 w-full rounded-md border border-muted bg-panel px-3 text-body text-ink aria-invalid:border-2 aria-invalid:border-accent";
+
+/** A control and the label that names it. */
+export function Field({
+  label,
+  required = false,
+  children,
+}: {
+  label: string;
+  /** Shown to the eye. The control itself says so with `aria-required`. */
+  required?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-label text-muted">
+      <span>
+        {label}
+        {required ? <span aria-hidden="true"> (required)</span> : null}
+      </span>
+      {children}
+    </label>
   );
 }

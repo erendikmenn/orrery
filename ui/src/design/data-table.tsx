@@ -59,6 +59,8 @@ export type DataTableProps<Row> = {
   listKey?: string;
   /** The table itself, which takes focus when the control that held it goes away. */
   tableRef?: Ref<HTMLDivElement>;
+  /** Its rows hold no link or control, so the wrapper takes the keyboard to scroll them. */
+  scrollable?: true;
 };
 
 const ARIA_SORT = { asc: "ascending", desc: "descending" } as const;
@@ -102,12 +104,13 @@ function HeaderCell<Row>({
 /**
  * Values sit above the stretched link, so a tooltip shows and text can be selected. A
  * click on one still opens the row, unless it ended a selection. A keyboard has the link.
+ * A control in the row, such as a button, keeps its click to itself.
  */
-function openRowFromValue(event: MouseEvent<HTMLDivElement>): void {
-  const link = event.currentTarget.querySelector("a");
-  const onLink = event.target instanceof Element && event.target.closest("a") !== null;
-  if (link && !onLink && window.getSelection()?.isCollapsed !== false) {
-    link.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
+export function openRowFromValue(event: MouseEvent<HTMLDivElement>): void {
+  const opener = event.currentTarget.querySelector(".row-opener");
+  const onControl = event.target instanceof Element && event.target.closest("a, button") !== null;
+  if (opener && !onControl && window.getSelection()?.isCollapsed !== false) {
+    opener.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
   }
 }
 
@@ -132,6 +135,7 @@ export function DataTable<Row extends RowData>({
   onLoadMore,
   listKey,
   tableRef,
+  scrollable,
 }: DataTableProps<Row>) {
   const tableColumns = useMemo(() => {
     const helper = createColumnHelper<typeof features, Row>();
@@ -191,7 +195,13 @@ export function DataTable<Row extends RowData>({
   const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
 
   return (
-    <div ref={scrollRef} className="min-h-64 flex-1 scroll-pt-15 overflow-auto px-2 pt-1 pb-6">
+    <div
+      ref={scrollRef}
+      tabIndex={scrollable ? 0 : undefined}
+      role={scrollable ? "group" : undefined}
+      aria-label={scrollable ? `${label}, scrollable` : undefined}
+      className="min-h-64 flex-1 scroll-pt-15 overflow-auto px-2 pt-1 pb-6"
+    >
       <div
         ref={tableRef}
         role="table"
@@ -230,7 +240,7 @@ export function DataTable<Row extends RowData>({
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}
-                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-accent ${surface}`}
+                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] has-[.row-opener:focus-visible]:outline-2 has-[.row-opener:focus-visible]:-outline-offset-2 has-[.row-opener:focus-visible]:outline-accent ${surface}`}
               >
                 {row.getAllCells().map((cell, index) => (
                   <div
@@ -259,8 +269,9 @@ export function DataTable<Row extends RowData>({
 }
 
 /**
- * A link that opens a row: real, so it can open in a new tab, and stretched over the
- * whole row, whose focus ring stands for it. Its column sets `opensRow`.
+ * What opens a row, stretched over the whole of it, whose focus ring stands for it: a real
+ * link, so it can open in a new tab, or a button where the selection stays out of the URL.
+ * Its column sets `opensRow`. Any other link in the row keeps its own ring.
  */
 export const ROW_LINK =
-  "font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none";
+  "row-opener font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none";

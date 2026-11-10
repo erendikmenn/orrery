@@ -16,6 +16,11 @@ screen is still to come exists, and says so.
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 | Workspace settings ([section 7.8](#78-workspace-settings)) | Built: General, API keys, Provider credentials, Feedback keys, Model prices, Jobs and the page of one job |
+| Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
+| Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
+| Threads ([section 7.5](#75-threads)): the list with search and range, and a thread's page with its summary, turns, feedback and review-queue action | Built |
+| Stats ([section 7.6](#76-stats)): the totals, the charts on one time axis with the reader of one interval, and the feedback tables | Built |
+| Feedback ([section 7.7](#77-feedback)): the project list with its key and source filters, one entry with its edit and delete, and the add and edit form the step panel and the thread page share | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -220,11 +225,13 @@ particular.
 - **Traces grid.** `minmax(180px, 2fr) 90px 100px 90px 80px 80px`, minimum width
   640 px.
 - **Steps grid.** `210px minmax(0, 1fr) 64px`, minimum width 540 px. Indent 16 px
-  per depth. Bars 10 px tall, radius 3 px, positioned in percent of the trace
+  per depth, capped at 120 px so a deep name keeps room; `aria-level` keeps the true
+  depth. Bars 10 px tall, radius 3 px, positioned in percent of the trace
   duration, in `bar`, or in `accent` for an error.
 - **Trace page.** Steps `flex: 999 1 520px` beside the detail panel
   `flex: 1 1 340px` on `panel`, padding 20 px, gap 16 px. When they do not fit, the
-  panel wraps below the steps.
+  panel wraps below the steps, which keep 55% of the window's height (at least 256 px)
+  however long the panel is, so a step scrolled into view stays there.
 - **Detail panel.** Title and kind; three-column facts (Duration, Tokens, Model);
   an error block when there is one (`soft`, accent mono text, radius 6 px, padding
   10 px 12 px); then Input, Output and Feedback.
@@ -252,9 +259,16 @@ particular.
   so does opening the app, until the first click or key.
 - A control that goes away once pressed hands focus to a control that stays, and a
   form that applies keeps focus where it was. Traces: Clear filters and Show 30 days
-  go to the Filters button, Refresh to the table.
-- The step tree is a `treegrid`: Up and Down move, Left and Right collapse and
-  expand, Enter selects. A selected step also updates the URL.
+  go to the Filters button, Refresh to the table. Try again, gone once its read
+  succeeds, hands focus to the page's `h1`, or to the screen's nearest control that
+  stays: on Threads, the table, Load more turns or Add feedback.
+- A control that waits for a write is `aria-disabled`, never `disabled`, which would
+  drop its focus to the body. It looks idle, ignores a press, and a live region beside
+  it says "Sending ...". Projects: Try again hands focus to the form's submit button.
+- The step tree is a `treegrid`: Up and Down move, PageUp and PageDown move a screenful,
+  Left and Right collapse and expand, Enter selects. A selected step also updates the
+  URL. A virtualized list keeps the element holding the focus in the page however far
+  it scrolls.
 - Status is always a word, never colour alone.
 - The loading animation is the only motion in the app, and it stops under
   `prefers-reduced-motion`, leaving a static logo and the word Loading.
@@ -339,7 +353,7 @@ ui/src/
   features/    one folder per screen in section 7, with its typed search params
   router.tsx   the route tree
   test/        the typed fake fetch, fixtures, rendering the whole app
-  workers/     trace tree and payload workers, to come
+  workers/     trace tree and payload workers, with a main-thread fallback
 ```
 
 Filters, time range and selection live in typed URL search params, so every view
@@ -410,7 +424,9 @@ it may select any workspace of the default organization.
 
 Run, trace, thread and stats reads need a time range, and `from` must be before
 `to`. The range control offers 1 h, 24 h (default), 7 d, 30 d and custom. A preset's
-`to` is fixed when the query runs, so pages of one query stay consistent.
+`to` is fixed when the query runs, so pages of one query stay consistent. Choosing
+custom opens From and To filled with the window the list is showing, as of that
+moment and to the minute, in the browser's time zone; they do not move while open.
 
 Cursors are opaque and belong to one query and sort. Changing a filter, sort or
 range starts again from the first page. Server order is kept. Timestamps have
@@ -443,10 +459,10 @@ out any `Retry-After`.
 
 | What | Every | While |
 | --- | --- | --- |
-| Traces, first page | 5 s | Only the first page is loaded and the range ends at now |
+| Traces, first page | 5 s | Only the first page is loaded, the range ends at now and the project read has not answered 404 |
 | Trace tree | 3 s, or 15 s above 5,000 runs | A real run of the trace has no `end_time` |
 | Selected step | 3 s | That step is `pending` |
-| Thread detail | 5 s | The latest turn is `pending` |
+| Thread detail, last loaded page only | 5 s | The latest turn is `pending` |
 | Experiment | 5 s | `status` is `running` |
 | Rule statistics | 5 s | A backfill runs or jobs are queued |
 | A job the user started | 2 s | It is `queued` or `leased` |
@@ -459,6 +475,8 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   Offloaded fields have `offloaded: true`, `size_bytes` and an 8 KiB `preview`, which
   is not valid JSON in general and must be shown as plain text. The full value loads
   only when the user asks, with `getRunPayload`, and the button states the size.
+  A loaded value stays as it was read: when the step's size for that field changes,
+  a note says so and offers the current value, and nothing fetches by itself.
 - **Lossless numbers.** Payload numbers are preserved exactly
   ([ADR 0024](adr/0024-lossless-json-number-tokens.md)), and `JSON.parse` would round
   them. So run detail and payload responses are read as text and handled by a small
@@ -553,7 +571,9 @@ sends runs through the real `langsmith` SDK and drives headless Chromium through
 switch, real rows with their status words and values, search, a status filter and
 Errors only, a server-side sort both ways, the second page on scroll and Refresh, the
 runs view, a filter the server refuses, the theme choice across a reload with the fonts
-loaded from this origin, phone width with Menu and no sideways scroll, sign-in with a
+loaded from this origin, phone width with Menu and no sideways scroll, the Projects
+screen by keyboard alone at 360 px in both themes (create, a taken name, rename and
+delete, with the focus ring read from the page), Feedback by keyboard alone at 360 px in both themes against the real API (a categorical score, a free-text value, a refused field and the button it moves, an edit and a delete, an error entry's word, a row opened from another value, a Target link's own ring, the open row's `aria-current`, and a comment-only edit of a score outside its key's bounds), Threads by keyboard alone at 360 px in both themes on real threads (a free-text id with a slash and a space through the route and the API, turns in start order, a failed turn, an open turn that reads running, feedback added by keyboard), sign-in with a
 good and a bad key, a key refused later, and workspace settings: general, keys,
 credentials, feedback keys, model prices, and a queued job listed, cancelled and retried
 on its page, with no worker running. It also reads the headers, the caching
@@ -629,7 +649,8 @@ volume is not offered ([L8](#92-limits-inside-served-screens)). The `evaluators`
 project is an ordinary tracing project and is listed like any other. Delete
 confirms in words what the contract says: the project leaves every list at once,
 and its runs stay readable by run and trace id. `heartbeat_ttl_seconds` is reserved
-and is not shown.
+and is not shown. A sent write cannot be called back, so while one is on its way its
+panel stays: Cancel, New project and the rows' Edit and Delete wait for the answer.
 
 **States.**
 
@@ -695,6 +716,10 @@ selection, or "all matching" through `run_filter` and `max_items`.
   A failed next page leaves the rows, a Try again button and Refresh. Nothing asks for
   that page again until one is pressed, and polling waits for them too, because a poll
   would hide the failure.
+  A project that does not exist reads as an empty page from `queryRuns`, and an id that
+  is not a UUID as a 400 on `project_ids`, so both wait for `getProject`, filtered or
+  not. A 404 there shows "Not found in this workspace" alone, with no loaded count and
+  no Clear filters.
 - Running spans: a `pending` row reads running with latency `-`. Tokens and cost show
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not
@@ -726,10 +751,11 @@ id.
 - Step detail: `getRun` with the `trace_id` hint, `getRunPayload`, `getRunAttachment`.
 - Feedback: `listFeedback` with `trace_id` once for the trace, `listFeedbackConfigs`,
   `createFeedback`, `updateFeedback`, `deleteFeedback`.
-- Actions: `createExamplesFromRuns`, `addAnnotationQueueItems`.
+- Actions: `createExamplesFromRuns`, `addAnnotationQueueItems`, on the selected step
+  once it has ended: while it runs there is no merged output to copy.
 
 **Header.** "All traces", `/`, the head's name, and an attention word such as
-"1 step failed" in accent, counted from `runs`. When `run_count` exceeds `runs.length`
+"1 step failed" in accent, counted from `runs`. When `run_count` exceeds the real runs returned
 it reads "at least 1 step failed". Trace token and cost totals sit beside it.
 
 **Tree and waterfall** share one row per step: name, bar, time.
@@ -738,7 +764,9 @@ it reads "at least 1 step failed". Trace token and cost totals sit beside it.
   state is client-side. `rendered_parent_run_id` is the displayed parent.
 - The time axis runs from the trace's `start_time` to its `end_time` or, while it is
   open, the last poll. Five ticks.
-- Default selection: the first run with status `error`, else the first real run.
+- Default selection: the first run with status `error`, else the first real run,
+  decided once when the tree first answers. A poll that finds an earlier failure does
+  not move it.
 - An error step has an accent name and bar.
 
 **Step detail** is the panel of section 2.5. Duration from `latency_ms`. Tokens are
@@ -768,7 +796,9 @@ links, attachments, first token time, and ids including `otel_trace_id` and
 - Large data:
   - The API returns at most 50,000 runs, the earliest. Above that, say "first 50,000
     of N" ([L5](#92-limits-inside-served-screens)).
-  - Rows are virtualized. Above 2,000 runs a Web Worker prepares the row list.
+  - Rows are virtualized. Above 2,000 runs (taken as a response over about 1 MB) a Web
+    Worker prepares the row list. Without a worker, or if one cannot start, the main
+    thread does it.
   - Payloads follow [section 4.7](#47-payloads-numbers-and-text). A 429 from the read
     budget means retry after the delay.
 
@@ -789,6 +819,26 @@ section 8. Until then the head is the first non-placeholder run at the lowest de
 List columns: first input preview, turns, errors, last active, tokens, cost. The
 detail page shows the thread's summary and its turns in start order, each with input
 and output previews and a link to its trace. Thread feedback sits at the end.
+
+The list reads a window of the last 24 h by default, like Traces, and is not polled
+([section 4.6](#46-errors-retries-and-polling) has no entry for it), so a Refresh
+button is always there. A preview is JSON text and reads as sent. Last active is
+`last_start_time`, the field the list is ordered by. A missing `error_count` reads
+`-`, never 0.
+
+The thread's page also reads `listFeedbackConfigs`, so its add form is the step's form,
+and `listAnnotationQueues`, to pick a review queue. It shows `feedback_stats` above the
+entries, because they cover the thread and its turns, while the entries are the
+thread's own (`listFeedback` with `thread_id`). Entries are read and added here; editing
+them is not one of this screen's operations. An add re-reads the thread as well as the
+entries, so `feedback_stats` counts the new one. A poll or a re-read asks the server for
+the last loaded page alone, since each read recomputes the whole thread's summary and
+that page's summary is the one shown; a turn on an earlier page keeps what it had when
+its page was read. Each turn is a block as tall as its previews,
+which read as sent and whole, so turns are not virtualized. They load 50 at a time when
+the user presses Load more turns, which keeps Thread feedback within reach at the end
+however long the thread is; when the last page has come, the keyboard moves to its first
+turn, and a failed next page says so beside the button. A preview that reaches 2,048 scalar values says that it was cut.
 
 **States.**
 
@@ -817,9 +867,15 @@ Then charts sharing one time axis: runs and errors, error rate, latency p50 and 
 first token p50, tokens, cost. Marks use `bar` and `ink`, and only errors use accent.
 Then a feedback table per key from `feedback_stats` and `project_feedback_stats`.
 
-The interval defaults to the smallest that gives about 120 buckets. The server
-refuses more than 2,000 buckets, so the selector hides intervals that would exceed
-that for the chosen range.
+The interval defaults to the one whose bucket count is closest to 120, by ratio; a tie
+goes to the shorter one. The server refuses more than 2,000 buckets, so the selector
+hides intervals that would exceed that for the chosen range, counting a range that
+does not start on a bucket boundary as one bucket more than it spans. A custom range
+that even 1 d cannot fit reads nothing and says it is too long to chart.
+
+A reader runs across all charts: pointing at one, or focusing it and using the arrow
+keys, shows the figures of that interval in words, since `bar` alone cannot carry a
+value. Each chart states the top of its scale, and its baseline is 0.
 
 **States.**
 
@@ -866,6 +922,38 @@ evaluator's run.
 - Running spans: feedback on an open run is allowed and needs no special state.
 - Large data: `value` and `correction` are any JSON and stay collapsed. `is_error`
   entries read in accent.
+
+The form is `ui/src/features/feedback/feedback-form.tsx`. It settles what the rule above
+leaves open:
+
+- A continuous key is a number field with its bounds in the label, not a slider: a
+  bound is optional, and an entry may have no score at all.
+- A free-text key sends its text as `value`, a string. An entry that already holds a
+  number keeps a Score field when it is edited, so a score without a config can still be
+  corrected.
+- A `value` or `correction` that is JSON other than a string is read here and not
+  edited, in the panel where `getFeedback` keeps its numbers exact, bare numbers included.
+  When a category's score changes and the entry's value named the old category, by label
+  or by number, the value moves with it.
+- The fields a key's config decides wait for `listFeedbackConfigs`. While it is unread
+  or has failed the form offers neither Score nor Value and sends neither, so a key with
+  a config cannot be written as free text; the failure says so in their place, with Try
+  again. Key and Comment stay, and an edit keeps only the Comment.
+- A stored score the bounds no longer allow is not re-checked by an edit that leaves it
+  alone: the number field only carries its bounds once the score itself is changed.
+- A 400 marks the field in accent, 2 px, and the field's `aria-describedby` names the
+  message. A refusal moves the focused submit button into view at phone width.
+
+An entry opens in a panel beside the list, below it at phone width, and the selection
+stays out of the URL, whose params are `key` and `source`. So the row opens by a button,
+not a link, stretched over the row as a row's link is: a click on any other value opens
+it too, unless it ended a selection, and its focus ring is the row's. A Target link stays
+above it with a ring of its own. The open row is marked with `aria-current` as well as its
+surface. An `is_error` entry also says `error` in the row. A filter or a refresh that
+drops the open row closes the panel for good: it does not come back when the row does. On this page Add feedback
+writes a project entry, the one target it has; the step panel and the thread page add
+theirs. The key filter and the form suggest the keys of the workspace's configs and those
+seen in the project's stats over the last 30 days, a read made once per visit.
 
 **Unmerged API.** None.
 
@@ -1261,6 +1349,7 @@ Named here so nobody invents an endpoint. Each needs a contract change first, in
 | L12 | Experiments | `listExperiments` has no name or status filter | `dataset_id` filter only |
 | L13 | Comparison | Rows are in example id order, with no sort or filter by score or change | Sorts and filters loaded rows only, and says so |
 | L14 | Live data | No push channel | Polling, section 4.6 |
+| L15 | Threads | A thread id of `.` or `..` cannot be reached: a URL parser collapses dot segments even when percent-encoded, so `getThread` and the route address another path | Nothing special: such a row's link goes elsewhere. Needs a contract decision on what a thread id may be |
 
 ## 10. Operation coverage
 
@@ -1290,14 +1379,22 @@ list in section 7 is the full detail.
 
 ## 11. Differences from architecture section 12
 
-**Waterfall bars.** Section 12 draws them on a canvas, so that traces with tens of
-thousands of runs stay responsive. This plan puts each bar in its virtualized row,
-because a step's name, bar and time share one row: only the visible bars exist, which
-serves the same goal and keeps rows focusable. The commit that builds it must show
-smooth scrolling on a synthetic 50,000-run trace, and must update section 12. If that
-measurement fails, the canvas stays. No ADR decides this:
+**Waterfall bars.** Section 12 originally drew them on a canvas, so that traces with
+tens of thousands of runs stay responsive. This plan puts each bar in its virtualized
+row, because a step's name, bar and time share one row: only the visible bars exist,
+which serves the same goal and keeps rows focusable. No ADR decides this:
 [ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md) mentions canvas
 only in passing, when it rejects Solid and Svelte.
+
+It held up. On a synthetic 50,000-step trace of a throwaway harness (not in this
+repository, as for the table figures of section 2.5), with the built UI in headless
+Chromium on a shared arm64 server at a load average of 27: 43 rows in the DOM at
+1360 px and 30 at 390 px; 120 px per frame scrolled at 16.7 ms p50 and 16.7 ms p95
+with 0 of 481 frames over 33 ms at either width; 4,000 px per frame, like dragging
+the scrollbar, at 16.7 ms p50, 16.8 ms p95 and 2 of 465 frames over 33 ms at 1360 px,
+and 16.7 ms p50, 33.4 ms p95 and 11 of 397 frames at 390 px. The page opened in about
+0.75 s with its row list prepared in the Web Worker. Section 12 now says rows; the
+canvas stays unbuilt.
 
 **Things section 12 leaves open** that this plan settles: the phone layout, the
 polling intervals, the 2,000-run threshold for the tree's Web Worker, and how a key is

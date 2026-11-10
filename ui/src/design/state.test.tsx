@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../api/errors.ts";
@@ -115,10 +116,88 @@ describe("StateView", () => {
   });
 });
 
+describe("Try again goes away", () => {
+  const failure = new ApiError(500, "internal", "broken");
+  const page = (content: ReactNode) => (
+    <main>
+      <h1 tabIndex={-1}>The page</h1>
+      {content}
+      <button type="button">Stays</button>
+    </main>
+  );
+  const stale = (focusAfter?: () => HTMLElement | null) => (
+    <StaleNote error={failure} onRetry={() => {}} focusAfter={focusAfter} />
+  );
+  const retry = () => screen.getByRole("button", { name: "Try again" });
+  const stays = () => screen.getByRole("button", { name: "Stays" });
+
+  function FocusesItself() {
+    const input = useRef<HTMLInputElement>(null);
+    useLayoutEffect(() => input.current?.focus(), []);
+    return <input ref={input} aria-label="Fresh" />;
+  }
+
+  it("hands the keyboard to the page's title, without a named place", () => {
+    const { rerender } = render(page(stale()));
+    retry().focus();
+    rerender(page(null));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+
+  it("hands the keyboard to the control that stays", () => {
+    const { rerender } = render(page(stale(() => stays())));
+    retry().focus();
+    rerender(page(null));
+    expect(document.activeElement).toBe(stays());
+  });
+
+  it("leaves the keyboard alone if it had moved on", () => {
+    const { rerender } = render(page(stale(() => stays())));
+    stays().focus();
+    rerender(page(null));
+    expect(document.activeElement).toBe(stays());
+  });
+
+  it("does not take the keyboard when it was on nothing", () => {
+    const { rerender } = render(page(stale(() => stays())));
+    rerender(page(null));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not take the keyboard from what the new content focused", () => {
+    const { rerender } = render(page(stale(() => stays())));
+    retry().focus();
+    rerender(page(<FocusesItself />));
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Fresh" }));
+  });
+
+  it("works for the failure that replaces content too", () => {
+    const failed = <StateView kind="error" error={failure} onRetry={() => {}} />;
+    const { rerender } = render(page(failed));
+    retry().focus();
+    rerender(page(null));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+});
+
 describe("StaleNote", () => {
   it("says that what stayed on screen may be out of date", () => {
     render(<StaleNote error={new ApiError(0, "no_response", "no answer")} />);
 
-    expect(screen.getByRole("status").textContent).toContain("may be out of date");
+    // A role=alert speaks when it arrives, as a failure must: the note arrives with the failure.
+    expect(screen.getByRole("alert").textContent).toContain("may be out of date");
+  });
+
+  it("shows the response's request id, when there is one", () => {
+    render(<StaleNote error={new ApiError(500, "internal", "broken", "req-42")} />);
+
+    expect(screen.getByText("req-42")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Request id req-42");
+  });
+
+  it("names no request id when the response had none", () => {
+    render(<StaleNote error={new ApiError(0, "no_response", "no answer")} />);
+
+    expect(screen.getByRole("alert").textContent).not.toContain("Request id");
   });
 });
