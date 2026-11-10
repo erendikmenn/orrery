@@ -704,8 +704,7 @@ export function ExperimentPage() {
                 <Link
                   to="/w/$workspaceId/settings/jobs"
                   params={{ workspaceId }}
-                  // The Jobs screen reads this param; its route is typed once ui-admin's lands.
-                  search={{ experiment_id: experimentId } as never}
+                  search={{ experiment_id: experimentId }}
                   className={STANDALONE_LINK}
                 >
                   See this experiment's jobs

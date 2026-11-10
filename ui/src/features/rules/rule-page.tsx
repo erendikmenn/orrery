@@ -275,8 +275,7 @@ function StatsPanel({
               <Link
                 to="/w/$workspaceId/settings/jobs"
                 params={{ workspaceId }}
-                // The Jobs screen reads this param; its route is typed once ui-admin's lands.
-                search={{ rule_id: ruleId } as never}
+                search={{ rule_id: ruleId }}
                 className={STANDALONE_LINK}
               >
                 See this rule's jobs
