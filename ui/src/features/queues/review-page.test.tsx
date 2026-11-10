@@ -325,6 +325,68 @@ describe("the review loop", () => {
     expect(screen.getByRole("link", { name: "Back to the queue" })).toBeTruthy();
   });
 
+  it("says the queue has gone when it went during the review, instead of waiting on", async () => {
+    let reads = 0;
+    let served = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () => {
+          reads += 1;
+          return reads === 1
+            ? queue({ rubric_items: RUBRIC })
+            : new ApiFailure(404, "not_found", "annotation queue not found");
+        },
+        [NEXT]: () => {
+          served += 1;
+          return served === 1
+            ? runItem()
+            : new ApiFailure(404, "not_found", "annotation queue not found");
+        },
+        [SUBMIT]: () => new ApiFailure(404, "not_found", "annotation queue not found"),
+      }),
+    );
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    fireEvent.click(submitButton());
+    const next = await screen.findByRole("button", { name: "Next item" });
+    await waitFor(() =>
+      expect(api.requestsTo("GET /annotation-queues/{queue_id}").length).toBeGreaterThan(1),
+    );
+    await screen.findByText(/may be out of date/);
+    fireEvent.click(next);
+    await waitFor(() => expect(api.requestsTo(NEXT)).toHaveLength(2));
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Finding the next item ...")).toBeNull();
+  });
+
+  it("goes on reviewing when reading the queue again fails, and says it may be stale", async () => {
+    let reads = 0;
+    let served = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () => {
+          reads += 1;
+          return reads === 1
+            ? queue({ rubric_items: RUBRIC })
+            : new ApiFailure(500, "internal", "queue down");
+        },
+        [NEXT]: () => {
+          served += 1;
+          return runItem({ id: served === 1 ? ITEM_ID : OTHER_ITEM_ID });
+        },
+      }),
+    );
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(api.requestsTo(NEXT)).toHaveLength(2));
+    await screen.findByText(/may be out of date/);
+    fireEvent.change(await quality(), { target: { value: "1" } });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(api.requestsTo(NEXT)).toHaveLength(3));
+    expect(api.requestsTo(SUBMIT)).toHaveLength(2);
+  });
+
   it("shows a target that cannot be read and allows only a skip", async () => {
     const { api } = renderApp(
       PAGE,

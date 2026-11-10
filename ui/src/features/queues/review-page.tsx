@@ -333,7 +333,13 @@ export function ReviewPage() {
     reviewer: reviewer.trim(),
   }));
   const roundNameBad = reviewerProblem(round.reviewer) !== null;
-  const reservation = useReservation(workspaceId, queueId, round, queue.isSuccess && !roundNameBad);
+  // Not isSuccess: a failed re-read of the queue keeps its data, and the loop must go on.
+  const reservation = useReservation(
+    workspaceId,
+    queueId,
+    round,
+    queue.data !== undefined && !roundNameBad,
+  );
   const [note, setNote] = useState<ReactNode>(null);
   const backLink = useRef<HTMLAnchorElement>(null);
   const problem = reviewerProblem(reviewer);
@@ -405,6 +411,11 @@ export function ReviewPage() {
       {header}
       {reviewerField}
       <LiveNote className="px-5 pt-2 text-ink">{note}</LiveNote>
+      <LiveNote className="pt-2">
+        {queue.isError ? (
+          <StaleNote error={queue.error} onRetry={retrying(() => queue.refetch())} />
+        ) : null}
+      </LiveNote>
       <ReservationBody
         workspaceId={workspaceId}
         queue={queue.data}
