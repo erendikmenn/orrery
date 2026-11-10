@@ -601,6 +601,7 @@ function ComparisonView({
   const retrying = useRetryFocus(!comparison.isFetching, () => firstControl(results.current));
   const allKeys = useAllFeedbackKeys(workspaceId, ids, keys.length > 0);
   const retryingKeys = useRetryFocus(!allKeys.isFetching, () => firstControl(results.current));
+  const worseToggle = useRef<HTMLButtonElement>(null);
   const pressedLoadMore = useRetryFocus(
     !comparison.isFetchingNextPage,
     () => refreshButton.current,
@@ -754,6 +755,7 @@ function ComparisonView({
             Refresh
           </Button>
           <Button
+            ref={worseToggle}
             aria-pressed={worseOnly}
             onClick={() => setWorseOnly((value) => !value)}
             className="aria-pressed:bg-soft aria-pressed:text-accent aria-pressed:underline"
@@ -807,7 +809,17 @@ function ComparisonView({
             </div>
           ) : (
             <StateView kind="empty" title="No loaded row is worse than the baseline">
-              <p>Clear the filter to see every row.</p>
+              <div className="-ml-2.5">
+                <Button
+                  onClick={() => {
+                    // Clear filters goes away once pressed: section 2.6 of docs/ui.md.
+                    worseToggle.current?.focus();
+                    setWorseOnly(false);
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </div>
             </StateView>
           )
         ) : comparison.isPending ? (

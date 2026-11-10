@@ -792,6 +792,21 @@ describe("picking and shaping the comparison", () => {
       expect(await screen.findByRole("button", { name: "Load more rows" })).toBe(more);
     });
 
+    it("clears the filter on request and hands focus to the toggle that stays", async () => {
+      renderApp(BOTH, routes({ "POST /experiments/compare": answer(30, 0, 0) }));
+      await screen.findByRole("table", { name: "Comparison" });
+      const toggle = screen.getByRole("button", { name: "Only worse than baseline" });
+      fireEvent.click(toggle);
+      await screen.findByText("No loaded row is worse than the baseline");
+      expect(screen.queryByRole("button", { name: "Load more rows" })).toBeNull();
+      const clear = screen.getByRole("button", { name: "Clear filters" });
+      clear.focus();
+      fireEvent.click(clear);
+      await screen.findByRole("table", { name: "Comparison" });
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      expect(document.activeElement).toBe(toggle);
+    });
+
     it("goes back to loading on scroll when the filter is turned off", async () => {
       const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": answer(30, 2, 1) }));
       const table = await screen.findByRole("table", { name: "Comparison" });
