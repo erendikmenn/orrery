@@ -153,6 +153,11 @@ describe("the review queue list", () => {
     });
   });
 
+  it("names the create form for what it is, not for its button", async () => {
+    renderApp(`${PAGE}?create=true`, routes());
+    expect(await screen.findByRole("form", { name: "New review queue" })).toBeTruthy();
+  });
+
   it("says where feedback keys come from when a workspace has none", async () => {
     renderApp(`${PAGE}?create=true`, routes({ "GET /feedback-configs": () => ({ items: [] }) }));
     await screen.findByText(/no feedback key yet/);

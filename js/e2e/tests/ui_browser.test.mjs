@@ -1880,7 +1880,7 @@ test(
     const page = await openPage(endpoint);
     await page.goto(`${endpoint}/w/${first.id}/queues`);
     await page.getByRole("link", { name: "New review queue" }).click();
-    const form = page.getByRole("form", { name: "Create queue" });
+    const form = page.getByRole("form", { name: "New review queue" });
     await form.getByRole("button", { name: "Add rubric item" }).click();
     await form.getByLabel("Feedback key 1").selectOption(key);
     await form.getByLabel("Required").check();
@@ -2009,7 +2009,7 @@ test("the queue screens hold at phone width, by keyboard, in both themes", { ski
       `${theme}: the focus ring shows`,
     );
     await page.keyboard.press("Enter");
-    const form = page.getByRole("form", { name: "Save" });
+    const form = page.getByRole("form", { name: "Edit review queue" });
     await form.getByLabel("Name", { exact: true }).waitFor();
     await until(
       () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),

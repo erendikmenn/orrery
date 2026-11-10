@@ -310,6 +310,12 @@ describe("a review queue's page", () => {
     );
   });
 
+  it("names the edit form for what it is, not for its button", async () => {
+    renderApp(PAGE, routes());
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(await screen.findByRole("form", { name: "Edit review queue" })).toBeTruthy();
+  });
+
   it("saves an edit whole, carrying rubric text the form has no control for", async () => {
     const { api } = renderApp(
       PAGE,

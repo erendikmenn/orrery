@@ -163,6 +163,7 @@ export function QueueForm({
   workspaceId,
   initial,
   save,
+  formLabel,
   saveLabel,
   savingLabel,
   nameRef,
@@ -171,6 +172,8 @@ export function QueueForm({
   workspaceId: string;
   initial: QueueDraft;
   save: UseMutationResult<Queue, Error, QueueWrite>;
+  /** What the form is, for a screen reader's list of landmarks. */
+  formLabel: string;
   saveLabel: string;
   savingLabel: string;
   nameRef?: Ref<HTMLInputElement>;
@@ -199,7 +202,7 @@ export function QueueForm({
   return (
     <form
       noValidate
-      aria-label={saveLabel}
+      aria-label={formLabel}
       onSubmit={submit}
       className="flex max-w-3xl flex-col gap-4 px-5 py-4"
     >

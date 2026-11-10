@@ -414,6 +414,7 @@ export function QueuePage() {
           workspaceId={workspaceId}
           initial={draft}
           save={save}
+          formLabel="Edit review queue"
           saveLabel="Save"
           savingLabel="Saving ..."
           nameRef={nameField}
