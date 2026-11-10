@@ -1129,16 +1129,28 @@ score worse than the baseline reads in accent, since that is what the reader cam
 find. Each result links to its trace.
 
 The score columns are the three keys with the most entries, unless `keys` names others.
-Turning a key off narrows `feedback_keys`, and the known keys are those of the compared
-experiments' aggregates and `evaluator_keys`. A score compares as its first repetition's
+Turning a key off narrows `feedback_keys`. The known keys are those of the compared
+experiments' aggregates and `evaluator_keys`; since `feedback_keys` narrows the aggregates
+too, while a list is named the page also reads the comparison once with no keys and
+`limit` 1, so every key stays on offer, and a failed read of that says so beside the
+toggles. A score compares as its first repetition's
 newest entry, the value its cell shows, against the baseline's first repetition's, and a
 boolean counts as 1 or 0. A score is worse by `is_lower_score_better`, and until the
 feedback configs have answered nothing reads as worse, since the direction is not known.
-It says the word beside the number, not only in colour. A key in the `keys` list is
+It says the word beside the number, not only in colour, and a failed result says error
+beside its text. Until the feedback configs have answered, Only worse than baseline
+cannot be turned on; if they cannot be read the page says so, with Try again, and nothing
+reads as worse. A key in the `keys` list is
 percent-encoded, so one with a comma survives the URL. A link naming more than ten
 experiments is refused before any read, and offers to keep the first ten. Experiments
 come from an experiment's Compare link, then Add an experiment, which lists its dataset's
-experiments. The first id stays the baseline: there is no control to change it.
+experiments and takes effect on its Add button, since arrow keys on a closed select change
+its value. The first id stays the baseline: there is no control to change it.
+
+Only worse than baseline and sorting by a score column work on the loaded rows, and say so
+(L13). Under that filter a further page comes only from Load more rows, since the rows it
+keeps need not grow as pages arrive and loading on scroll would walk every page; when
+nothing is left to show it also offers Clear filters.
 
 **States.**
 
@@ -1147,10 +1159,12 @@ experiments. The first id stays the baseline: there is no control to change it.
 - Loading: standard.
 - Error: a 400 means different datasets, and each id can be removed. A 404 means an id is
   gone: the answer does not say which, so the page reads each with `getExperiment` and
-  offers to drop the ones that are gone.
+  offers to drop the ones that are gone. When a Refresh fails like this with rows already
+  on screen, the rows stay with their stale note and the same offer beside them.
 - Running spans: a `pending` result reads running. While an experiment runs, the band
   polls `getExperiment` as in 7.12, and the rows have a Refresh button, so a row does
-  not change under the reader.
+  not change under the reader. A poll that fails says the band may be stale, and keeps
+  polling unless retrying cannot help, as with a 404.
 - Large data:
   - Rows are virtualized, and pages may be short, since one stops before 2,000 runs.
   - A cell may hold up to 100 repetitions: show the first, and a count that expands.
