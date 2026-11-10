@@ -1829,3 +1829,215 @@ test(
     }
   },
 );
+
+async function putFeedbackConfig(workspaceId, key, config) {
+  const response = await fetch(`${endpoint}/api/v1/feedback-configs/${encodeURIComponent(key)}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", "x-workspace-id": workspaceId },
+    body: JSON.stringify({ config }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+}
+
+async function rootRunIds(workspaceId, count) {
+  const to = new Date(Date.now() + 60_000).toISOString();
+  const from = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const page = await api(endpoint, "/runs/query", {
+    workspaceId,
+    body: { project_ids: [mainProjectId], time_range: { from, to }, root_only: true, limit: count },
+  });
+  assert.ok(page.items.length >= count, `${count} runs to review`);
+  return page.items.slice(0, count).map((run) => run.id);
+}
+
+async function queueWithItems(workspaceId, name, rubricItems, runIds) {
+  const created = await fetch(`${endpoint}/api/v1/annotation-queues`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": workspaceId },
+    body: JSON.stringify({ name, rubric_items: rubricItems }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const queue = await created.json();
+  if (runIds.length > 0) {
+    const added = await fetch(`${endpoint}/api/v1/annotation-queues/${queue.id}/items`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": workspaceId },
+      body: JSON.stringify({ run_ids: runIds }),
+    });
+    assert.equal(added.status, 201, await added.clone().text());
+  }
+  return queue;
+}
+
+test(
+  "a review queue is made through the form, reviewed in the loop and deleted",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const key = `quality_${suffix}`;
+    await putFeedbackConfig(first.id, key, { type: "continuous", min: 0, max: 1 });
+
+    const page = await openPage(endpoint);
+    await page.goto(`${endpoint}/w/${first.id}/queues`);
+    await page.getByRole("link", { name: "New review queue" }).click();
+    const form = page.getByRole("form", { name: "Create queue" });
+    await form.getByRole("button", { name: "Add rubric item" }).click();
+    await form.getByLabel("Feedback key 1").selectOption(key);
+    await form.getByLabel("Required").check();
+    await form.getByRole("button", { name: "Create queue" }).click();
+    await form.getByText("Enter a name.").waitFor();
+    const queueName = `queue_${suffix}`;
+    await form.getByLabel("Name", { exact: true }).fill(queueName);
+    await form.getByRole("button", { name: "Create queue" }).click();
+    await page.getByRole("heading", { level: 1, name: queueName }).waitFor();
+    await page.getByText("No items yet").waitFor();
+    const queueId = new URL(page.url()).pathname.split("/").pop();
+
+    const runIds = await rootRunIds(first.id, 3);
+    const added = await fetch(`${endpoint}/api/v1/annotation-queues/${queueId}/items`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({ run_ids: runIds }),
+    });
+    assert.equal(added.status, 201);
+
+    await page.reload();
+    await page.getByRole("table", { name: "Items" }).getByRole("row").nth(3).waitFor();
+    await page.getByRole("link", { name: "Start reviewing" }).click();
+
+    const review = page.getByRole("form", { name: "Review" });
+    const score = review.getByLabel("Score (0 to 1)");
+    await score.waitFor();
+    await page.getByText(/^Reserved until/).waitFor();
+
+    // An empty required item is refused where it is, and nothing is sent.
+    await review.getByRole("button", { name: "Submit" }).click();
+    await review.getByText("This item needs an answer.").waitFor();
+
+    await score.fill("0.5");
+    await review.getByRole("button", { name: "Submit" }).click();
+    await page.getByText("Saved.").waitFor();
+    await until(
+      async () => (await review.getByLabel("Score (0 to 1)").inputValue()) === "",
+      "the next item has a clean form",
+    );
+
+    await review.getByRole("button", { name: "Skip" }).click();
+    await page.getByText("Skipped.").waitFor();
+
+    // The third item is submitted behind this page's back: the 409 moves on, in words.
+    await until(
+      async () => (await review.getByLabel("Score (0 to 1)").inputValue()) === "",
+      "the third item is shown",
+    );
+    const reserved = await fetch(`${endpoint}/api/v1/annotation-queues/${queueId}/items/next`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: "{}",
+    });
+    assert.equal(reserved.status, 200);
+    const third = await reserved.json();
+    const behind = await fetch(
+      `${endpoint}/api/v1/annotation-queues/${queueId}/items/${third.id}/submit`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-workspace-id": first.id },
+        body: JSON.stringify({ status: "completed", scores: [{ key, score: 1 }] }),
+      },
+    );
+    assert.equal(behind.status, 200, await behind.clone().text());
+    await review.getByLabel("Score (0 to 1)").fill("1");
+    await review.getByRole("button", { name: "Submit" }).click();
+    await page.getByText(/Another reviewer holds that item/).waitFor();
+    await page.getByText("Nothing left to review").waitFor();
+
+    // The counts and the items now say what happened.
+    await page.getByRole("link", { name: "Back to the queue" }).first().click();
+    await page.getByRole("heading", { level: 1, name: queueName }).waitFor();
+    const facts = page.locator("dl").first();
+    await facts.getByText("Completed").waitFor();
+    await until(
+      async () =>
+        (await facts.locator("div", { hasText: "Completed" }).locator("dd").innerText()) === "2",
+      "two completed",
+    );
+    assert.equal(
+      await facts.locator("div", { hasText: "Skipped" }).locator("dd").innerText(),
+      "1",
+    );
+
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete this review queue?" });
+    await dialog.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("heading", { level: 1, name: "Review queues" }).waitFor();
+    await closePage(page);
+  },
+);
+
+test("the queue screens hold at phone width, by keyboard, in both themes", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const key = `phone_${suffix}`;
+  await putFeedbackConfig(first.id, key, { type: "continuous", min: 0, max: 1 });
+  const runIds = await rootRunIds(first.id, 4);
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const queue = await queueWithItems(
+      first.id,
+      `phone_${theme}_${suffix}_${"long_name_".repeat(8)}`,
+      [{ feedback_key: key, is_required: true }],
+      theme === "paper" ? runIds.slice(0, 2) : runIds.slice(2, 4),
+    );
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 780 }, colorScheme });
+    await page.goto(`${endpoint}/w/${first.id}/queues`);
+    await page.getByRole("table", { name: "Review queues" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the list`);
+    await shot(page, `queues-${theme}-360`);
+
+    await page.goto(`${endpoint}/w/${first.id}/queues/${queue.id}`);
+    await page.getByRole("table", { name: "Items" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the queue`);
+    await shot(page, `queue-${theme}-360`);
+
+    // Worked by keyboard, with the focus ring showing.
+    await page.getByRole("button", { name: "Edit" }).focus();
+    assert.equal(
+      await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+      "solid",
+      `${theme}: the focus ring shows`,
+    );
+    await page.keyboard.press("Enter");
+    const form = page.getByRole("form", { name: "Save" });
+    await form.getByLabel("Name", { exact: true }).waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),
+      `${theme}: focus moves into the form`,
+    );
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the form`);
+    await shot(page, `queue-edit-${theme}-360`);
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await until(
+      () => page.evaluate(() => document.activeElement?.textContent === "Edit"),
+      `${theme}: focus returns to Edit`,
+    );
+
+    await page.goto(`${endpoint}/w/${first.id}/queues/${queue.id}/review`);
+    const review = page.getByRole("form", { name: "Review" });
+    await review.getByLabel("Score (0 to 1)").waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the review`);
+    await shot(page, `review-${theme}-360`);
+
+    await review.getByLabel("Score (0 to 1)").focus();
+    await page.keyboard.type("0.5");
+    await review.getByRole("button", { name: "Submit" }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("Saved.").waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.textContent === "Back to the queue"),
+      `${theme}: focus goes to the control that stays`,
+    );
+    await closePage(page);
+  }
+});
