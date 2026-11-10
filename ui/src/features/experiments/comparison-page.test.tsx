@@ -303,6 +303,65 @@ describe("a failure", () => {
   });
 });
 
+describe("a failure with rows already on screen", () => {
+  const refreshFails = (failure: ApiFailure, extra: FakeRoutes = {}) => {
+    let first = true;
+    return routes({
+      "POST /experiments/compare": () => {
+        if (first) {
+          first = false;
+          return compareReply([row([run(1)], [run(1)])]);
+        }
+        return failure;
+      },
+      ...extra,
+    });
+  };
+  const notFound = () => new ApiFailure(404, "not_found", "experiment not found");
+
+  it("names the experiment that is gone after a Refresh answered 404", async () => {
+    const { api } = renderApp(
+      BOTH,
+      refreshFails(notFound(), {
+        "GET /experiments/{experiment_id}": (request) =>
+          request.path.endsWith(OTHER_ID) ? notFound() : baseline(),
+      }),
+    );
+    await screen.findByRole("table", { name: "Comparison" });
+    expect(api.requestsTo("GET /experiments/{experiment_id}")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("What is shown may be out of date.")).toBeTruthy();
+    expect(await screen.findByText("is gone")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: `Remove ${OTHER_ID} from the comparison` }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: `Remove ${EXPERIMENT_ID} from the comparison` }),
+    ).toBeNull();
+    expect(api.requestsTo("GET /experiments/{experiment_id}")).toHaveLength(2);
+    expect(screen.getByRole("table", { name: "Comparison" })).toBeTruthy();
+  });
+
+  it("offers to remove each id after a Refresh answered 400", async () => {
+    renderApp(BOTH, refreshFails(new ApiFailure(400, "invalid", "must name one dataset")));
+    await screen.findByRole("table", { name: "Comparison" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      await screen.findByRole("button", { name: `Remove ${OTHER_ID} from the comparison` }),
+    ).toBeTruthy();
+  });
+
+  it("offers no removal after a 500, nothing being wrong with the ids", async () => {
+    renderApp(BOTH, refreshFails(new ApiFailure(500, "internal", "boom")));
+    await screen.findByRole("table", { name: "Comparison" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText("What is shown may be out of date.");
+    expect(
+      screen.queryByRole("button", { name: `Remove ${OTHER_ID} from the comparison` }),
+    ).toBeNull();
+  });
+});
+
 describe("while an experiment runs", () => {
   it("reads a failed run with no error text as error", async () => {
     renderApp(

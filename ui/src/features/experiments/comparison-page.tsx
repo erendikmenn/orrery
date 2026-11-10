@@ -514,16 +514,20 @@ function Recovery({
   workspaceId,
   ids,
   error,
+  nextPage,
   onRemove,
 }: {
   workspaceId: string;
   ids: string[];
   error: unknown;
+  /** The failure was of a further page, whose 400 is about its cursor and not the ids. */
+  nextPage: boolean;
   onRemove: (id: string) => void;
 }) {
   const notFound = error instanceof ApiError && error.status === 404;
+  const refused = error instanceof ApiError && error.status === 400 && !nextPage;
   const { known, gone } = useGoneExperiments(workspaceId, ids, notFound);
-  const removable = notFound ? gone : ids;
+  const removable = notFound ? gone : refused ? ids : [];
   if (notFound && !known) {
     return <p className="px-5 text-muted">Looking for which experiment is gone ...</p>;
   }
@@ -702,6 +706,15 @@ function ComparisonView({
           />
         ) : null}
       </LiveNote>
+      {comparison.isError && hasRows ? (
+        <Recovery
+          workspaceId={workspaceId}
+          ids={ids}
+          error={comparison.error}
+          nextPage={comparison.isFetchNextPageError}
+          onRemove={remove}
+        />
+      ) : null}
       {experiments.length > 0 ? (
         <section aria-label="Experiments" className="flex flex-col gap-3 px-5 py-4">
           <div className="flex flex-wrap gap-3">
@@ -835,6 +848,7 @@ function ComparisonView({
               workspaceId={workspaceId}
               ids={ids}
               error={comparison.error}
+              nextPage={false}
               onRemove={remove}
             />
           </>
