@@ -1356,6 +1356,25 @@ describe("polling", () => {
     expect(queries(api).length).toBeGreaterThan(held);
   });
 
+  it("holds the rows still when the connection returns while Select is on", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
   it("does not offer Refresh under Select on a custom range, which never polled", async () => {
     const item = run();
     renderApp(

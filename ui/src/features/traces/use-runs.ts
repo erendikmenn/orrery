@@ -96,7 +96,7 @@ export function useRuns(
         ? previous
         : undefined,
     refetchOnMount: onlyOnePage,
-    refetchOnReconnect: onlyOnePage,
+    refetchOnReconnect: (query) => !held && onlyOnePage(query),
     refetchInterval: (query) =>
       held || nextPageFailed(query.state)
         ? false
