@@ -444,6 +444,25 @@ describe("while an experiment runs", () => {
     expect(within(table).getByText("error")).toBeTruthy();
   });
 
+  it("says a failed run with the word error beside its text, in accent", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row(
+              [run(1)],
+              [run(null, { status: "error", error_preview: "the tool returned nothing" })],
+            ),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const link = within(table).getByRole("link", { name: "error the tool returned nothing" });
+    expect(link.className).toContain("text-accent");
+    expect(within(link).getByText("error").className).toContain("text-accent");
+  });
+
   it("reads a pending result as running", async () => {
     renderApp(
       BOTH,

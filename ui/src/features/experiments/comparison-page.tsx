@@ -391,8 +391,10 @@ function OutputCell({
         params={{ workspaceId, traceId: run.trace_id }}
         search={{}}
         title={text === null || text === undefined ? undefined : shortened(text)}
-        className={`flex min-h-11 min-w-0 items-center font-mono text-label ${failed ? "text-accent" : ""}`}
+        className={`flex min-h-11 min-w-0 items-center gap-1 font-mono text-label ${failed ? "text-accent" : ""}`}
       >
+        {/* Status is always a word, never colour alone: section 2.6. */}
+        {failed && !statusOnly ? <StatusText status="error" /> : null}
         <span className="truncate">
           {statusOnly ? (
             <StatusText status={run.status} />
