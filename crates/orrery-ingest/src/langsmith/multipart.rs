@@ -34,10 +34,7 @@ use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::op::{OpKind, timestamp};
 use crate::parts::{Part, Parts};
-use crate::shape::{
-    JSON_VALUE_BYTES, LANGSMITH_JSON_TEXT_COPIES, OPERATION_BYTES, decoding_bytes, json_shape,
-    repaired_bytes,
-};
+use crate::shape::{JsonText, OPERATION_BYTES};
 
 /// The longest attachment name accepted.
 pub const MAX_ATTACHMENT_NAME_BYTES: usize = 1_024;
@@ -185,22 +182,6 @@ fn multipart_error(err: multer::Error) -> IngestError {
     }
 }
 
-/// The JSON text a request's parts held so far.
-#[derive(Clone, Copy, Debug)]
-struct JsonText {
-    /// Its bytes, as lenient JSON reads them.
-    bytes: usize,
-    /// See [`PartLimits::max_decoded`].
-    max_decoded: usize,
-}
-
-impl JsonText {
-    /// What decoding the text takes.
-    const fn decoding(self) -> usize {
-        decoding_bytes(self.bytes, LANGSMITH_JSON_TEXT_COPIES, self.max_decoded)
-    }
-}
-
 /// Reads one JSON part, charging it to `reservation` on top of `held`
 /// bytes: twice its bytes (the bytes and their decoded form) as they
 /// arrive, then, before it is parsed, what is left of its share of the
@@ -218,12 +199,7 @@ async fn read_json_part(
         bytes.extend_from_slice(&chunk);
         tokio::task::coop::consume_budget().await;
     }
-    let before = text.decoding();
-    text.bytes = text.bytes.saturating_add(repaired_bytes(&bytes));
-    let share = text.decoding().saturating_sub(before);
-    *held = held
-        .saturating_add(share.saturating_sub(bytes.len().saturating_mul(2)))
-        .saturating_add(json_shape(&bytes).memory(JSON_VALUE_BYTES));
+    *held = held.saturating_add(text.add(&bytes));
     charge(reservation, *held).await?;
     Ok(bytes.freeze())
 }
@@ -338,10 +314,7 @@ where
     let mut latest: HashMap<(OpKind, RunId), usize> = HashMap::new();
     let mut latest_of_run: HashMap<RunId, usize> = HashMap::new();
     let mut operations: usize = 0;
-    let mut text = JsonText {
-        bytes: 0,
-        max_decoded: limits.max_decoded,
-    };
+    let mut text = JsonText::new(limits.max_decoded);
     while let Some(mut field) = multipart.next_part().await.map_err(multipart_error)? {
         request.parts += 1;
         if request.parts > limits.max_parts {
@@ -534,7 +507,7 @@ mod tests {
         read_multipart(chunks, "B", &sink, LIMITS, &mut reservation, 0)
             .await
             .unwrap();
-        assert!(reservation.reserved() >= 3 * size * LANGSMITH_JSON_TEXT_COPIES);
+        assert!(reservation.reserved() >= 3 * size * crate::shape::LANGSMITH_JSON_TEXT_COPIES);
     }
 
     #[tokio::test]

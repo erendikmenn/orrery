@@ -117,6 +117,43 @@ pub const fn decoding_bytes(text: usize, copies: usize, max_decoded: usize) -> u
     if capped > floor { capped } else { floor }
 }
 
+/// The JSON text a multipart request's parts held so far: each part's share
+/// of [`decoding_bytes`] is what is left of the request's copies once the
+/// parts before it are counted, so the cap applies to the request and not to
+/// each part.
+#[derive(Clone, Copy, Debug)]
+pub struct JsonText {
+    /// Its bytes, as lenient JSON reads them.
+    bytes: usize,
+    /// The most bytes the body may decode to, which caps the copies.
+    max_decoded: usize,
+}
+
+impl JsonText {
+    /// No text yet, for a body of at most `max_decoded` bytes.
+    pub const fn new(max_decoded: usize) -> Self {
+        Self {
+            bytes: 0,
+            max_decoded,
+        }
+    }
+
+    const fn decoding(self) -> usize {
+        decoding_bytes(self.bytes, LANGSMITH_JSON_TEXT_COPIES, self.max_decoded)
+    }
+
+    /// Counts a part read in full, of which twice its bytes are already
+    /// charged: the rest of what decoding it takes, and its values.
+    pub fn add(&mut self, part: &[u8]) -> usize {
+        let before = self.decoding();
+        self.bytes = self.bytes.saturating_add(repaired_bytes(part));
+        let share = self.decoding().saturating_sub(before);
+        share
+            .saturating_sub(part.len().saturating_mul(2))
+            .saturating_add(json_shape(part).memory(JSON_VALUE_BYTES))
+    }
+}
+
 /// An upper bound on the JSON values and objects in `text`, with no
 /// operations: every value but the first of an array or object follows a
 /// comma, every array or object starts with a bracket. Brackets and commas
@@ -383,6 +420,19 @@ mod tests {
         // two copies.
         assert_eq!(decoding_bytes(3_000, 5, 1_000), 6_000);
         assert_eq!(decoding_bytes(usize::MAX, 5, 1_000), usize::MAX);
+    }
+
+    #[test]
+    fn json_text_charges_what_is_left_of_the_copies() {
+        let mut text = JsonText::new(1_000);
+        // Five copies of three bytes, two of them already charged; one value.
+        assert_eq!(text.add(b"123"), 9 + JSON_VALUE_BYTES);
+        // An invalid byte is a three-byte character.
+        assert_eq!(text.add(b"\xff"), 15 - 2 + JSON_VALUE_BYTES);
+        // Past the cap of twice the decoded limit only the bytes count.
+        let mut text = JsonText::new(100);
+        assert_eq!(text.add(&[b'1'; 40]), 200 - 80 + JSON_VALUE_BYTES);
+        assert_eq!(text.add(&[b'1'; 40]), JSON_VALUE_BYTES);
     }
 
     #[test]
