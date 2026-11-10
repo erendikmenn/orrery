@@ -72,6 +72,13 @@ function Totals({ totals }: { totals: StatsBucket }) {
       <Fact label="Runs" value={totals.run_count.toLocaleString("en-US")} />
       <Fact label="Errors" value={totals.error_count.toLocaleString("en-US")} attention={failed} />
       <Fact label="Error rate" value={formatRate(totals.error_rate)} attention={failed} />
+      {/* Beside the run counts and never added to them: a rootless trace has no root run. */}
+      <Fact label="Rootless traces" value={totals.rootless_trace_count.toLocaleString("en-US")} />
+      <Fact
+        label="Rootless with errors"
+        value={totals.rootless_error_trace_count.toLocaleString("en-US")}
+        attention={totals.rootless_error_trace_count > 0}
+      />
       <Fact label="p50" value={formatDuration(totals.latency_p50_ms)} />
       <Fact label="p99" value={formatDuration(totals.latency_p99_ms)} />
       <Fact label="Tokens" value={formatTokens(totals.total_tokens)} />
@@ -239,9 +246,10 @@ export function StatsPage() {
     }));
 
   const shown = stats.data;
-  const noRuns = shown?.totals.run_count === 0;
+  // A range of nothing but rootless traces has runs to show under "root runs only".
+  const nothingHere = shown?.totals.run_count === 0 && shown.totals.rootless_trace_count === 0;
   // An empty state waits for the answer: the previous range's nothing says nothing yet.
-  const holding = shown !== undefined && !(noRuns && stats.isPlaceholderData);
+  const holding = shown !== undefined && !(nothingHere && stats.isPlaceholderData);
 
   return (
     <>
@@ -306,7 +314,7 @@ export function StatsPage() {
               ) : null}
             </div>
           ) : null}
-          {shown.totals.run_count === 0 ? (
+          {nothingHere ? (
             <StateView kind="empty" title="No runs in this range">
               <p>Send a run to this project, or try a wider range.</p>
             </StateView>
@@ -316,6 +324,7 @@ export function StatsPage() {
               <StatsCharts buckets={shown.buckets} interval={shown.interval} />
               <p className="px-5 text-muted">
                 Open runs count in volume and not in latency.
+                {search.root_only === false ? "" : " Traces without a root are counted apart."}
                 {shown.totals.run_count > QUANTILE_SAMPLE_ABOVE
                   ? " Above 8,192 observations in a bucket or in the range, quantiles are estimates."
                   : ""}

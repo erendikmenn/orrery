@@ -211,6 +211,8 @@ function bucketFacts(bucket: StatsBucket): [string, string][] {
     ["runs", formatCount(bucket.run_count)],
     ["errors", formatCount(bucket.error_count)],
     ["error rate", formatRate(bucket.error_rate)],
+    ["rootless traces", formatCount(bucket.rootless_trace_count)],
+    ["rootless with errors", formatCount(bucket.rootless_error_trace_count)],
     ["p50", formatDuration(bucket.latency_p50_ms)],
     ["p99", formatDuration(bucket.latency_p99_ms)],
     ["first token", formatDuration(bucket.first_token_p50_ms)],

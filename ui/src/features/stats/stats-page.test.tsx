@@ -560,6 +560,93 @@ describe("the feedback tables", () => {
   });
 });
 
+describe("rootless traces", () => {
+  const withRootless = (fields: Partial<StatsBucket>) =>
+    routes(() =>
+      answer({
+        totals: bucket(START, fields),
+        buckets: [bucket(START, fields)],
+      }),
+    );
+
+  it("names them beside the run counts, never added in", async () => {
+    renderApp(
+      STATS,
+      withRootless({
+        run_count: 5,
+        error_count: 1,
+        error_rate: 0.2,
+        rootless_trace_count: 2,
+        rootless_error_trace_count: 1,
+      }),
+    );
+
+    const facts = await screen.findByText("Runs");
+    const list = facts.closest("dl") as HTMLElement;
+    expect(within(list).getByText("Runs").parentElement?.textContent).toBe("Runs5");
+    expect(within(list).getByText("Rootless traces").parentElement?.textContent).toBe(
+      "Rootless traces2",
+    );
+    expect(within(list).getByText("Rootless with errors").parentElement?.textContent).toBe(
+      "Rootless with errors1",
+    );
+    const errorCount = within(list).getByText("Rootless with errors").nextElementSibling;
+    expect((errorCount as HTMLElement).className.split(" ")).toContain("text-accent");
+  });
+
+  it("uses no accent for rootless errors when there are none", async () => {
+    renderApp(STATS, withRootless({ run_count: 5, rootless_trace_count: 2 }));
+
+    const label = await screen.findByText("Rootless with errors");
+    expect((label.nextElementSibling as HTMLElement).className.split(" ")).not.toContain(
+      "text-accent",
+    );
+  });
+
+  it("does not call a range of only rootless traces empty", async () => {
+    renderApp(STATS, withRootless({ run_count: 0, rootless_trace_count: 3 }));
+
+    expect(await screen.findByText("Rootless traces")).toBeTruthy();
+    expect(screen.queryByText("No runs in this range")).toBeNull();
+  });
+
+  it("names the rootless counts for one interval in the reader", async () => {
+    renderApp(
+      STATS,
+      routes(() =>
+        answer({
+          totals: bucket(START, { run_count: 1, rootless_trace_count: 1 }),
+          buckets: [
+            bucket(START, { run_count: 1, rootless_trace_count: 1, rootless_error_trace_count: 1 }),
+          ],
+        }),
+      ),
+    );
+
+    const input = await slider();
+    fireEvent.keyDown(input, { key: "Home" });
+
+    await waitFor(() =>
+      expect(input.getAttribute("aria-valuetext")).toContain(
+        "rootless traces 1, rootless with errors 1",
+      ),
+    );
+  });
+
+  it("says traces without a root are counted apart under Root runs only", async () => {
+    renderApp(STATS, withRootless({ run_count: 5, rootless_trace_count: 2 }));
+
+    expect(await screen.findByText(/Traces without a root are counted apart/)).toBeTruthy();
+  });
+
+  it("does not say so when counting every run", async () => {
+    renderApp(`${STATS}?root_only=false`, withRootless({ run_count: 5, rootless_trace_count: 2 }));
+
+    await screen.findByText("Rootless traces");
+    expect(screen.queryByText(/Traces without a root are counted apart/)).toBeNull();
+  });
+});
+
 describe("empty", () => {
   it("says there are no runs in this range, with the next step", async () => {
     renderApp(
