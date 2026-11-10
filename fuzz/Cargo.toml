@@ -135,3 +135,7 @@ required-features = ["afl"]
 [[bin]]
 name = "timestamps"
 required-features = ["afl"]
+
+# orrery never builds SQLite: see vendor/sqlx-sqlite-absent/README.md.
+[patch.crates-io]
+sqlx-sqlite = { path = "../vendor/sqlx-sqlite-absent" }
