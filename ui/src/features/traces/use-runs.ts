@@ -14,6 +14,7 @@ import {
 import { uniqueRows } from "./trace-row.ts";
 
 type RunPage = components["schemas"]["RunPage"];
+type RunQuery = components["schemas"]["RunQuery"];
 type PageParam = { cursor: string | null; window: TimeWindow | null };
 /** `readAt` travels with the rows, so rows kept on screen keep the time they were read. */
 type WindowedPage = RunPage & { window: TimeWindow; readAt: number };
@@ -59,22 +60,23 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
     to: search.to,
   });
 
+  const queryOver = (window: TimeWindow): RunQuery => ({
+    project_ids: [projectId],
+    time_range: window,
+    filter,
+    search: q ?? null,
+    root_only: view !== "runs",
+    sort: { field: sort ?? "start_time", direction: dir ?? "desc" },
+    include_feedback_stats: false,
+    limit: PAGE_SIZE,
+  });
+
   const runs = useInfiniteQuery({
     queryKey,
     queryFn: async ({ pageParam, signal }): Promise<WindowedPage> => {
       const window = pageParam.window ?? timeWindow(search, Date.now());
       const page = await inWorkspace(workspaceId).post("/runs/query", {
-        body: {
-          project_ids: [projectId],
-          time_range: window,
-          filter,
-          search: q ?? null,
-          root_only: view !== "runs",
-          sort: { field: sort ?? "start_time", direction: dir ?? "desc" },
-          include_feedback_stats: false,
-          cursor: pageParam.cursor,
-          limit: PAGE_SIZE,
-        },
+        body: { ...queryOver(window), cursor: pageParam.cursor },
         signal,
       });
       return { ...page, window, readAt: Date.now() };
@@ -116,5 +118,12 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
   /** Names the list on screen: a new query or a refresh is another list. */
   const listKey = `${JSON.stringify(queryKey)}:${refreshes}`;
 
-  return { runs, rows, readAt, refresh, listKey };
+  /** The list on screen as one query, over the same window its rows were read from. */
+  const matching = (): RunQuery =>
+    queryOver(
+      (runs.isPlaceholderData ? undefined : runs.data?.pages[0]?.window) ??
+        timeWindow(search, Date.now()),
+    );
+
+  return { runs, rows, readAt, refresh, listKey, matching };
 }

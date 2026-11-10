@@ -148,6 +148,18 @@ export function useDatasetOptions(workspaceId: string, enabled: boolean) {
   );
 }
 
+export function useQueueOptions(workspaceId: string, enabled: boolean) {
+  return useOptionList(
+    workspaceKey(workspaceId, "rule-options", "queues"),
+    (cursor, signal) =>
+      inWorkspace(workspaceId).get("/annotation-queues", {
+        query: { cursor, limit: PAGE_SIZE },
+        signal,
+      }),
+    enabled,
+  );
+}
+
 export function useExperimentOptions(workspaceId: string, enabled: boolean) {
   return useOptionList(
     workspaceKey(workspaceId, "rule-options", "experiments"),
