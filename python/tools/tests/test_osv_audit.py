@@ -581,8 +581,8 @@ def workspace_members() -> set[str]:
                 if path.name in MANIFESTS
             )
     # A `[patch]` replacement resolves into the root Cargo.lock, like a member.
-    root = tomllib.loads((ROOT / "Cargo.toml").read_text())
-    members.update(table["path"] for table in root.get("patch", {}).get("crates-io", {}).values())
+    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text())
+    members.update(table["path"] for table in cargo.get("patch", {}).get("crates-io", {}).values())
     return members
 
 
