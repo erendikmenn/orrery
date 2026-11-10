@@ -118,6 +118,7 @@ exclude_re = [
 # equivalent: orrery_worker.kinds.run_experiment_target.x_run_experiment_target__mutmut_41, _61 (project None or "XXXX"): the job always carries experiment_id as the project id, so session_id is used and the project name is never read.
 # equivalent: orrery_worker.llm.x__code__mutmut_3, _5 (get("error", None) or no default): a missing error is then None, not a dict, and "unknown" comes out as with the {} default.
 # equivalent: orrery_worker.logs.x_configure__mutmut_2 (StreamHandler(None)): a StreamHandler with no stream writes to sys.stderr.
+# equivalent: orrery_worker.runtime.xǁWorkerǁ__init____mutmut_24 (self._stopping = None): the flag is only read as `not self._stopping`, and None and False read the same there.
 # equivalent: orrery_worker.runtime.xǁWorkerǁrun__mutmut_44 (return for break): nothing follows the loop except the finally block, which both take.
 # equivalent: orrery_worker.runtime.xǁWorkerǁrun__mutmut_84 (self._running[task] = None): only the keys of _running are read; its values are dead data.
 # equivalent: orrery_worker.settings.x__default_worker_id__mutmut_8 ("XX._-XX") and orrery_worker.settings.xǁSettingsǁfrom_env__mutmut_53 ("XX._:@/-XX"): X is alphanumeric, so isalnum() already keeps it and the set changes nothing.

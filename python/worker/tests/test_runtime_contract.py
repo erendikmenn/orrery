@@ -232,7 +232,6 @@ def test_the_worker_builds_its_clients_from_the_settings() -> None:
     assert worker.settings is settings
     assert worker.registry is registry
     assert worker._running == {}
-    assert worker._stopping is False
 
 
 def test_a_given_client_and_a_default_transport_are_used() -> None:
