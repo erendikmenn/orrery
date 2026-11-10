@@ -132,6 +132,28 @@ describe("the review loop", () => {
     await waitFor(() => expect(api.requestsTo(NEXT)).toHaveLength(2));
   });
 
+  it("words each result differently, so a second Saved reaches a screen reader", async () => {
+    let served = 0;
+    renderApp(
+      PAGE,
+      routes({
+        [NEXT]: () => {
+          served += 1;
+          return runItem({ id: served === 1 ? ITEM_ID : OTHER_ITEM_ID });
+        },
+      }),
+    );
+    fireEvent.change(await quality(), { target: { value: "0.5" } });
+    fireEvent.click(submitButton());
+    const first = await screen.findByText("Saved.");
+    expect(first.tagName).toBe("OUTPUT");
+    await waitFor(() => expect(first.textContent).toContain("1 item this visit."));
+    fireEvent.change(await quality(), { target: { value: "0.6" } });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(first.textContent).toContain("2 items this visit."));
+    expect(first.textContent).toContain("Saved.");
+  });
+
   it("sends skipped with no scores and nothing copied", async () => {
     const { api } = renderApp(PAGE, routes());
     await quality();

@@ -374,6 +374,7 @@ export function ReviewPage() {
     queue.data !== undefined && !roundNameBad,
   );
   const [note, setNote] = useState<ReactNode>(null);
+  const [handled, setHandled] = useState(0);
   const backLink = useRef<HTMLAnchorElement>(null);
   const problem = reviewerProblem(reviewer);
   const configMap = useMemo(
@@ -386,8 +387,18 @@ export function ReviewPage() {
     setRound((old) => ({ number: old.number + 1, reviewer: reviewer.trim() }));
     backLink.current?.focus();
   };
+  // The count makes each message differ: a live region only speaks when its text changes.
   const advance = (message: ReactNode) => {
-    setNote(message);
+    const count = handled + 1;
+    setHandled(count);
+    setNote(
+      <>
+        {message}{" "}
+        <span>
+          {count} {count === 1 ? "item" : "items"} this visit.
+        </span>
+      </>,
+    );
     nextRound();
   };
   // A renewal is not tied to the item on screen: once the reservation has ended, reserving
