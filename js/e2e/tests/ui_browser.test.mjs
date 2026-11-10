@@ -1601,6 +1601,9 @@ test("experiments on one dataset compare side by side, and hold at phone width",
     // A picker adds it again, from experiments of the same dataset.
     const picker2 = page.getByLabel("Add an experiment");
     await picker2.selectOption(second.id);
+    // Choosing adds nothing until Add, since arrow keys on a closed select change its value.
+    assert.ok(!page.url().includes(second.id), "the choice alone does not add it");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByRole("region", { name: `compare-next-${suffix}` }).waitFor();
 
     await closePage(page);

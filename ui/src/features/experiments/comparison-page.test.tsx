@@ -791,24 +791,45 @@ describe("picking and shaping the comparison", () => {
     );
     const select = await screen.findByLabelText("Add an experiment");
     await within(select).findByRole("option", { name: "third run" });
+    const before = api.requestsTo("POST /experiments/compare").length;
     fireEvent.change(select, { target: { value: "00000000-0000-4000-8000-0000000000fa" } });
+    // A press of an arrow key on a closed select changes its value: nothing is added yet.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(before);
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() =>
       expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
         experiment_ids: [EXPERIMENT_ID, OTHER_ID, "00000000-0000-4000-8000-0000000000fa"],
       }),
     );
+    expect((screen.getByLabelText("Add an experiment") as HTMLSelectElement).value).toBe("");
   });
 
-  it("leaves focus on Add an experiment after adding one", async () => {
+  it("adds nothing when Add is pressed with no choice", async () => {
+    const { api } = renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const before = api.requestsTo("POST /experiments/compare").length;
+    const add = screen.getByRole("button", { name: "Add" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(add);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(before);
+  });
+
+  it("leaves focus on Add after adding one", async () => {
     renderApp(BOTH, routes());
     await screen.findByRole("table", { name: "Comparison" });
     const select = await screen.findByLabelText("Add an experiment");
     await within(select).findByRole("option", { name: "third run" });
-    select.focus();
     fireEvent.change(select, { target: { value: "00000000-0000-4000-8000-0000000000fa" } });
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByLabelText("Add an experiment")),
-    );
+    const add = screen.getByRole("button", { name: "Add" });
+    add.focus();
+    fireEvent.click(add);
+    await waitFor(() => expect(document.activeElement).toBe(add));
   });
 
   it("removes an experiment from the band and hands focus to Refresh", async () => {

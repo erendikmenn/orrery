@@ -153,19 +153,19 @@ function AddExperiment({
 }) {
   const { experiments, rows } = useExperimentList(workspaceId, datasetId);
   const choices = rows.filter((row) => !picked.includes(row.id));
+  // A choice takes effect on Add: arrow keys on a closed select change its value, so
+  // adding on change would add an experiment with every press.
+  const [choice, setChoice] = useState("");
   if (picked.length >= MAX_COMPARED) {
     return <p className="text-muted">At most {MAX_COMPARED} experiments can be compared.</p>;
   }
+  const chosen = choices.some((row) => row.id === choice) ? choice : "";
   return (
     <div className="flex flex-wrap items-end gap-2">
       <SelectField
         label="Add an experiment"
-        value=""
-        onChange={(event) => {
-          if (event.target.value !== "") {
-            onAdd(event.target.value);
-          }
-        }}
+        value={chosen}
+        onChange={(event) => setChoice(event.target.value)}
         className="min-w-0 flex-[0_1_320px]"
       >
         <option value="">
@@ -177,6 +177,18 @@ function AddExperiment({
           </option>
         ))}
       </SelectField>
+      <Button
+        strong
+        aria-disabled={chosen === ""}
+        onClick={() => {
+          if (chosen !== "") {
+            setChoice("");
+            onAdd(chosen);
+          }
+        }}
+      >
+        Add
+      </Button>
       {experiments.hasNextPage ? (
         <Button
           aria-disabled={experiments.isFetchingNextPage}
