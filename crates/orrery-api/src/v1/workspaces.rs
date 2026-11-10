@@ -12,13 +12,15 @@ use axum::response::{IntoResponse as _, Response};
 use orrery_core::error::ErrorCode;
 use orrery_core::ids::WorkspaceId;
 use orrery_core::patch;
-use orrery_meta::{WORKSPACE_NAME_CONSTRAINT, Workspace};
+use orrery_core::redaction::{RedactionPolicy, default_redacted};
+use orrery_meta::{StoredRedactionPolicy, WORKSPACE_NAME_CONSTRAINT, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{Principal, Tenant};
 use crate::error::ApiError;
 use crate::state::AppState;
+use crate::v1::annotations::caller;
 use crate::v1::extract::{ApiJson, check_name, path_id};
 
 /// The `Workspace` schema.
@@ -151,4 +153,73 @@ pub async fn update(
     };
     let workspace = workspace.ok_or_else(|| ApiError::not_found("workspace"))?;
     Ok(Json(workspace_json(&workspace)).into_response())
+}
+
+/// The `RedactionPolicy` schema: a workspace that never set one has
+/// revision 0 and the defaults.
+fn redaction_policy_json(stored: Option<&StoredRedactionPolicy>) -> Value {
+    let default = RedactionPolicy::default();
+    let policy = stored.map_or(&default, |s| &s.policy);
+    let mut effective: Vec<String> = policy.effective().iter().cloned().collect();
+    effective.sort();
+    json!({
+        "revision": stored.map_or(0, |s| s.revision),
+        "default_redacted": default_redacted(),
+        "keep_keys": policy.keep_keys,
+        "drop_keys": policy.drop_keys,
+        "effective_keys": effective,
+        "changed_by": stored.map(|s| s.changed_by.as_str()),
+        "updated_at": stored.map(|s| s.created_at),
+    })
+}
+
+/// `GET /workspaces/{workspace_id}/redaction-policy`.
+pub async fn redaction_policy(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Path(workspace_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let tenant = in_workspace(&state, &tenant, &workspace_id).await?;
+    let stored = state
+        .meta()
+        .redaction_policies()
+        .current(tenant.scope())
+        .await?;
+    Ok(Json(redaction_policy_json(stored.as_ref())).into_response())
+}
+
+/// `RedactionPolicyUpdate`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedactionPolicyUpdate {
+    keep_keys: Vec<String>,
+    drop_keys: Vec<String>,
+}
+
+/// `PUT /workspaces/{workspace_id}/redaction-policy`: a new revision, for
+/// an admin principal only.
+pub async fn set_redaction_policy(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Path(workspace_id): Path<String>,
+    ApiJson(body): ApiJson<RedactionPolicyUpdate>,
+) -> Result<Response, ApiError> {
+    let tenant = in_workspace(&state, &tenant, &workspace_id).await?;
+    tenant.require_admin()?;
+    let policy = RedactionPolicy::new(body.keep_keys, body.drop_keys)
+        .map_err(|err| ApiError::invalid(&err))?;
+    let stored = state
+        .meta()
+        .redaction_policies()
+        .set(tenant.scope(), &policy, &caller(tenant.principal()))
+        .await?;
+    if let Some(ingest) = state.ingest() {
+        ingest.forget_redaction_policy(tenant.scope().workspace_id());
+    }
+    tracing::info!(
+        workspace = %tenant.scope().workspace_id(),
+        revision = stored.revision,
+        "redaction policy changed"
+    );
+    Ok(Json(redaction_policy_json(Some(&stored))).into_response())
 }

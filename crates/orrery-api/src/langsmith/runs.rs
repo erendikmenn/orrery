@@ -21,7 +21,7 @@ use orrery_core::error::{ErrorCode, HasErrorCode as _};
 use orrery_core::ids::{RunId, WorkspaceScope};
 use orrery_core::run::{Payload, PayloadField, RunDetail, RunSummary};
 use orrery_core::time::Timestamp;
-use orrery_core::usage::Usd;
+use orrery_core::usage::{CountPolicy, Usd};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -184,14 +184,19 @@ pub(crate) async fn dotted_order(
 }
 
 /// The integer entries of a usage details object (`input_token_details`).
+/// Stored tokens keep the producer's spelling, so a count such as `3.0` or
+/// `1E+003` is read as the integer it is.
 fn token_details(details: Option<&Value>, key: &str) -> Value {
     let Some(Value::Object(map)) = details.and_then(|d| d.get(key)) else {
         return Value::Null;
     };
     let ints: Map<String, Value> = map
         .iter()
-        .filter(|(_, value)| value.is_u64() || value.is_i64())
-        .map(|(name, value)| (name.clone(), value.clone()))
+        .filter_map(|(name, value)| {
+            let count = CountPolicy::Exact.langsmith(Some(value)).map(Value::from);
+            let int = count.or_else(|| value.is_i64().then(|| value.clone()))?;
+            Some((name.clone(), int))
+        })
         .collect();
     Value::Object(ints)
 }
@@ -339,7 +344,7 @@ pub async fn run_json(
     let usage: Option<Value> = detail
         .usage_details
         .as_deref()
-        .and_then(|text| serde_json::from_str(text).ok());
+        .and_then(|text| orrery_core::json::parse(text).ok());
     for (field, key) in [
         ("prompt_token_details", "input_token_details"),
         ("completion_token_details", "output_token_details"),

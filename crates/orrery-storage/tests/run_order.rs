@@ -260,7 +260,7 @@ async fn a_cursor_of_the_old_order_ends_its_walk_in_that_order() {
     loop {
         let thread = db
             .storage
-            .get_thread(&scope, project(), "old", &query)
+            .get_thread(&scope, project(), "old", &query, Timestamp::from_micros(0))
             .await
             .unwrap()
             .unwrap();
@@ -335,7 +335,7 @@ async fn a_thread_of_tied_turns_follows_their_ids() {
     loop {
         let detail = db
             .storage
-            .get_thread(&scope, project(), "ties", &query)
+            .get_thread(&scope, project(), "ties", &query, Timestamp::from_micros(0))
             .await
             .unwrap()
             .unwrap();

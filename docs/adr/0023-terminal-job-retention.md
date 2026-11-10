@@ -1,6 +1,7 @@
 # 0023. Compact terminal jobs while retaining idempotency receipts
 
-- **Status:** Accepted
+- **Status:** Accepted; partially superseded by [0033](0033-compact-terminal-jobs-by-default.md):
+  its eligibility sentence and its rollout paragraph
 - **Date:** 2026-10-29
 
 ## Context

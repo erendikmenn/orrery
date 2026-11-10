@@ -80,6 +80,10 @@ info:
       creation).
     - **Bounded queries.** Run, thread and stats queries take a time range; the
       server rejects unbounded scans.
+    - **Connections.** An HTTP/1 answer on a connection that stays open says
+      `Keep-Alive: timeout=<seconds>`, a second below the server's 10 s limit
+      on the headers of the next request, at which an idle connection closes.
+      HTTP/2 answers carry no such header.
     - **Request ids.** Every response carries `x-request-id`: the request's
       own when it is 1 to 128 characters of letters, digits and `-_.:/+=`,
       else one the server generated. Quote it when reporting a problem; the
@@ -233,6 +237,109 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /workspaces/{workspace_id}/redaction-policy:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceIdPath'
+    get:
+      tags: [Workspaces]
+      operationId: getRedactionPolicy
+      summary: The workspace's identity attribute redaction policy
+      responses:
+        '200':
+          description: The current policy, or the defaults at revision 0.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RedactionPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Workspaces]
+      operationId: setRedactionPolicy
+      summary: Change the workspace's identity attribute redaction policy
+      description: |
+        A new revision, kept with who made it; an admin principal only
+        (ADR 0034). It applies to requests received afterwards, within
+        10 seconds while the metadata store is reachable, and never alters
+        stored rows.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RedactionPolicyUpdate'
+      responses:
+        '200':
+          description: The new revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RedactionPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /traces/delete:
+    post:
+      tags: [Traces]
+      operationId: deleteTraces
+      summary: Delete traces of a project
+      description: |
+        Fences the traces, writes a tombstone and answers; rows, blobs and
+        the deletion's cascades go in the background (ADR 0034, data model
+        4.4). An admin principal only. Ids with stored runs only in another
+        project are ignored; ids with no stored run are fenced, so a late
+        span cannot create them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TraceDeleteRequest'
+      responses:
+        '202':
+          description: The deletion, in progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceDeletion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /trace-deletions/{deletion_id}:
+    parameters:
+      - name: deletion_id
+        in: path
+        required: true
+        description: The deletion.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+    get:
+      tags: [Traces]
+      operationId: getTraceDeletion
+      summary: How a trace deletion is going
+      responses:
+        '200':
+          description: The deletion.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceDeletion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /projects:
     get:
       tags: [Projects]
@@ -467,6 +574,38 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /traces/query:
+    post:
+      tags: [Traces]
+      operationId: queryTraces
+      summary: Query traces
+      description: |
+        One `TraceSummary` per trace whose head lies in the projects and the
+        time range, under its head's project and `start_time`. This is the
+        read for a trace's own facts: run reads return the same values for a
+        run whether or not its trace has a root. A root's arrival can change
+        a trace's head, and with it the trace's project, start time and
+        position in a page.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TraceQuery'
+      responses:
+        '200':
+          description: A page of traces.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TracePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /traces/{trace_id}:
     parameters:
       - name: trace_id
@@ -504,7 +643,7 @@ paths:
       tags: [Threads]
       operationId: queryThreads
       summary: Query threads
-      description: Threads of a project (root runs grouped by `thread_id`) active in a time range.
+      description: Threads of a project (turns grouped by `thread_id`) active in a time range. A turn is a root run or the head of a rootless trace.
       requestBody:
         required: true
         content:
@@ -540,7 +679,7 @@ paths:
       tags: [Threads]
       operationId: getThread
       summary: Get a thread
-      description: The thread's summary and its turns (root runs) in start order.
+      description: The thread's summary and its turns (root runs and heads of rootless traces) in start order.
       responses:
         '200':
           description: The thread.
@@ -583,7 +722,7 @@ paths:
             default: 1h
         - name: root_only
           in: query
-          description: Count root runs only (traces). Token and cost totals always count model runs only.
+          description: Count root runs only. Traces without a root are in `rootless_trace_count`. Token and cost totals always count model runs only.
           schema:
             type: boolean
             default: true
@@ -1040,7 +1179,7 @@ paths:
         - $ref: '#/components/parameters/AsOfTime'
         - name: split
           in: query
-          description: Only examples in these splits.
+          description: Only examples in these splits (`base` is the default split).
           schema:
             type: array
             items:
@@ -1377,7 +1516,9 @@ paths:
         items, each with more attempts (as `POST /jobs/{job_id}/retry`); a
         finished experiment runs again. A target error is a result, not a
         failure (its run carries the error), so it is not retried. An
-        experiment of the SDK and a cancelled one are 409.
+        experiment of the SDK, a cancelled one and one whose dataset is
+        deleted are 409, and so is one with a failure it would retry whose
+        job has been compacted (past the job retention period).
       responses:
         '200':
           description: The experiment.
@@ -1584,7 +1725,7 @@ paths:
         Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Soft delete: the name is free again, its rules are deleted and
         their queued jobs cancelled (leased ones finish), and a judge lets
-        go of its provider credential.
+        go of its provider credential, unless a running experiment pinned it.
       responses:
         '204':
           description: Deleted.
@@ -1769,8 +1910,13 @@ paths:
         them a page at a time at backfill priority, with the rule's
         filter and sampling, while the rule has fewer than 2,000 queued
         backfill jobs, and resumes where it stopped after a restart. A run
-        the rule evaluated already is not evaluated again. The range may
-        span at most 400 days and may not end in the future.
+        that already has a job for this rule and evaluator is skipped,
+        whatever that job's outcome. Retry a failed or cancelled job with
+        `POST /jobs/{job_id}/retry` within the retention period; after that
+        only a new rule evaluates the run. The range may
+        span at most 400 days and may not end in the future. A rule whose
+        target is deleted is 404; deleting the target of a running backfill
+        ends it `done` with `stop_reason: target_deleted`.
       requestBody:
         required: true
         content:
@@ -2214,11 +2360,15 @@ paths:
       summary: Delete a provider credential
       description: |
         Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
-        Returns 409 while a live evaluator or running experiment configuration
-        references the credential. Finished/cancelled runner configurations and
-        historical job revisions alone do not prevent deletion. Deletion and
-        admission of a live reference serialize; a later proxy use of a removed
-        credential returns 422. Retrying a runner requires its credential again.
+        Returns 409 while a live evaluator, or a running experiment's target or
+        pinned evaluator revisions, reference the credential;
+        `details.experiment_ids` names up to ten running blockers, and
+        finishing or cancelling them releases it. Finished/cancelled runner
+        configurations and historical job revisions alone do not prevent
+        deletion. Changing the secret and shredding workspace keys stay
+        allowed. Deletion and admission of a live reference serialize; a later
+        proxy use of a removed credential returns 422. Retrying a runner
+        requires its credentials again.
       responses:
         '204':
           description: Deleted.
@@ -2310,7 +2460,9 @@ paths:
         Creates a key in the caller's workspace (so it needs an existing key
         of that workspace, or local mode). A workspace's first key comes from
         `orrery admin create-api-key` or `ORRERY_BOOTSTRAP_API_KEY`
-        (docs/architecture.md section 7).
+        (docs/architecture.md section 7). Any key creates `member` keys;
+        only an admin principal (an `admin` key or the local user) creates
+        an `admin` key (ADR 0034). Job keys are refused.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -2330,6 +2482,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api-keys/{api_key_id}:
     parameters:
       - name: api_key_id
@@ -2343,11 +2497,16 @@ paths:
       tags: [API keys]
       operationId: revokeApiKey
       summary: Revoke an API key
+      description: |
+        Any key of the workspace revokes a `member` key; only an admin
+        principal revokes an `admin` key (ADR 0034). Job keys are refused.
       responses:
         '204':
           description: Revoked.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -2423,7 +2582,8 @@ paths:
       description: |
         The workspace's jobs, newest first by creation. Jobs are created by
         orrery itself (rules, the experiment runner, credential checks),
-        never through this API.
+        never through this API. Jobs past the retention period are omitted
+        once compacted.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
         - name: kind
@@ -3613,10 +3773,17 @@ components:
           description: True for a parent that is referenced but has not arrived.
     TraceTree:
       type: object
-      required: [trace_id, runs, run_count]
+      required: [trace_id, runs, run_count, head_run_id, root_state, remote_parent]
       properties:
         trace_id:
           $ref: '#/components/schemas/Uuid'
+        head_run_id:
+          $ref: '#/components/schemas/Uuid'
+        root_state:
+          $ref: '#/components/schemas/RootState'
+        remote_parent:
+          type: boolean
+          description: As in `TraceSummary`. This, `head_run_id` and `root_state` read the whole trace, past the 50,000 runs of `runs`.
         runs:
           type: array
           description: Runs in `dotted_order` order.
@@ -3634,6 +3801,137 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         end_time:
           $ref: '#/components/schemas/NullableTimestamp'
+    RootState:
+      type: string
+      enum: [present, awaiting, absent]
+      description: |
+        Whether a trace's root was delivered: `present` when it has a root;
+        else `awaiting` while its latest received event is less than 1 hour
+        old; else `absent`. Server receive time decides, a later event
+        returns `absent` to `awaiting`, and a root makes it `present`.
+        `absent` says only that no root has arrived: not that an agent
+        stopped or failed, and no run's `status` changes with it.
+    TraceSort:
+      type: object
+      properties:
+        field:
+          type: string
+          enum: [start_time]
+          default: start_time
+        direction:
+          type: string
+          enum: [asc, desc]
+          default: desc
+    TraceQuery:
+      type: object
+      required: [project_ids, time_range]
+      properties:
+        project_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/Uuid'
+        time_range:
+          description: The range of the head's `start_time`.
+          allOf:
+            - $ref: '#/components/schemas/TimeRange'
+        filter:
+          description: Matches a trace when any of its runs in these projects and this range matches.
+          oneOf:
+            - $ref: '#/components/schemas/RunFilter'
+            - type: 'null'
+        search:
+          type: [string, 'null']
+          description: Full-text search, matching a trace like `filter`.
+        root_state:
+          type: array
+          description: The root states to return; empty or absent returns every state.
+          items:
+            $ref: '#/components/schemas/RootState'
+        sort:
+          $ref: '#/components/schemas/TraceSort'
+        cursor:
+          type: [string, 'null']
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+    TraceSummary:
+      type: object
+      description: |
+        The per-trace facts of a trace, under its head's project and
+        `start_time`. The head is the trace's first root in sibling order;
+        without a root, its first run whose parent is not stored; without
+        one either (a cycle), its first run. A head locates and names a
+        trace. Unless it is a root, it is not the trace's input, output or
+        outcome: `status`, `end_time`, `latency_ms`, `inputs_preview` and
+        `outputs_preview` are null for a rootless trace, which means unknown.
+      required: [trace_id, project_id, head_run_id, name, run_type, start_time, root_state, remote_parent, thread_id, status, end_time, latency_ms, inputs_preview, outputs_preview, run_count, error_run_count, first_token_time, last_received_at, total_tokens, total_cost, feedback_stats]
+      properties:
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        head_run_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: [string, 'null']
+        run_type:
+          type: [string, 'null']
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        root_state:
+          $ref: '#/components/schemas/RootState'
+        remote_parent:
+          type: boolean
+          description: True when the trace has no root and every run whose parent is not stored carries OTLP `flags` with both 0x100 and 0x200. False does not prove a parent is local, since a producer may omit the flags.
+        thread_id:
+          type: [string, 'null']
+          description: The head's with a root; else that of the trace's first run, in sibling order, that has one.
+        status:
+          oneOf:
+            - $ref: '#/components/schemas/RunStatus'
+            - type: 'null'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        latency_ms:
+          type: [number, 'null']
+        inputs_preview:
+          type: [string, 'null']
+        outputs_preview:
+          type: [string, 'null']
+        run_count:
+          type: integer
+          description: Selected runs of the trace, in every project and at every start time.
+        error_run_count:
+          type: integer
+          description: Those with status `error`.
+        first_token_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        last_received_at:
+          $ref: '#/components/schemas/Timestamp'
+        total_tokens:
+          type: [integer, 'null']
+          description: Over the trace's llm and embedding runs, as a root's rollup has them.
+        total_cost:
+          type: [number, 'null']
+        feedback_stats:
+          description: Feedback on the head run, per key.
+          allOf:
+            - $ref: '#/components/schemas/FeedbackStats'
+
+    TracePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TraceSummary'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
 
     ThreadQuery:
       type: object
@@ -3643,7 +3941,7 @@ components:
           $ref: '#/components/schemas/TimeRange'
         search:
           type: [string, 'null']
-          description: Full-text search over the turns' inputs and outputs.
+          description: Full-text search over the turns' inputs, outputs and errors; a rootless turn answers by its head run's own text.
         cursor:
           type: [string, 'null']
         limit:
@@ -3653,7 +3951,7 @@ components:
           default: 50
     ThreadSummary:
       type: object
-      required: [thread_id, project_id, turn_count, first_start_time, last_start_time]
+      required: [thread_id, project_id, turn_count, rootless_turn_count, error_count, rootless_error_turn_count, first_start_time, last_start_time]
       properties:
         thread_id:
           type: string
@@ -3661,8 +3959,16 @@ components:
           $ref: '#/components/schemas/Uuid'
         turn_count:
           type: integer
+          description: Root turns and rootless turns.
+        rootless_turn_count:
+          type: integer
+          description: Turns that are the heads of rootless traces.
         error_count:
           type: integer
+          description: Root turns with status `error`.
+        rootless_error_turn_count:
+          type: integer
+          description: Rootless turns whose trace holds an error run.
         first_start_time:
           $ref: '#/components/schemas/Timestamp'
         last_start_time:
@@ -3672,14 +3978,15 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         total_tokens:
           type: [integer, 'null']
+          description: Model runs of the turns' traces; a rootless turn adds its whole trace's totals.
         total_cost:
           type: [number, 'null']
         first_inputs_preview:
           type: [string, 'null']
-          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
+          description: The first root turn's. First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         last_outputs_preview:
           type: [string, 'null']
-          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
+          description: The latest root turn's. First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         feedback_stats:
           description: Feedback on the thread and on its turns, per key.
           allOf:
@@ -3696,15 +4003,20 @@ components:
           $ref: '#/components/schemas/NextCursor'
     ThreadDetail:
       type: object
-      required: [thread, turns, next_cursor]
+      required: [thread, turns, rootless_traces, next_cursor]
       properties:
         thread:
           $ref: '#/components/schemas/ThreadSummary'
         turns:
           type: array
-          description: Root runs of the thread in start order.
+          description: The page's turns in start order. A rootless turn is its head run, with `is_root` false.
           items:
             $ref: '#/components/schemas/RunSummary'
+        rootless_traces:
+          type: array
+          description: The trace of each rootless turn on the page.
+          items:
+            $ref: '#/components/schemas/TraceSummary'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
 
@@ -3718,7 +4030,7 @@ components:
         Totals aggregate the selected runs directly: additive fields sum;
         rates and percentiles are recomputed, never summed from buckets.
       type: object
-      required: [start, run_count, error_count]
+      required: [start, run_count, error_count, rootless_trace_count, rootless_error_trace_count]
       properties:
         start:
           $ref: '#/components/schemas/Timestamp'
@@ -3726,12 +4038,19 @@ components:
           type: integer
         error_count:
           type: integer
+        rootless_trace_count:
+          type: integer
+          description: Rootless traces whose head's project is this one and whose head started here. They are never in `run_count` under `root_only`.
+        rootless_error_trace_count:
+          type: integer
+          description: Those of them holding an error run.
         error_rate:
           type: [number, 'null']
         latency_p50_ms:
           type: [number, 'null']
           description: >-
-            Median latency of the counted runs using R7 interpolation.
+            Median latency of the counted runs using R7 interpolation,
+            rounded to 1 microsecond (data-model.md section 13).
             Exact through 8,192 non-null observations; above that use the
             bottom-8,192 SHA-256 full-identity sample defined by
             orrery/quantile-sample/v1 in docs/contracts/data-model.md section 13.
@@ -3984,7 +4303,7 @@ components:
         splits:
           type: array
           readOnly: true
-          description: The split names of the examples at the latest version, sorted (`base` when an example has no other split). For split filters and experiment creation.
+          description: The split names of the examples at the latest version, sorted (`base` for an example with no other split, or one that names it). For split filters and experiment creation.
           items:
             type: string
         experiment_count:
@@ -4111,6 +4430,7 @@ components:
         splits:
           type: array
           minItems: 1
+          description: Leave it out for `base`. Without it, `metadata.dataset_split` gives the splits, and an empty one is 400.
           items:
             type: string
         source_run_id:
@@ -4129,6 +4449,7 @@ components:
         splits:
           type: array
           minItems: 1
+          description: Replaces the example's splits; leave it out to keep them. Without it, `metadata.dataset_split` gives the splits, and an empty one is 400.
           items:
             type: string
     ExamplesFromRuns:
@@ -4318,7 +4639,7 @@ components:
           description: error_count / run_count; null without runs.
         latency_p50_ms:
           type: [number, 'null']
-          description: Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation (data-model.md section 13).
+          description: Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation, rounded to 1 microsecond (data-model.md section 13).
         latency_p99_ms:
           type: [number, 'null']
         prompt_tokens:
@@ -4413,7 +4734,7 @@ components:
         stop_reason:
           type: [string, 'null']
           enum: [dataset_deleted, null]
-          description: Why items never ran. With `dataset_deleted`, each of them counts as a failed target.
+          description: Why it stopped. `dataset_deleted` for every experiment running when its dataset was deleted, however it ended; each item that never ran counts as a failed target.
         planned_runs:
           type: integer
           minimum: 0
@@ -4953,6 +5274,10 @@ components:
           $ref: '#/components/schemas/Timestamp'
         finished_at:
           $ref: '#/components/schemas/NullableTimestamp'
+        stop_reason:
+          type: [string, 'null']
+          enum: [target_deleted, null]
+          description: Why the backfill stopped short of its range. `done` with a reason means the range was not fully scanned.
     EvaluatorRule:
       allOf:
         - $ref: '#/components/schemas/EvaluatorRuleWrite'
@@ -5037,7 +5362,7 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         last_job_error:
           type: [string, 'null']
-          description: The error of the rule's latest failed job.
+          description: The error of the rule's latest failed job. Compacted jobs are not considered.
         last_job_error_at:
           $ref: '#/components/schemas/NullableTimestamp'
         backfill:
@@ -5390,9 +5715,88 @@ components:
           type: [integer, 'null']
           description: The provider's HTTP status, when it answered.
 
+    RedactionPolicy:
+      type: object
+      additionalProperties: false
+      required: [revision, default_redacted, keep_keys, drop_keys, effective_keys, changed_by, updated_at]
+      properties:
+        revision:
+          type: integer
+          description: 0 when the workspace never set a policy.
+        default_redacted:
+          type: array
+          items: {type: string}
+        keep_keys:
+          type: array
+          items: {type: string}
+        drop_keys:
+          type: array
+          items: {type: string}
+        effective_keys:
+          type: array
+          items: {type: string}
+          description: What OTLP ingest removes for this workspace, sorted.
+        changed_by:
+          type: [string, 'null']
+        updated_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+    RedactionPolicyUpdate:
+      type: object
+      additionalProperties: false
+      required: [keep_keys, drop_keys]
+      properties:
+        keep_keys:
+          type: array
+          items: {type: string}
+          description: Default keys this workspace keeps.
+        drop_keys:
+          type: array
+          maxItems: 64
+          items: {type: string, minLength: 1, maxLength: 128}
+          description: Keys removed on top of the defaults; none may be reserved.
+    TraceDeleteRequest:
+      type: object
+      additionalProperties: false
+      required: [project_id, trace_ids]
+      properties:
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        trace_ids:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/Uuid'
+    TraceDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, status, project_id, trace_count, passes, created_at, finished_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        status:
+          type: string
+          enum: [pending, done, failed]
+        project_id:
+          $ref: '#/components/schemas/NullableUuid'
+        trace_count:
+          type: integer
+          description: Traces fenced by the request.
+        passes:
+          type: integer
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        finished_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+    ApiKeyRole:
+      type: string
+      enum: [member, admin]
+      description: |
+        What a key may do (ADR 0034). An `admin` key may also run
+        destructive operations and create or revoke admin keys.
     ApiKey:
       type: object
-      required: [id, name, prefix, created_at]
+      required: [id, name, prefix, created_at, role]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -5409,6 +5813,8 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         revoked_at:
           $ref: '#/components/schemas/NullableTimestamp'
+        role:
+          $ref: '#/components/schemas/ApiKeyRole'
     PricePerMillion:
       type: number
       minimum: 0
@@ -5509,6 +5915,11 @@ components:
           minLength: 1
         expires_at:
           $ref: '#/components/schemas/Timestamp'
+        role:
+          allOf:
+            - $ref: '#/components/schemas/ApiKeyRole'
+          default: member
+          description: '`admin` needs an admin principal.'
     ApiKeyCreated:
       allOf:
         - $ref: '#/components/schemas/ApiKey'

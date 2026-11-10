@@ -372,15 +372,21 @@ async fn migrations_apply_to_a_fresh_database() {
             "annotation_queue_rubric_items",
             "annotation_queues",
             "api_keys",
+            "archive_scrub_cursors",
+            "archive_scrub_retries",
+            "archive_scrub_tombstones",
             "dataset_splits",
             "dataset_version_tags",
             "dataset_versions",
             "datasets",
+            "deleted_runs",
+            "deleted_traces",
             "evaluator_revisions",
             "evaluator_rules",
             "evaluators",
             "example_revisions",
             "examples",
+            "experiment_runner_credentials",
             "experiment_runners",
             "feedback_configs",
             "job_audit",
@@ -392,8 +398,10 @@ async fn migrations_apply_to_a_fresh_database() {
             "projects",
             "provider_credentials",
             "rate_limit_buckets",
+            "trace_deletions",
             "worker_tokens",
             "workspace_keys",
+            "workspace_redaction_policies",
             "workspaces",
         ]
     );
@@ -1351,6 +1359,247 @@ async fn provider_credentials_store_only_ciphertext() {
         "{columns:?}"
     );
 
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_upgrade_ends_running_backfills_of_targets_already_deleted() {
+    let db = TestDb::migrated_to(24).await;
+    let workspace = db.workspace().await;
+    let evaluator: Uuid = sqlx::query_scalar(
+        "INSERT INTO evaluators (workspace_id, name, kind, config, feedback_keys) \
+         VALUES ($1, 'e', 'code', '{}', '{score}') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let mut rules = Vec::new();
+    let mut targets = Vec::new();
+    for name in ["of-gone", "of-live"] {
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects (workspace_id, name) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO evaluator_rules (workspace_id, evaluator_id, name, target_kind,                  project_id, watermark, settle_watermark, backfill_from, backfill_to,                  backfill_status, backfill_started_at)              VALUES ($1, $2, $3, 'project', $4, now(), now(),                  now() - interval '1 hour', now(), 'running', now()) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(evaluator)
+        .bind(name)
+        .bind(project)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        rules.push(rule);
+        targets.push(project);
+    }
+    // The fence of that version disables the rule and leaves its backfill.
+    sqlx::query("UPDATE projects SET deleted_at = now() WHERE id = $1")
+        .bind(targets[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    MIGRATOR.run(&db.pool).await.unwrap();
+    let states: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT backfill_status, backfill_stop_reason FROM evaluator_rules \
+         WHERE id = ANY($1) ORDER BY name",
+    )
+    .bind(&rules)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        vec![
+            ("done".to_owned(), Some("target_deleted".to_owned())),
+            ("running".to_owned(), None),
+        ]
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_upgrade_stamps_experiments_running_when_their_dataset_was_deleted() {
+    let db = TestDb::migrated_to(25).await;
+    let workspace = db.workspace().await;
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'd') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dataset_versions (dataset_id, workspace_id, version) VALUES ($1, $2, 1) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(dataset)
+    .bind(workspace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut runners = Vec::new();
+    for name in ["ended-before", "ended-after", "still-running"] {
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects (workspace_id, name, kind, reference_dataset_id) \
+             VALUES ($1, $2, 'experiment', $3) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(name)
+        .bind(dataset)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO experiment_runners (project_id, workspace_id, dataset_id, \
+                 dataset_version, target, repetitions, max_concurrency, planned_runs) \
+             VALUES ($1, $2, $3, 1, '{}', 1, 1, 1)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(dataset)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        runners.push(project);
+    }
+    let end = "UPDATE experiment_runners SET state = 'finished', finished_at = clock_timestamp() \
+               WHERE project_id = $1";
+    sqlx::query(end)
+        .bind(runners[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE datasets SET deleted_at = clock_timestamp() WHERE id = $1")
+        .bind(dataset)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(end)
+        .bind(runners[1])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    MIGRATOR.run(&db.pool).await.unwrap();
+    let mut reasons = Vec::new();
+    for project in &runners {
+        let reason: Option<String> =
+            sqlx::query_scalar("SELECT stop_reason FROM experiment_runners WHERE project_id = $1")
+                .bind(project)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        reasons.push(reason);
+    }
+    let deleted = Some("dataset_deleted".to_owned());
+    assert_eq!(reasons, vec![None, deleted.clone(), deleted]);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_upgrade_pins_the_credentials_of_running_experiments() {
+    let db = TestDb::migrated_to(26).await;
+    let workspace = db.workspace().await;
+    let key: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspace_keys (workspace_id, master_key_id, wrapped_key, nonce) \
+         VALUES ($1, 'k', decode(repeat('00', 48), 'hex'), decode(repeat('00', 12), 'hex')) \
+         RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let credential: Uuid = sqlx::query_scalar(
+        "INSERT INTO provider_credentials (workspace_id, name, base_url, secret_ciphertext, \
+             secret_nonce, workspace_key_id) \
+         VALUES ($1, 'kept', 'https://provider.example/v1', decode(repeat('00', 32), 'hex'), \
+             decode(repeat('00', 12), 'hex'), $2) RETURNING id",
+    )
+    .bind(workspace)
+    .bind(key)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let evaluator: Uuid = sqlx::query_scalar(
+        "INSERT INTO evaluators (workspace_id, name, kind, config, feedback_keys) \
+         VALUES ($1, 'e', 'code', '{}', '{score}') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let gone = Uuid::now_v7();
+    for (revision, used) in [(1_i32, credential), (2, gone)] {
+        sqlx::query(
+            "INSERT INTO evaluator_revisions (evaluator_id, workspace_id, revision, name, kind, \
+                 config, provider_credential_id, feedback_keys) \
+             VALUES ($1, $2, $3, 'e', 'llm_judge', '{}', $4, '{score}')",
+        )
+        .bind(evaluator)
+        .bind(workspace)
+        .bind(revision)
+        .bind(used)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'd') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let pinned = serde_json::json!([
+        {"evaluator_id": evaluator, "revision": 1, "name": "e", "feedback_keys": ["score"]},
+        {"evaluator_id": evaluator, "revision": 2, "name": "e", "feedback_keys": ["score"]},
+    ]);
+    let mut runners = Vec::new();
+    for (name, state) in [("running", "running"), ("finished", "finished")] {
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects (workspace_id, name, kind, reference_dataset_id) \
+             VALUES ($1, $2, 'experiment', $3) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(name)
+        .bind(dataset)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO experiment_runners (project_id, workspace_id, dataset_id, \
+                 dataset_version, target, evaluators, repetitions, max_concurrency, \
+                 planned_runs, state, finished_at) \
+             VALUES ($1, $2, $3, 1, '{}', $4, 1, 1, 1, $5, \
+                 CASE WHEN $5 = 'running' THEN NULL ELSE now() END)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(dataset)
+        .bind(&pinned)
+        .bind(state)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        runners.push(project);
+    }
+    MIGRATOR.run(&db.pool).await.unwrap();
+    let pins: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT project_id, credential_id FROM experiment_runner_credentials")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    // The finished runner retains nothing, and a credential already gone
+    // does not fail the upgrade.
+    assert_eq!(pins, vec![(runners[0], credential)]);
     db.drop().await;
 }
 

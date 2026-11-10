@@ -51,6 +51,7 @@ fn backfill_json(backfill: &Backfill) -> Value {
         "jobs_enqueued": backfill.jobs_enqueued,
         "started_at": backfill.started_at,
         "finished_at": backfill.finished_at,
+        "stop_reason": backfill.stop_reason,
     })
 }
 
@@ -100,7 +101,10 @@ pub struct RuleBody {
     dataset_id: Option<DatasetId>,
     #[serde(default)]
     filter: Option<RunFilter>,
-    #[serde(default = "one")]
+    #[serde(
+        default = "one",
+        deserialize_with = "orrery_core::json::deserialize_f64"
+    )]
     sampling_rate: f64,
     #[serde(default = "default_grace")]
     grace_seconds: u32,
@@ -342,7 +346,8 @@ pub async fn backfill(
         .meta()
         .evaluator_rules()
         .start_backfill(tenant.scope(), id, body.start_time, end)
-        .await?
+        .await
+        .map_err(stored)?
         .ok_or_else(|| ApiError::not_found("rule"))?;
     tracing::info!(rule = %rule.id, "evaluator rule backfill started");
     Ok((StatusCode::ACCEPTED, Json(rule_json(&rule))).into_response())
@@ -384,4 +389,22 @@ pub async fn stats(
         "backfill": rule.backfill.as_ref().map(backfill_json),
     }))
     .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rate goes through the token helper. This build has
+    /// `float_roundtrip`, so its rounding is pinned in orrery-core; the
+    /// refusal names the helper.
+    #[test]
+    fn the_sampling_rate_is_read_from_its_token() {
+        let Err(err) = crate::v1::extract::decode_json::<RuleBody>(br#"{"sampling_rate":1e400}"#)
+        else {
+            panic!("1e400 was read");
+        };
+        let said = format!("{} {:?}", err.message, err.details);
+        assert!(said.contains("number must be finite"), "{said}");
+    }
 }

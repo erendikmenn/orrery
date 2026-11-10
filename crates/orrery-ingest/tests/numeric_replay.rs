@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::too_many_lines)]
 mod common;
 use common::{Harness, chunked};
-use orrery_core::{ids::RunId, time::Timestamp};
+use orrery_core::{ids::RunId, time::Timestamp, usage::Usd};
 use orrery_ingest::otlp::OtlpFormat;
 use orrery_ingest::testing::{Multipart, otlp};
 use orrery_ingest::{Ingest, IngestConfig, IngestStores, OtlpRequest, OtlpTransport, Replayed};
@@ -183,5 +183,105 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
         unchanged.extend(h.blob.read_archive_segment(&segment).await.unwrap());
     }
     assert_eq!(unchanged, records);
+    h.drop().await;
+}
+
+/// A reported cost: rounded to 1e-9 USD up to mapping 5, the source number
+/// from mapping 6. The Decimal columns round it in every version. The text of
+/// version 5 is what that version wrote live.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn recorded_mapping_controls_reported_otlp_costs() {
+    const ROUNDED: &str = r#"{"input_cost":0.0,"output_cost":1e-6,"total_cost":0.0239934}"#;
+    const SOURCE: &str =
+        r#"{"input_cost":4e-10,"output_cost":1E-06,"total_cost":0.023993399999999998}"#;
+    let h = Harness::new().await;
+    let start = Timestamp::now().saturating_add_micros(-10_000_000);
+    let (trace, span) = (otlp::trace_id(), otlp::span_id());
+    let id = otlp::run_id(trace, span);
+    let request = otlp::request(
+        vec![],
+        vec![otlp::span(
+            trace,
+            span,
+            None,
+            "cost",
+            start,
+            None,
+            otlp::attributes(&[
+                ("openinference.span.kind", json!("LLM")),
+                ("llm.cost.prompt", json!(4e-10)),
+                ("llm.cost.total", json!(0.023_993_399_999_999_998)),
+                (
+                    "langfuse.observation.cost_details",
+                    json!(r#"{"output":1E-06}"#),
+                ),
+            ]),
+        )],
+    );
+    h.ingest
+        .otlp(
+            OtlpRequest {
+                info: h.info("/v1/traces", Some("application/x-protobuf"), None),
+                transport: OtlpTransport::Http(OtlpFormat::Protobuf),
+                project: Some(b"costs"),
+            },
+            chunked(&otlp::encode(&request)),
+        )
+        .await
+        .unwrap();
+    let live = h.run(id).await.unwrap();
+    assert_eq!(live.usage_details.as_deref(), Some(SOURCE));
+    let typed = live.summary.cost;
+    assert_eq!(typed.prompt_cost, Some(Usd::ZERO));
+    assert_eq!(typed.completion_cost, Some(Usd::from_nanos(1_000)));
+    assert_eq!(typed.total_cost, Some(Usd::from_nanos(23_993_400)));
+
+    let mut records = Vec::new();
+    for segment in h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap()
+    {
+        records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
+    }
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].envelope.mapping_rules,
+        orrery_ingest::otlp::MAPPING_RULES
+    );
+    for (version, expected) in [(6, SOURCE), (5, ROUNDED), (1, ROUNDED)] {
+        let fresh = TestClickHouse::create().await;
+        let replay = Ingest::start(
+            IngestStores {
+                storage: Arc::new(fresh.storage.clone()),
+                meta: h.pg.meta.clone(),
+                blob: h.blob.clone(),
+                archive: Arc::clone(&h.archive),
+            },
+            // No client waits for a replay, so no commit deadline applies.
+            IngestConfig {
+                commit_deadline: std::time::Duration::ZERO,
+                ..IngestConfig::default()
+            },
+        );
+        let mut recorded = records[0].clone();
+        recorded.envelope.mapping_rules = version;
+        assert!(matches!(
+            replay.replay_record(recorded).await.unwrap(),
+            Replayed::Written
+        ));
+        let run = fresh
+            .storage
+            .get_run(&h.scope, id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.usage_details.as_deref(), Some(expected), "{version}");
+        assert_eq!(run.summary.cost, typed, "{version}");
+        replay.shutdown().await;
+        fresh.drop().await;
+    }
     h.drop().await;
 }

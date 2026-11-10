@@ -672,6 +672,9 @@ mod tests {
                 mapping_rules: 1,
                 rejected_feedback: Vec::new(),
                 feedback_materialized: false,
+                redacted_keys: Vec::new(),
+                scrubbed_ops: Vec::new(),
+                scrubbed: false,
             },
             body: Bytes::copy_from_slice(body),
         }

@@ -20,7 +20,8 @@ macro_rules! queue_select {
            'completed', count(*) FILTER (WHERE status='completed'), \
            'skipped', count(*) FILTER (WHERE status='skipped'), \
            'reserved', count(*) FILTER (WHERE status='pending' AND reserved_until > clock_timestamp())) \
-           FROM annotation_queue_items i WHERE i.queue_id=q.id AND i.workspace_id=q.workspace_id)) \
+           FROM annotation_queue_items i JOIN projects p ON p.id=i.project_id AND p.workspace_id=i.workspace_id AND p.deleted_at IS NULL \
+           WHERE i.queue_id=q.id AND i.workspace_id=q.workspace_id)) \
        FROM annotation_queues q " };
 }
 

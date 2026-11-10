@@ -25,7 +25,8 @@ pub const DEFER_WINDOW: Duration = Duration::from_secs(60);
 pub struct DeferredEvent {
     /// The workspace.
     pub scope: WorkspaceScope,
-    /// The event, complete except for `identity.project_id`.
+    /// The event, complete except for `identity.project_id`. A replay also
+    /// holds updates that named their project, with that project set.
     pub event: RunEvent,
     /// The run's attachments sent with the update.
     pub attachments: Vec<RunAttachment>,

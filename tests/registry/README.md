@@ -41,8 +41,8 @@ and `existing_coverage.priorities`.
 
 | Measure | Result |
 | --- | --- |
-| Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
-| P0 criteria with an assertion | 406 of 409: 340 both polarities, 49 positive only, 17 negative only |
+| Named scenarios | 180: 170 exercised, 9 partly, 1 not exercised |
+| P0 criteria with an assertion | 412 of 415: 349 both polarities, 46 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
 ```sh
@@ -52,7 +52,7 @@ grep '^| P0 ' target/registry/summary.md
 ```
 
 These count assertion presence and a reviewed reading, not passing runs. Of the
-168 exercised scenarios, 139 rest on a static reading of test bodies, which is
+170 exercised scenarios, 139 rest on a static reading of test bodies, which is
 an upper figure, and the rest name their tests in
 [scenarios.jsonl](scenarios.jsonl). A scenario marked partly says in `missing`
 what it lacks.
@@ -140,7 +140,7 @@ skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 No existing tests are tagged or edited. The separate existing-test inventory
 below measures reviewed assertion presence. JUnit/result adapters remain a
 later step. Without explicit passing campaign results, the stricter acceptance
-gate still lacks evidence for all 409 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
+gate still lacks evidence for all 415 P0 and 304 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -151,6 +151,17 @@ Source changes, equivalence changes, criterion links and oracle provenance
 must be reviewed together. Confirmed findings should retain their minimized
 reproducer and criterion/invariant/CWE references before becoming active rows;
 this registry does not execute findings or treat them as verified bugs.
+
+## Parameterized families
+
+[families/](families/) holds one TOML file per family whose rows come from a
+contract table. [f-del.toml](families/f-del.toml) lists the eighteen rows of
+[data model 12.1](../../docs/contracts/data-model.md#121-deletion-fences-and-retained-history)
+with the tests that assert each outcome, the tests that prove both orders of a
+race (eleven rows) and the five tests that kill the real binary. `just registry`
+fails when the contract table and the file differ, or when a named test is not in
+the inventory, so the table cannot grow past its tests. CNF-0068 is owned by
+`family:f-del`. Naming a test is a reviewed reading, not a passing run.
 
 ## Time control inventory
 
@@ -173,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **6,073** runner-discovered cases in
-the root test suites: 1,087 Rust, 4,339 pytest (including 2,460 in
-`python/security` and 841 in `python/reality`), 68 Node e2e and 579 UI tests. The
-body review maps 3,606 tests and retains 2,467 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **6,407** runner-discovered cases in
+the root test suites: 1,336 Rust, 4,421 pytest (including 2,509 in
+`python/security` and 841 in `python/reality`), 71 Node e2e and 579 UI tests. The
+body review maps 3,842 tests and retains 2,565 with empty mappings. The UI's browser
 tests add 51 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -188,11 +199,25 @@ case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
 The fix of the aggregates' liveness check adds six unmapped cases, and its
 review five more.
+RL-010 (ADR 0034) adds ten criteria, PRV-001 to 010, as BHV-1365 to 1374, with
+their cases mapped, and F-DEL rows 19 to 26; BHV-0126 and BHV-0313 now name the
+reconcile (PRV-007), and the AC:FAM-006 amendment counts the longer table.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision. The guards of the
 CrewAI exclusion add 104 more on the same terms, and their review adds 54.
 LAB-3 adds one Rust case and 74 pytest cases on the same terms, and its review
 adds five more.
+The RL-015 review adds 22 cases; three are strict expected failures (`should_panic`)
+of open items in the data model, and stay unmapped until those are decided.
+DS-12 adds five cases, four mapped to DST-014 and one unmapped oracle model case,
+and turns its strict expected failure into a mapped regression.
+G2 (ADR 0036) adds 21 cases and three criteria with their rows, MRG-044 to 046
+as BHV-1362 to 1364; OTLP-037 names the source cost, and amendments correct
+BHV-0534 (data model 4.1 states the key order) and BHV-1120. Cases of the
+three stores and the OTLP cost map to those criteria, and the JS case to
+MRG-039; its registry, gate, wiring, pin and oracle model cases stay unmapped.
+The merge of the decisions branch moves the real-traffic criterion that had taken
+MRG-041 to MRG-047 and its row to BHV-1375, since both sides had allocated those ids.
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.
@@ -201,6 +226,48 @@ twelve token-audit/configuration cases, nineteen block-observer cases and six
 scoped-license cases. D16 adds eleven provider-policy cases and removes the
 obsolete OpenRouter-only key-presence case. Pricing clause links removed from
 the migrated wrapped-call test are still exercised elsewhere.
+D24 (ADR 0035) adds 68 cases. The 52 that [f-del.toml](families/f-del.toml) names
+have a clause link to FAM-006; its unit, oracle model and registry tool cases
+stay unmapped.
+The review of D24 adds 14 cases, with the same clause link for those
+[f-del.toml](families/f-del.toml) names; the one known gap it states stays
+unmapped.
+D23 (ADR 0033) adds five compactor cases mapped to QUE-026: a locked row that
+no longer ends a run, a receipt repaired from its job row, the worker loop's one
+compactor at a time with its run report, an experiment's failures kept a full
+retention period after it ends, and a rule's counts, usage and backfill after
+compaction. It extends one runner case, adds a compact operation to the seeded
+queue model (QUE-023, now also linked to QUE-026), and adds one unmapped plan
+case, the stats reads scanning the covering receipt indexes alone, and two
+unmapped oracle model cases of the compacted state.
+QUE-026 now states ADR 0033's contract and its two load gates (S-06 at 1-day
+retention and a seeded 30M-job horizon), with the default's flip gated; amendments
+restate BHV-0777, BHV-0855 (H-04) and VOL-0024 (S-06) for D23 without changing
+their signatures.
+The review of D23 adds four cases mapped to QUE-026: a job that can never be
+compacted no longer holds back the jobs ordered after it, each run's metrics,
+where only an `ok` run reports success, the runner rule at the exact cutoff,
+in the candidate query and in the recheck under the runner lock, and one
+compactor leader across processes, which keeps the lock between its runs. It
+also adds one unmapped case: a refused queue call releases the job row it
+locked before it returns. The worker loop's case also
+checks that a process without the compactor lock reports a backlog of 0, and
+that stopping the loops releases the lock.
+RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
+`python/security`, and eight criteria with their rows, BHV-1353 to
+1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name
+rootless turns. Cases of real stores and the SDK map to those criteria; its unit,
+oracle model and cursor cases stay unmapped.
+The QY-01 residue decision adds two filter-decoding cases, one mapped to QRY-003
+and one unmapped, and turns its strict expected failure into a mapped regression.
+The G4 decision (quantiles rounded to 1 µs, data-model 13) adds three cases mapped
+to STA-003 and EXP-009, and turns its strict expected failure into a mapped regression.
+The idle keep-alive decision adds four unmapped connection cases, three Rust and
+one in `python/security`.
+The decision review adds one filter-decoding case mapped to QRY-003: an integer past
+`u64` is a number to its field, as it was before filters decoded from text.
+It also adds one mapped to QRY-003: a key repeated in a filter is refused.
+It also adds one experiment latency case, mapped to EXP-009: a p50 rounded to 1 µs.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original
@@ -234,8 +301,8 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 409 | 389 | 357 | 49 | 17 | 340 | 3 |
-| P1 | 289 | 181 | 99 | 104 | 22 | 77 | 86 |
+| P0 | 415 | 395 | 366 | 46 | 17 | 349 | 3 |
+| P1 | 304 | 196 | 110 | 109 | 23 | 87 | 85 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the

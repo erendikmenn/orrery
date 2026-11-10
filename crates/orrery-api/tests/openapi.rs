@@ -360,6 +360,27 @@ async fn ingest(f: &Fixture, router: &Router) -> (RunId, RunId, RunId, RunId) {
         &otlp::request(Vec::new(), vec![exported]),
     )
     .await;
+    // A span whose parent was never delivered: a rootless trace, and a turn
+    // of its own thread.
+    let (orphan_trace, orphan) = (otlp::trace_id(), otlp::span_id());
+    support::export_otlp(
+        router,
+        &f.key,
+        "contract",
+        &otlp::request(
+            Vec::new(),
+            vec![otlp::span(
+                orphan_trace,
+                orphan,
+                Some(otlp::span_id()),
+                "tool",
+                ago(30),
+                Some(ago(29)),
+                otlp::attributes(&[("session.id", json!("t-rootless"))]),
+            )],
+        ),
+    )
+    .await;
     (root, child, attached, otlp::run_id(trace, span))
 }
 
@@ -643,6 +664,26 @@ async fn every_response_matches_the_contract() {
     );
 
     // Traces and threads.
+    let route = "/traces/query";
+    let traces = r
+        .ok(
+            post.clone(),
+            route,
+            route,
+            Some(&json!({"project_ids": [project], "time_range": time_range, "limit": 1})),
+        )
+        .await;
+    assert_eq!(traces["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        r.status(
+            post.clone(),
+            route,
+            route,
+            Some(&json!({"project_ids": [], "time_range": time_range}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
     let route = "/traces/{trace_id}";
     r.ok(get.clone(), route, &format!("/traces/{root}"), None)
         .await;
@@ -660,7 +701,10 @@ async fn every_response_matches_the_contract() {
             Some(&json!({"time_range": time_range})),
         )
         .await;
-    assert_eq!(threads["items"][0]["turn_count"], 2);
+    assert_eq!(threads["items"][0]["thread_id"], "t-rootless");
+    assert_eq!(threads["items"][0]["rootless_turn_count"], 1);
+    assert_eq!(threads["items"][1]["thread_id"], "t-1");
+    assert_eq!(threads["items"][1]["turn_count"], 2);
     for (uri, body, status) in [
         (
             format!("/projects/{project}/threads/query"),
@@ -686,6 +730,15 @@ async fn every_response_matches_the_contract() {
         None,
     )
     .await;
+    let rootless = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/projects/{project}/threads/t-rootless"),
+            None,
+        )
+        .await;
+    assert_eq!(rootless["rootless_traces"].as_array().unwrap().len(), 1);
     assert_eq!(
         r.status(
             get.clone(),
@@ -1005,6 +1058,47 @@ async fn every_response_matches_the_contract() {
             .await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
+
+    // Redaction policy and trace deletion.
+    let route = "/workspaces/{workspace_id}/redaction-policy";
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/workspaces/{workspace}/redaction-policy"),
+        None,
+    )
+    .await;
+    r.ok(
+        put.clone(),
+        route,
+        &format!("/workspaces/{workspace}/redaction-policy"),
+        Some(&json!({"keep_keys": ["user.email"], "drop_keys": ["user.id"]})),
+    )
+    .await;
+    let project = r
+        .ok(
+            post.clone(),
+            "/projects",
+            "/projects",
+            Some(&json!({"name": "to-delete"})),
+        )
+        .await;
+    let deleted = r
+        .ok(
+            post.clone(),
+            "/traces/delete",
+            "/traces/delete",
+            Some(&json!({"project_id": project["id"], "trace_ids": [uuid::Uuid::now_v7().to_string()]})),
+        )
+        .await;
+    let route = "/trace-deletions/{deletion_id}";
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/trace-deletions/{}", deleted["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
 
     // Every implemented operation answered at least one success.
     let seen = r.seen.lock().unwrap().clone();
@@ -1594,6 +1688,84 @@ async fn experiments(f: &Fixture, r: &Recorder) {
     );
 }
 
+/// `/api/v1` refuses an empty list of splits in `splits` and in the
+/// `metadata.dataset_split` that stands in for it, and leaves the example
+/// as it was; `splits` wins over that metadata, also when it is empty.
+async fn empty_split_lists(r: &Recorder) {
+    let (get, post, patch) = (Method::GET, Method::POST, Method::PATCH);
+    let created = r
+        .ok(
+            post.clone(),
+            "/datasets",
+            "/datasets",
+            Some(&json!({"name": "contract splits", "data_type": "kv"})),
+        )
+        .await;
+    let dataset = created["id"].as_str().unwrap().to_owned();
+    let route = "/datasets/{dataset_id}/examples";
+    let uri = format!("/datasets/{dataset}/examples");
+    let id = uuid::Uuid::now_v7();
+    r.ok(
+        post.clone(),
+        route,
+        &uri,
+        Some(&json!({"examples": [{"id": id, "inputs": {}, "splits": ["train"]}]})),
+    )
+    .await;
+    let empty = json!({"dataset_split": []});
+    for example in [
+        json!({"inputs": {}, "metadata": empty}),
+        json!({"inputs": {}, "splits": null, "metadata": empty}),
+    ] {
+        let body = json!({"examples": [example]});
+        assert_eq!(
+            r.status(post.clone(), route, &uri, Some(&body)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let one = "/datasets/{dataset_id}/examples/{example_id}";
+    let example = format!("{uri}/{id}");
+    for body in [
+        json!({"metadata": empty}),
+        json!({"splits": null}),
+        json!({"splits": []}),
+    ] {
+        assert_eq!(
+            r.status(patch.clone(), one, &example, Some(&body)).await,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    let read = r.ok(get.clone(), one, &example, None).await;
+    assert_eq!(
+        (&read["splits"], &read["version"]),
+        (&json!(["train"]), &json!(1))
+    );
+
+    let patched = r
+        .ok(
+            patch.clone(),
+            one,
+            &example,
+            Some(&json!({"splits": ["dev"], "metadata": empty})),
+        )
+        .await;
+    assert_eq!(patched["splits"], json!(["dev"]));
+    assert_eq!(patched["metadata"], json!({}));
+    let written = r
+        .ok(
+            post.clone(),
+            route,
+            &uri,
+            Some(&json!({"examples": [{"inputs": {}, "splits": ["dev"], "metadata": empty}]})),
+        )
+        .await;
+    let other = format!("{uri}/{}", written["example_ids"][0].as_str().unwrap());
+    let read = r.ok(get.clone(), one, &other, None).await;
+    assert_eq!(read["splits"], json!(["dev"]));
+    assert_eq!(read["metadata"], json!({}));
+}
+
 /// The dataset and example operations: successes and common failures.
 async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
     let (get, post, patch, delete, put) = (
@@ -1764,6 +1936,17 @@ async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
         )
         .await;
     assert_eq!(old["items"].as_array().unwrap().len(), 1);
+    // `base` selects an example that named no split.
+    let default = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples?version=1&split=base"),
+            None,
+        )
+        .await;
+    assert_eq!(default["items"][0]["id"], json!(b));
+    assert_eq!(default["items"].as_array().unwrap().len(), 1);
     for (query, status) in [
         ("tag=nope", StatusCode::NOT_FOUND),
         ("tag=a&version=1", StatusCode::BAD_REQUEST),
@@ -1943,6 +2126,7 @@ async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
             status
         );
     }
+    empty_split_lists(r).await;
 }
 
 #[test]
@@ -1966,7 +2150,7 @@ fn strict_schemas_refuse_undeclared_properties() {
     let key = json!({
         "id": "01a17e76-9c64-738e-9cc4-e33934b7a2de", "name": "k",
         "prefix": "orr_abcdefghijkl", "created_at": "2026-10-27T17:44:24.932410Z",
-        "key": "orr_abcdefghijkl_secret",
+        "key": "orr_abcdefghijkl_secret", "role": "member",
     });
     assert!(contract.validate("k", &created, &key).is_ok());
     let mut unknown = key;

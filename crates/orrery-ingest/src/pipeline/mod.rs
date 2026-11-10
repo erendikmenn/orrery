@@ -34,6 +34,8 @@ mod langsmith;
 mod otlp;
 mod place;
 mod replay;
+mod scrub;
+mod scrub_langsmith;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +46,7 @@ use orrery_blob::{ArchiveProtocol, ArchiveWriter, BlobStore};
 use orrery_core::ids::{ProjectId, RequestId, RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::job::{ProjectGrant, TraceGrant};
 use orrery_core::metrics::{IngestLabels, ProtocolLabels, gauge_value, metrics};
+use orrery_core::redaction::KeySet;
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
@@ -56,15 +59,20 @@ use self::decode::{Candidate, Decoded};
 use self::drops::DropSummary;
 pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
-pub use self::replay::{ReplayReport, Replayed};
+use self::replay::ReplayState;
+pub use self::replay::{ReplayMode, ReplayReport, Replayed};
+pub use self::scrub::{ScrubError, Scrubbed, Scrubber};
+pub use self::scrub_langsmith::Tombstoned;
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};
 use crate::deferred::DeferredQueue;
 use crate::error::{IngestError, RejectReason};
 use crate::prices::PriceCache;
+use crate::resolve::fence::TraceFence;
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
+use crate::resolve::redaction::RedactionCache;
 use crate::shape::Shape;
 
 /// The parts a multipart request may hold per operation of
@@ -209,6 +217,8 @@ struct InFlight {
     pinned_seq: Option<SeqBlock>,
     /// A request replayed from the archive: it is not archived again.
     replay: bool,
+    /// What the replay of this request's workspace keeps between records.
+    replay_state: Option<Arc<ReplayState>>,
     /// The positions of the feedback entries refused when the request was
     /// received, for a replayed request ([`ArchiveEnvelope`]'s
     /// `rejected_feedback`).
@@ -217,6 +227,15 @@ struct InFlight {
     rejected_feedback: Vec<u32>,
     /// Replay uses resolved companion rows for feedback from this request.
     feedback_materialized: bool,
+    /// For a replayed request, the attribute keys to remove (from its
+    /// envelope); a live request reads its workspace's policy.
+    redaction: Option<KeySet>,
+    /// The attribute keys removed from this request, for the archive.
+    removed_keys: Vec<String>,
+    /// The positions a replay skips ([`ArchiveEnvelope`]'s `scrubbed_ops`).
+    ///
+    /// [`ArchiveEnvelope`]: orrery_blob::ArchiveEnvelope
+    scrubbed_ops: Vec<u32>,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -239,6 +258,8 @@ struct Inner {
     counters: IngestCounters,
     deferred: DeferredQueue,
     prices: Arc<PriceCache>,
+    redaction: RedactionCache,
+    fence: TraceFence,
     stop: Notify,
 }
 
@@ -288,6 +309,8 @@ impl Ingest {
             counters: IngestCounters::default(),
             deferred: DeferredQueue::new(config.deferred_bytes),
             prices: Arc::new(PriceCache::new(stores.meta.clone())),
+            redaction: RedactionCache::new(stores.meta.clone()),
+            fence: TraceFence::new(stores.meta.clone()),
             stop: Notify::new(),
             stores,
             config,
@@ -345,6 +368,25 @@ impl Ingest {
     /// missed).
     pub fn forget_all_projects(&self) {
         self.inner.projects.forget_all();
+    }
+
+    /// Forgets the cached redaction policy of `workspace_id` (it changed
+    /// here, or a [`orrery_meta::Notice::RedactionPolicy`] says so
+    /// elsewhere): the next request reads it again.
+    pub fn forget_redaction_policy(&self, workspace_id: WorkspaceId) {
+        self.inner.redaction.forget(workspace_id);
+    }
+
+    /// Forgets every cached redaction policy (notifications may have been
+    /// missed); the last ones read stay as the fallback.
+    pub fn forget_all_redaction_policies(&self) {
+        self.inner.redaction.forget_all();
+    }
+
+    /// Records that `traces` of `scope` were just fenced, so this process
+    /// stops writing them at once (others within the fence's lifetime).
+    pub fn fence_traces(&self, scope: &WorkspaceScope, traces: &[TraceId]) {
+        self.inner.fence.add(scope.workspace_id(), traces);
     }
 
     /// Number of updates waiting for their run's project.
@@ -473,8 +515,12 @@ impl Inner {
             project_hint: None,
             pinned_seq: None,
             replay: false,
+            replay_state: None,
             rejected_feedback: Vec::new(),
             feedback_materialized: false,
+            redaction: None,
+            removed_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
         })
     }
 
@@ -578,6 +624,12 @@ impl Inner {
                 check_job_trace(grant, candidate)?;
             }
         }
+        let mut decoded = decoded;
+        if !request.scrubbed_ops.is_empty() {
+            decoded
+                .candidates
+                .retain(|candidate| !request.scrubbed_ops.contains(&candidate.index));
+        }
         let span = request.span.clone();
         async move {
             // Feedback entries take the block's values after the
@@ -585,7 +637,8 @@ impl Inner {
             let feedback = u32::try_from(decoded.feedback.len())
                 .map_err(|_| IngestError::Invalid("too much feedback"))?;
             let seq = self.seq_for(&request, decoded.operations.saturating_add(feedback))?;
-            let placed = self.place(&request, seq, decoded.candidates).await?;
+            let mut placed = self.place(&request, seq, decoded.candidates).await?;
+            self.fence_placed(&request, &mut placed).await?;
             let outcome = self
                 .commit(request, seq, placed, decoded.feedback, decoded.drops)
                 .await?;
@@ -625,13 +678,15 @@ impl Inner {
             check_job_trace(grant, &candidate)?;
         }
         let seq = self.seq_for(&request, 1)?;
-        let placed = self.place(&request, seq, vec![candidate]).await?;
+        let mut placed = self.place(&request, seq, vec![candidate]).await?;
+        self.fence_placed(&request, &mut placed).await?;
         match placed.first() {
             Some(Placed::Dropped(dropped)) => {
                 return Err(match (dropped.reason, dropped.detail) {
                     (RejectReason::UnknownProject, _) => IngestError::UnknownProject,
                     (RejectReason::OutOfWindow, _) => IngestError::OutOfWindow,
                     (RejectReason::UnknownRun, _) => IngestError::RunNotFound,
+                    (RejectReason::TraceDeleted, _) => IngestError::TraceDeleted,
                     (_, Some(detail)) => IngestError::InvalidOperation(detail),
                     (_, None) => IngestError::Internal("an operation was dropped"),
                 });

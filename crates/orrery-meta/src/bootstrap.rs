@@ -17,7 +17,7 @@
 use orrery_core::api_key::ApiKey;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use crate::api_keys::{ApiKeyRecord, insert_api_key};
+use crate::api_keys::{ApiKeyRecord, ApiKeyRole, insert_api_key};
 use crate::error::MetaError;
 use crate::store::MetaStore;
 use crate::tenancy::{
@@ -77,8 +77,17 @@ impl MetaStore {
         }
         let organization = create_organization(&mut *tx, BOOTSTRAP_TENANT_NAME).await?;
         let workspace = create_workspace(&mut *tx, organization.id, BOOTSTRAP_TENANT_NAME).await?;
-        let record =
-            insert_api_key(&mut *tx, &workspace.scope(), BOOTSTRAP_KEY_NAME, key, None).await?;
+        // The operator's first key: the only key until it creates others,
+        // so it may also delete (ADR 0034).
+        let record = insert_api_key(
+            &mut *tx,
+            &workspace.scope(),
+            BOOTSTRAP_KEY_NAME,
+            key,
+            None,
+            ApiKeyRole::Admin,
+        )
+        .await?;
         tx.commit().await?;
         Ok(KeyBootstrap::Created(Box::new(BootstrappedTenant {
             organization,

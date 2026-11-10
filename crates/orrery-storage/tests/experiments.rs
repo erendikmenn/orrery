@@ -61,11 +61,21 @@ fn root_events(
     root: &Root<'_>,
     events: &mut Vec<RunEvent>,
 ) -> (TraceId, RunId) {
-    let uuid = Uuid::now_v7();
-    let (trace, run) = (TraceId::from_uuid(uuid), RunId::from_uuid(uuid));
     let end = root
         .millis
         .map(|ms| root.start.saturating_add_micros(ms * 1_000));
+    root_events_ending(scope, root, end, events)
+}
+
+/// As [`root_events`], ending at `end` to the microsecond.
+fn root_events_ending(
+    scope: WorkspaceScope,
+    root: &Root<'_>,
+    end: Option<Timestamp>,
+    events: &mut Vec<RunEvent>,
+) -> (TraceId, RunId) {
+    let uuid = Uuid::now_v7();
+    let (trace, run) = (TraceId::from_uuid(uuid), RunId::from_uuid(uuid));
     let fields = RunFields {
         name: Some("target".to_owned()),
         run_type: Some(RunType::chain()),
@@ -716,5 +726,86 @@ async fn lim036_feedback_page_10000_and_10001() {
     assert_eq!(over.rows.len(), 100);
     assert_eq!(entries(&over), 10000);
     assert!(over.next_cursor.is_some());
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn experiment_p50_is_rounded_to_a_microsecond() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let mut events = Vec::new();
+    // 100 and 104 microseconds: ClickHouse interpolates 0.10200000000000001 ms
+    // in binary64, and the exact median 102 us is 0.102 ms.
+    for (i, micros) in [100, 104].into_iter().enumerate() {
+        let start = at(i64::try_from(i).unwrap() * 10);
+        let root = Root {
+            project,
+            example: Some(ExampleId::new_v7()),
+            start,
+            millis: None,
+            outputs: r#"{"answer":"yes"}"#,
+            error: None,
+            tokens: 1,
+        };
+        let end = Some(start.saturating_add_micros(micros));
+        root_events_ending(scope, &root, end, &mut events);
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = ExperimentsQuery {
+        project_ids: vec![project],
+        range: range(),
+        feedback_keys: None,
+    };
+    let aggregates = db
+        .storage
+        .experiment_aggregates(&scope, &query)
+        .await
+        .unwrap();
+    let stats = &aggregates[&project].runs;
+    assert_eq!(stats.latency_p50_ms, Some(0.102));
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn experiment_latency_quantiles_are_exact_r7_rounded_to_a_microsecond() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let mut events = Vec::new();
+    for (i, millis) in [100, 100, 100, 600_100].into_iter().enumerate() {
+        let root = Root {
+            project,
+            example: Some(ExampleId::new_v7()),
+            start: at(i64::try_from(i).unwrap() * 10),
+            millis: Some(millis),
+            outputs: r#"{"answer":"yes"}"#,
+            error: None,
+            tokens: 1,
+        };
+        root_events(scope, &root, &mut events);
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = ExperimentsQuery {
+        project_ids: vec![project],
+        range: range(),
+        feedback_keys: None,
+    };
+    let aggregates = db
+        .storage
+        .experiment_aggregates(&scope, &query)
+        .await
+        .unwrap();
+    let stats = &aggregates[&project].runs;
+    assert_eq!(stats.latency_p50_ms, Some(100.0));
+    assert_eq!(stats.latency_p99_ms, Some(582_100.0));
     db.drop().await;
 }

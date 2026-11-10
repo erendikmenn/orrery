@@ -1,6 +1,7 @@
 //! Leadership of a loop that one process at a time should run (the rule
-//! scheduler, `docs/adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md`):
-//! a session-level Postgres advisory lock held on a dedicated connection.
+//! scheduler, `docs/adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md`,
+//! and the job compactor): a session-level Postgres advisory lock held on
+//! a dedicated connection.
 //!
 //! The lock lasts as long as the session: when the leader exits, crashes
 //! or loses its connection, Postgres releases it and another process's
@@ -16,6 +17,15 @@ use crate::error::MetaError;
 
 /// The advisory lock key of the rule scheduler: the bytes of `orrery_r`.
 pub const RULE_SCHEDULER_LOCK: i64 = 0x6f72_7265_7279_5f72;
+
+/// The advisory lock key of the job compactor, which the leading process
+/// keeps between its runs: the bytes of `orrery_c`.
+pub const JOB_COMPACTOR_LOCK: i64 = 0x6f72_7265_7279_5f63;
+
+/// The advisory lock key of the archive scrub, which each pass holds so
+/// that two passes cannot rewrite a segment from different tombstone sets:
+/// the bytes of `orrery_s`.
+pub const ARCHIVE_SCRUB_LOCK: i64 = 0x6f72_7265_7279_5f73;
 
 /// A held leadership lock and the connection that holds it.
 #[derive(Debug)]

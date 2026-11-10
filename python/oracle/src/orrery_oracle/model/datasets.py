@@ -7,23 +7,27 @@ from .canonical import Json
 
 
 def splits(value: Json) -> list[str]:
-    """Spec: data-model.md#11-datasets-examples-and-experiments"""
+    """Validates a named list of splits, so `[]` is refused here on either surface.
+
+    Spec: data-model.md#11-datasets-examples-and-experiments
+    """
     if value is None:
         return []
     names = [value] if isinstance(value, str) else value
-    if not isinstance(names, list) or not 1 <= len(names) <= 64:
+    if not isinstance(names, list):
         raise ValueError("split count")
     result = []
     for name in names:
         if (
             not isinstance(name, str)
             or not 1 <= len(name.encode()) <= 256
-            or name == "base"
-            or any(ord(c) < 32 or ord(c) == 127 for c in name)
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)
         ):
             raise ValueError("split name")
         if name not in result:
             result.append(name)
+    if not 1 <= len(result) <= 64:
+        raise ValueError("split count")
     return result
 
 

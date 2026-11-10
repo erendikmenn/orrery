@@ -763,6 +763,258 @@ async fn backfill_keeps_examples_beyond_the_online_experiment_limit() {
 }
 
 #[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_backfill_steps_past_an_experiment_deleted_under_it() {
+    let f = Fixture::new().await;
+    let dataset = f
+        .meta()
+        .datasets()
+        .create(
+            &f.scope,
+            NewDataset {
+                name: "walked".to_owned(),
+                description: None,
+                data_type: DataType::Kv,
+                inputs_schema: None,
+                outputs_schema: None,
+                transformations: None,
+                metadata: serde_json::Map::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut experiments = Vec::new();
+    for i in 0..3 {
+        let mut project = NewProject::named(format!("walked-{i}"));
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        experiments.push(f.meta().projects().create(&f.scope, project).await.unwrap());
+    }
+    experiments.sort_by_key(|project| project.id);
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let mut events = Vec::new();
+    let mut runs = Vec::new();
+    // Each experiment's runs start before the one's before it, so a cursor
+    // carried past a deleted experiment would skip all of the next one's.
+    for (index, experiment) in experiments.iter().rev().enumerate() {
+        let mut of_experiment = HashSet::new();
+        let first = past.saturating_add_micros(i64::try_from(index).unwrap() * 10_000_000);
+        for i in 0..2 {
+            let (run, mut event) = ended(f.scope, experiment.id, first.saturating_add_micros(i));
+            event.fields.reference_example_id = Some(ExampleId::new_v7());
+            of_experiment.insert(run);
+            events.push(event);
+        }
+        runs.push(of_experiment);
+    }
+    runs.reverse();
+    f.write(events).await;
+    let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            past.saturating_add_micros(-2_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let scheduler = f.scheduler(SchedulerConfig {
+        backfill_page: 1,
+        backfill_pages: 1,
+        ..quick()
+    });
+    // Walk until the cursor points into the second experiment, then delete
+    // that experiment under it.
+    let rule_row = || async {
+        f.meta()
+            .evaluator_rules()
+            .get(&f.scope, rule)
+            .await
+            .unwrap()
+    };
+    for _ in 0..8 {
+        scheduler.tick().await.unwrap();
+        let backfill = rule_row().await.unwrap().backfill.unwrap();
+        if backfill.project_id == Some(experiments[1].id) && backfill.cursor.is_some() {
+            break;
+        }
+    }
+    let position = rule_row().await.unwrap().backfill.unwrap();
+    assert_eq!(position.project_id, Some(experiments[1].id));
+    assert!(position.cursor.is_some());
+    f.meta()
+        .projects()
+        .delete(&f.scope, experiments[1].id)
+        .await
+        .unwrap();
+
+    for _ in 0..6 {
+        assert_eq!(scheduler.tick().await.unwrap().failed, 0);
+    }
+    let stored = rule_row().await.unwrap();
+    let backfill = stored.backfill.as_ref().unwrap();
+    let last_error = stored.last_error.clone();
+    let enabled = stored.enabled;
+    let status = backfill.status;
+    let stop_reason = backfill.stop_reason.clone();
+    let evaluated = f.evaluated(rule).await;
+    let jobs = f.jobs(rule).await;
+    f.drop().await;
+    assert_eq!(status, BackfillStatus::Done);
+    // Only the deletion of the rule's own target stops a backfill short.
+    assert_eq!(stop_reason, None);
+    assert_eq!(last_error, None);
+    assert!(enabled, "a rule of a live dataset stays enabled");
+    // Everything of the live experiments, and of the deleted one only what
+    // the walk read before the deletion.
+    let live: HashSet<RunId> = runs[0].union(&runs[2]).copied().collect();
+    assert!(live.is_subset(&evaluated));
+    assert_eq!(evaluated.difference(&live).count(), 1);
+    assert!(jobs.iter().all(|job| job.payload.get("example").is_some()));
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_dataset_rule_outlives_a_deleted_experiment_and_scans_only_the_live_ones() {
+    let f = Fixture::new().await;
+    let dataset = f
+        .meta()
+        .datasets()
+        .create(
+            &f.scope,
+            NewDataset {
+                name: "followed".to_owned(),
+                description: None,
+                data_type: DataType::Kv,
+                inputs_schema: None,
+                outputs_schema: None,
+                transformations: None,
+                metadata: serde_json::Map::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut experiments = Vec::new();
+    for i in 0..2 {
+        let mut project = NewProject::named(format!("followed-{i}"));
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        experiments.push(f.meta().projects().create(&f.scope, project).await.unwrap());
+    }
+    let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+    f.meta()
+        .projects()
+        .delete(&f.scope, experiments[0].id)
+        .await
+        .unwrap();
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap();
+    assert!(stored.unwrap().enabled);
+
+    // A run in flight in the deleted experiment, and one in the live one.
+    let received = Timestamp::now();
+    let (_, gone) = ended(f.scope, experiments[0].id, received);
+    let (kept, live) = ended(f.scope, experiments[1].id, received);
+    f.write(vec![gone, live]).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = f.scheduler(quick()).tick().await.unwrap();
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap();
+    let last_error = stored.unwrap().last_error;
+    let evaluated = f.evaluated(rule).await;
+    f.drop().await;
+    assert_eq!(report.failed, 0);
+    assert_eq!(last_error, None);
+    assert_eq!(evaluated, HashSet::from([kept]));
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deleting_an_experiment_leaves_the_same_named_one_of_another_workspace_scanned() {
+    let mut f = Fixture::new().await;
+    let mine = f.scope;
+    let tenant = f.pg.meta.ensure_local_tenant().await.unwrap();
+    let theirs = f.meta().workspaces();
+    let theirs = theirs
+        .create(tenant.organization.id, "theirs")
+        .await
+        .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let theirs = theirs.scope();
+    let mut targets = Vec::new();
+    for scope in [mine, theirs] {
+        f.scope = scope;
+        let dataset = NewDataset {
+            name: "same-dataset".to_owned(),
+            description: None,
+            data_type: DataType::Kv,
+            inputs_schema: None,
+            outputs_schema: None,
+            transformations: None,
+            metadata: serde_json::Map::new(),
+        };
+        let dataset = f.meta().datasets().create(&scope, dataset).await.unwrap();
+        let mut project = NewProject::named("same-experiment");
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        let experiment = f.meta().projects().create(&scope, project).await.unwrap();
+        let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+        targets.push((experiment.id, rule));
+    }
+    let ((my_experiment, my_rule), (their_experiment, their_rule)) = (targets[0], targets[1]);
+    f.meta()
+        .projects()
+        .delete(&mine, my_experiment)
+        .await
+        .unwrap();
+
+    let received = Timestamp::now();
+    let (_, gone) = ended(mine, my_experiment, received);
+    let (kept, live) = ended(theirs, their_experiment, received);
+    f.scope = mine;
+    f.write(vec![gone]).await;
+    f.scope = theirs;
+    f.write(vec![live]).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = f.scheduler(quick()).tick().await.unwrap();
+    let enabled = |scope, rule| {
+        let meta = f.pg.meta.clone();
+        async move {
+            let rules = meta.evaluator_rules();
+            rules.get(&scope, rule).await.unwrap().unwrap().enabled
+        }
+    };
+    let (their_enabled, my_enabled) = (
+        enabled(theirs, their_rule).await,
+        enabled(mine, my_rule).await,
+    );
+    let evaluated = f.evaluated(their_rule).await;
+    f.scope = mine;
+    let mine_evaluated = f.evaluated(my_rule).await;
+    f.drop().await;
+    assert_eq!(report.failed, 0);
+    assert!(their_enabled && my_enabled);
+    assert_eq!(evaluated, HashSet::from([kept]));
+    assert_eq!(mine_evaluated, HashSet::new());
+}
+
+#[tokio::test]
 #[ignore = "needs containers: just security limits"]
 async fn lim043_backfill_default_and_lowered_page_and_queue_boundaries() {
     for (page, cap) in [(200, 2000), (3, 6)] {
@@ -992,5 +1244,117 @@ async fn monotonic_budget_keeps_backlogged_rules_fair_across_wall_skew() {
     assert_eq!(scheduler.tick().await.unwrap().rules, 1);
     assert_eq!(f.evaluated(first).await, HashSet::from([run]));
     assert_eq!(f.evaluated(second).await, HashSet::from([run]));
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_backfill_over_compacted_jobs_enqueues_nothing_and_keeps_the_counts() {
+    let f = Fixture::new().await;
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let events = (0..4)
+        .map(|i| {
+            let (_, mut event) = ended(f.scope, f.project, past);
+            event.identity.start_time = past.saturating_add_micros(i);
+            event
+        })
+        .collect();
+    f.write(events).await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let scheduler = f.scheduler(quick());
+    let backfill = || async {
+        f.meta()
+            .evaluator_rules()
+            .start_backfill(
+                &f.scope,
+                rule,
+                past.saturating_add_micros(-1),
+                Timestamp::now(),
+            )
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            scheduler.tick().await.unwrap();
+        }
+    };
+    backfill().await;
+    let jobs = f.jobs(rule).await;
+    assert_eq!(jobs.len(), 4);
+    // Two succeeded with usage, one failed without an LLM call, one
+    // cancelled.
+    let pool = f.pg.meta.pool();
+    for (job, status, calls) in [
+        (&jobs[0], "succeeded", 1),
+        (&jobs[1], "succeeded", 2),
+        (&jobs[2], "failed", 0),
+    ] {
+        sqlx::query(
+            "UPDATE jobs SET status = $2, finished_at = now(), llm_calls = $3, \
+             prompt_tokens = 10 * $3, completion_tokens = 3 * $3, \
+             last_error = CASE WHEN $2 = 'failed' THEN 'judge refused' END WHERE id = $1",
+        )
+        .bind(job.id.as_uuid())
+        .bind(status)
+        .bind(calls)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    f.queue.cancel(&f.scope, jobs[3].id).await.unwrap();
+    let usage = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT sum(prompt_tokens)::bigint, sum(completion_tokens)::bigint, \
+             sum(llm_calls)::bigint FROM job_audit WHERE workspace_id = $1 AND rule_id = $2",
+        )
+        .bind(f.scope.workspace_id().as_uuid())
+        .bind(rule.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let stats = f.queue.rule_stats(&f.scope, rule).await.unwrap();
+    assert_eq!((stats.succeeded, stats.failed, stats.cancelled), (2, 1, 1));
+    assert_eq!(stats.last_error.as_deref(), Some("judge refused"));
+    assert_eq!(usage().await, (30, 9, 3));
+
+    let before = Timestamp::parse("2100-01-01T00:00:00Z").unwrap();
+    assert_eq!(f.queue.compact_before(before, 500).await.unwrap(), 4);
+    // The counts and the usage stay; the failure's text went with its detail.
+    let compacted = f.queue.rule_stats(&f.scope, rule).await.unwrap();
+    assert_eq!(
+        compacted,
+        orrery_queue::RuleJobStats {
+            last_error: None,
+            last_error_at: None,
+            ..stats
+        }
+    );
+    assert_eq!(usage().await, (30, 9, 3));
+
+    // A second backfill over the same runs finds every key taken: nothing
+    // runs again, the failed and cancelled ones included.
+    backfill().await;
+    let walked = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .backfill
+        .unwrap();
+    assert_eq!(
+        (walked.status, walked.runs_scanned, walked.jobs_enqueued),
+        (BackfillStatus::Done, 4, 0)
+    );
+    assert!(f.jobs(rule).await.is_empty());
+    let rows: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM job_receipts WHERE compacted)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (0, 4));
+    assert_eq!(f.queue.rule_stats(&f.scope, rule).await.unwrap(), compacted);
     f.drop().await;
 }

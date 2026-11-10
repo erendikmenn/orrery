@@ -99,6 +99,7 @@ pub(crate) fn failed(err: FeedbackError) -> ApiError {
         }
         FeedbackError::UnknownProject => ApiError::not_found("project"),
         FeedbackError::NotFound => ApiError::not_found("feedback"),
+        FeedbackError::TraceDeleted => ApiError::not_found("trace"),
         FeedbackError::Ingest(err) => {
             let code = err.error_code();
             let message = match code {
@@ -241,16 +242,19 @@ pub async fn create(
     actor: Actor,
     ApiJson(body): ApiJson<FeedbackCreate>,
 ) -> Result<Response, ApiError> {
-    let body = match actor.job() {
+    let job = actor.job();
+    let body = match job {
         Some(job) => body.for_job(job)?,
         None => body,
     };
     let entry = body.into_entry().map_err(|e| ApiError::invalid(&e))?;
-    let created = state
-        .feedback()
-        .create(actor.scope(), entry)
-        .await
-        .map_err(failed)?;
+    let writer = state.feedback();
+    let created = if job.is_some() {
+        writer.create_for_job(actor.scope(), entry).await
+    } else {
+        writer.create(actor.scope(), entry).await
+    }
+    .map_err(failed)?;
     Ok((StatusCode::CREATED, Json(feedback_json(&created))).into_response())
 }
 

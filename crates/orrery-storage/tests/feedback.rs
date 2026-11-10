@@ -19,7 +19,7 @@ use common::{TestDb, at, event, identity, project, root, scope};
 use orrery_core::feedback::{
     FeedbackQuery, FeedbackSourceType, FeedbackTarget, FeedbackUpdate, KeyStats, NewFeedback, Score,
 };
-use orrery_core::filter::RunFilter;
+use orrery_core::filter::{CompareOp, RunFilter, ScalarValue, ValueCondition};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::patch::Patch;
 use orrery_core::query::{RunQuery, TimeRange};
@@ -433,6 +433,72 @@ async fn stats_aggregate_per_run_and_key() {
     let detail = db.storage.get_run(&scope, run, None).await.unwrap();
     assert!(detail.is_none(), "the run itself is not stored");
     let _ = Uuid::nil();
+    db.drop().await;
+}
+
+/// Labels are the stored text, so one number in three spellings is three
+/// labels. Only the value filter compares numbers by value.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn labels_are_stored_text_and_the_value_filter_compares_numbers() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let (trace, run) = root();
+    store_run_at(&db, scope, trace, run, at(10)).await;
+    let entries = ["1e-6", "1e-06", "0.000001"]
+        .into_iter()
+        .map(|token| {
+            let mut new = on_run(run, trace, "v");
+            new.value = Some(orrery_core::json::parse(token).unwrap());
+            new
+        })
+        .collect();
+    db.storage.create_feedback(&scope, entries).await.unwrap();
+    let location = RunLocation {
+        project_id: project(),
+        start_time: at(10),
+        run_id: run,
+    };
+    let stats = db
+        .storage
+        .feedback_stats(&scope, &[location])
+        .await
+        .unwrap();
+    assert_eq!(
+        stats[&run]["v"].values,
+        BTreeMap::from([
+            ("0.000001".into(), 1),
+            ("1e-06".into(), 1),
+            ("1e-6".into(), 1)
+        ])
+    );
+    let filtered = |number: f64| {
+        let mut query = RunQuery::new(
+            vec![project()],
+            TimeRange {
+                from: at(0),
+                to: at(3_600),
+            },
+        );
+        query.filter = Some(RunFilter::Feedback {
+            key: "v".to_owned(),
+            score: None,
+            value: Some(ValueCondition::new(CompareOp::Eq, ScalarValue::Number(number)).unwrap()),
+        });
+        query
+    };
+    let page = db
+        .storage
+        .query_runs(&scope, &filtered(1e-6))
+        .await
+        .unwrap();
+    assert_eq!(page.items.iter().map(|r| r.id).collect::<Vec<_>>(), [run]);
+    let page = db
+        .storage
+        .query_runs(&scope, &filtered(2e-6))
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
     db.drop().await;
 }
 

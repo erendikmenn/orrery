@@ -31,6 +31,14 @@ from .stack import BASE, ENDPOINT, STATE
 TRANSPORTS = ("single", "batch", "multipart", "gzip", "zstd", "otlp-json", "otlp-protobuf")
 
 
+def reported_cost(variant: int) -> list[Json]:
+    """The usage variant reports a cost that is no whole nanodollar: OTLP
+    mapping 6 keeps it in `usage_details`, the typed column rounds it."""
+    if variant != 8:
+        return []
+    return [{"key": "llm.cost.total", "value": {"doubleValue": 0.023993399999999998}}]
+
+
 class Divergence(AssertionError):
     """A model/product boundary failed; its report and operation plan are on disk."""
 
@@ -225,6 +233,7 @@ class TracingMachine(RuleBasedStateMachine):
                 return otlp(
                     [span], protobuf=transport == "otlp-protobuf"
                 ), self.campaign.workspaces[workspace]
+            attrs.extend(reported_cost(variant))
             if action.get("thread", False):
                 attrs.append(
                     {"key": "session.id", "value": {"stringValue": "thread-" + str(self.ids[0])}}

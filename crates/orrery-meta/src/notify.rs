@@ -30,7 +30,8 @@ use tokio::task::JoinHandle;
 pub const JOBS_CHANNEL: &str = "orrery_jobs";
 
 /// The channel of cached records that changed: `project:<workspace
-/// id>:<project id>`, `api_key:<prefix>` or `worker_token:<prefix>`.
+/// id>:<project id>`, `api_key:<prefix>`, `worker_token:<prefix>` or
+/// `redaction_policy:<workspace id>`.
 pub const CACHE_CHANNEL: &str = "orrery_cache";
 
 /// How many notices a subscriber may fall behind before it gets
@@ -66,6 +67,11 @@ pub enum Notice {
     WorkerToken {
         /// The token's prefix (not secret).
         prefix: String,
+    },
+    /// A workspace's redaction policy changed: forget what was cached.
+    RedactionPolicy {
+        /// The workspace.
+        workspace_id: WorkspaceId,
     },
     /// Notifications may have been missed (the listener reconnected, or
     /// this subscriber fell behind): refresh whatever they would have
@@ -103,6 +109,10 @@ impl Notice {
             Some(("worker_token", prefix)) if !prefix.is_empty() => Some(Self::WorkerToken {
                 prefix: prefix.to_owned(),
             }),
+            Some(("redaction_policy", workspace)) => workspace
+                .parse()
+                .ok()
+                .map(|workspace_id| Self::RedactionPolicy { workspace_id }),
             _ => None,
         };
         notice.unwrap_or(Self::Lost)
@@ -243,6 +253,16 @@ mod tests {
                 workspace_id: workspace,
                 project_id: project
             })
+        );
+        assert_eq!(
+            Notice::parse(CACHE_CHANNEL, &format!("redaction_policy:{workspace}")),
+            Some(Notice::RedactionPolicy {
+                workspace_id: workspace
+            })
+        );
+        assert_eq!(
+            Notice::parse(CACHE_CHANNEL, "redaction_policy:nope"),
+            Some(Notice::Lost)
         );
         assert_eq!(
             Notice::parse(CACHE_CHANNEL, "api_key:orr_abcdefghijkl"),

@@ -23,6 +23,7 @@ function apiKey(fields: Partial<ApiKey> = {}): ApiKey {
     last_used_at: null,
     expires_at: null,
     revoked_at: null,
+    role: "member",
     ...fields,
   };
 }
@@ -193,7 +194,7 @@ describe("creating a key", () => {
 
     await screen.findByRole("dialog", { name: "Your new API key" });
     const body = api.requestsTo("POST /api-keys")[0]?.body as ApiKeyCreate;
-    expect(body).toEqual({ name: "ci-deploy" });
+    expect(body).toEqual({ name: "ci-deploy", role: "member" });
   });
 
   it("sends an expiry date as the end of that day in UTC", async () => {

@@ -41,6 +41,15 @@ impl IdOrder {
             Self::Halves => placeholder.to_owned(),
         }
     }
+
+    /// The rank of `id` in this order, for turns merged outside ClickHouse.
+    /// ClickHouse compares a `UUID` by its second half, then its first.
+    pub(crate) const fn rank(self, id: uuid::Uuid) -> u128 {
+        match self {
+            Self::Bytes => id.as_u128(),
+            Self::Halves => id.as_u128().rotate_left(64),
+        }
+    }
 }
 
 /// The cursor kinds of a list of runs, one per [`IdOrder`].
@@ -118,6 +127,14 @@ mod tests {
                 Err(StorageError::InvalidCursor)
             ));
         }
+    }
+
+    #[test]
+    fn a_rank_sorts_like_the_order_it_names() {
+        let low_second_half = uuid::Uuid::from_u128(0xFFFF_0000_0000_0000_0000_0000_0000_0001);
+        let high_second_half = uuid::Uuid::from_u128(0x0000_0000_0000_0001_FFFF_0000_0000_0000);
+        assert!(IdOrder::Bytes.rank(high_second_half) < IdOrder::Bytes.rank(low_second_half));
+        assert!(IdOrder::Halves.rank(low_second_half) < IdOrder::Halves.rank(high_second_half));
     }
 
     #[test]

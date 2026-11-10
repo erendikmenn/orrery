@@ -6,7 +6,17 @@ import pytest
 
 from orrery_oracle.model.events import Envelope, Identity, make_event
 from orrery_oracle.model.ids import Segment, build_dotted_order, uuid7
-from orrery_oracle.model.merge import MergePolicy, depth, merge, merge_all
+from orrery_oracle.model.merge import (
+    ROOT_WAIT_US,
+    MergePolicy,
+    depth,
+    head_of,
+    merge,
+    merge_all,
+    remote_parent,
+    root_state,
+    trace_thread,
+)
 
 T = 1_798_000_000_000_000
 IDENTITY = Identity(UUID(int=1), UUID(int=2), UUID(int=3), UUID(int=3), T)
@@ -157,3 +167,53 @@ def test_depth_missing_ancestors_and_cycles():
     assert depth(child, [parent]) == 2
     cyclic = merge([event(1, "start", {"parent_run_id": str(IDENTITY.run_id)})])
     assert depth(cyclic, [cyclic]) == 0
+
+
+def traced(index, parent=None, *, start=T, received=T, trace=9, project=2, **fields):
+    identity = Identity(UUID(int=1), UUID(int=project), UUID(int=trace), UUID(int=index), start)
+    env = Envelope(uuid7(received // 1000, index), received, identity.workspace_id, index, 1)
+    values = {"parent_run_id": str(UUID(int=parent)) if parent else None, **fields}
+    return merge([make_event(identity, env, 0, "start", "langsmith", values)])
+
+
+def test_a_head_is_the_first_root_then_the_first_unparented_run_then_the_first_run():
+    root = traced(1, start=T + 5)
+    second_root = traced(2, start=T + 6)
+    early_child = traced(3, 1, start=T)
+    assert head_of([second_root, early_child, root]) == root
+    missing_top = traced(4, 99, start=T + 7)
+    earlier_top = traced(5, 99, start=T + 6)
+    # A run whose parent is stored is no head, however early it starts.
+    nested = traced(6, 4, start=T)
+    assert head_of([missing_top, earlier_top, nested]) == earlier_top
+    first = traced(7, 8, start=T)
+    second = traced(8, 7, start=T + 1)
+    assert head_of([second, first]) == first
+    assert head_of([]) is None
+
+
+def test_root_state_is_strict_and_a_later_event_reopens_it():
+    quiet = traced(1, 99, received=T)
+    assert root_state([quiet], T + ROOT_WAIT_US - 1) == "awaiting"
+    assert root_state([quiet], T + ROOT_WAIT_US) == "absent"
+    later = traced(2, 99, received=T + 1)
+    assert root_state([quiet, later], T + ROOT_WAIT_US) == "awaiting"
+    assert root_state([quiet, traced(3)], T + ROOT_WAIT_US) == "present"
+
+
+def test_a_remote_parent_needs_every_top_run_and_no_root():
+    remote = '{"flags": 768}'
+    tops = [traced(1, 99, attributes=remote), traced(2, 99, attributes='{"flags": 769}')]
+    assert remote_parent(tops)
+    killed = [*tops, traced(3, 99, attributes='{"flags": 256}')]
+    assert not remote_parent(killed)
+    assert not remote_parent([traced(4, 99)])
+    assert not remote_parent([*tops, traced(5, attributes=remote)])
+    assert not remote_parent([traced(6, 7), traced(7, 6)])
+
+
+def test_a_rootless_trace_takes_the_first_thread_id_in_sibling_order():
+    head = traced(1, 99, start=T)
+    assert trace_thread([head, traced(2, 1, start=T + 2, thread_id="late")]) == "late"
+    early = traced(3, 1, start=T + 1, thread_id="early")
+    assert trace_thread([head, traced(2, 1, start=T + 2, thread_id="late"), early]) == "early"

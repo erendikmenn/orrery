@@ -71,6 +71,47 @@ pub(crate) enum Value {
     UIntList(Vec<u64>),
 }
 
+/// The most a list parameter takes. ClickHouse refuses a longer parameter
+/// ("Field value too long", `http_max_field_value_size`: 128 KiB unless the
+/// server sets otherwise), so a list that follows the data goes in several
+/// queries.
+const MAX_LIST_BYTES: usize = 100_000;
+
+/// What a list adds to each of its texts: two quotes and a comma.
+const LIST_ITEM_BYTES: usize = 3;
+
+/// How many UUIDs one list parameter holds.
+pub(crate) const UUIDS_PER_LIST: usize = MAX_LIST_BYTES / (36 + LIST_ITEM_BYTES);
+
+/// The length of `text` in a list parameter, as the client escapes it.
+fn list_bytes(text: &str) -> usize {
+    let escaped = text
+        .bytes()
+        .filter(|byte| matches!(byte, b'\\' | b'\'' | b'`' | b'\t' | b'\n'))
+        .count();
+    text.len() + escaped + LIST_ITEM_BYTES
+}
+
+/// `texts` in runs that each fit in one list parameter.
+pub(crate) fn text_lists(texts: &[String]) -> Vec<&[String]> {
+    let mut lists = Vec::new();
+    let mut rest = texts;
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let fitting = rest
+            .iter()
+            .take_while(|text| {
+                bytes += list_bytes(text);
+                bytes <= MAX_LIST_BYTES
+            })
+            .count();
+        let (list, others) = rest.split_at(fitting.max(1));
+        lists.push(list);
+        rest = others;
+    }
+    lists
+}
+
 /// The parameters of one statement.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Params {
@@ -367,6 +408,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_list_of_any_texts_fits_a_parameter() {
+        let sizes = |texts: &[String]| -> Vec<usize> {
+            text_lists(texts).iter().map(|list| list.len()).collect()
+        };
+        assert!(text_lists(&[]).is_empty());
+        let plain = vec!["t".repeat(1_024); 200];
+        assert_eq!(sizes(&plain), [97, 97, 6]);
+        // Every quote takes two bytes in the parameter.
+        let quoted = vec!["'".repeat(1_024); 100];
+        assert_eq!(sizes(&quoted), [48, 48, 4]);
+        // A text past the limit still goes, alone: it is refused, not lost.
+        let huge = vec!["t".repeat(MAX_LIST_BYTES), "t".to_owned()];
+        assert_eq!(sizes(&huge), [1, 1]);
+        assert_eq!(list_bytes("00000000-0000-7000-8000-000000000001"), 39);
+    }
 
     fn compile(filter: serde_json::Value) -> (String, Vec<(String, Value)>) {
         let filter: RunFilter = serde_json::from_value(filter).unwrap();

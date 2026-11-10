@@ -46,13 +46,13 @@ struct Candidate {
     attempts: i32,
 }
 
-const LEASE_GROUPS: &str = "SELECT g.fairness_key FROM job_groups g \
+pub(crate) const LEASE_GROUPS: &str = "SELECT g.fairness_key FROM job_groups g \
      WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.fairness_key = g.fairness_key \
                    AND j.status = 'queued' AND j.run_after <= now() AND j.kind = ANY($1)) \
      ORDER BY g.last_leased_at, g.fairness_key \
      LIMIT $2";
 
-const LEASE_JOBS: &str = "SELECT id, fairness_key, rate_limit_keys, estimated_units, attempts \
+pub(crate) const LEASE_JOBS: &str = "SELECT id, fairness_key, rate_limit_keys, estimated_units, attempts \
      FROM jobs \
      WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 AND kind = ANY($2) \
      ORDER BY priority, run_after, id \

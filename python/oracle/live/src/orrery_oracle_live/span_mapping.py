@@ -7,6 +7,7 @@ reads but this file does not declare is refused rather than ignored: only `ai.*`
 the contract does not mention are declared to change nothing but the raw attributes.
 """
 
+import math
 from collections.abc import Iterable
 from contextlib import suppress
 from decimal import Decimal
@@ -74,6 +75,19 @@ DECLARED = frozenset(
 )
 
 
+def double(value: Json) -> Json:
+    """An OTLP double as the attributes column holds it (data-model 4.1).
+
+    Protobuf's JSON form spells 3.0 as a number either way; it stays a double.
+    """
+    number = float(str(value))
+    if math.isnan(number):
+        return "NaN"
+    if math.isinf(number):
+        return "Infinity" if number > 0 else "-Infinity"
+    return number
+
+
 def value_of(attribute: Json) -> Json:
     """One OTLP AnyValue as section 4.1's `attributes` column holds it."""
     if not isinstance(attribute, dict) or len(attribute) != 1:
@@ -84,8 +98,7 @@ def value_of(attribute: Json) -> Json:
     if kind == "intValue":
         return int(str(value))
     if kind == "doubleValue":
-        # Protobuf's JSON form spells 3.0 as a number either way; it stays a double.
-        return float(str(value))
+        return double(value)
     if kind == "arrayValue" and isinstance(value, dict):
         items = value.get("values", [])
         if isinstance(items, list):

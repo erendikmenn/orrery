@@ -9,12 +9,14 @@ use crate::annotations::AnnotationQueues;
 use crate::api_keys::ApiKeys;
 use crate::credentials::ProviderCredentials;
 use crate::datasets::Datasets;
+use crate::deletions::TraceDeletions;
 use crate::error::MetaError;
 use crate::evaluators::Evaluators;
 use crate::examples::Examples;
 use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
+use crate::redaction::RedactionPolicies;
 use crate::rules::EvaluatorRules;
 use crate::runners::ExperimentRunners;
 use crate::tenancy::{Organizations, Workspaces};
@@ -102,6 +104,28 @@ impl MetaStore {
     pub async fn close(&self) {
         self.feedback_locks.close().await;
         self.pool.close().await;
+    }
+
+    /// Deleted traces.
+    pub const fn trace_deletions(&self) -> TraceDeletions<'_> {
+        TraceDeletions::new(&self.pool)
+    }
+
+    /// Deleted traces, on the connections feedback writers hold their
+    /// locks on: a writer holding the only `pool` connection in a
+    /// transaction can still read the fence.
+    pub const fn trace_deletions_for_feedback(&self) -> TraceDeletions<'_> {
+        TraceDeletions::new(self.feedback_lock_pool())
+    }
+
+    /// The archive scrub's progress.
+    pub const fn archive_scrub(&self) -> crate::deletions::ArchiveScrub<'_> {
+        crate::deletions::ArchiveScrub::new(&self.pool)
+    }
+
+    /// Workspace redaction policies.
+    pub const fn redaction_policies(&self) -> RedactionPolicies<'_> {
+        RedactionPolicies::new(&self.pool)
     }
 
     /// Organizations.

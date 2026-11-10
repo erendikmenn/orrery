@@ -148,10 +148,18 @@ function CreateKeyForm({
     },
   });
 
+  // The contract's default role: this form offers no other, and `role` is required in
+  // the generated type because it has a default.
+  const request = () => ({
+    name: name.trim(),
+    expires_at: expiryTimestamp(expires),
+    role: "member" as const,
+  });
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!create.isPending) {
-      create.mutate({ name: name.trim(), expires_at: expiryTimestamp(expires) });
+      create.mutate(request());
     }
   };
 
@@ -185,7 +193,7 @@ function CreateKeyForm({
       <FormFailure
         error={create.error}
         fields={["name", "expires_at"]}
-        onRetry={() => create.mutate({ name: name.trim(), expires_at: expiryTimestamp(expires) })}
+        onRetry={() => create.mutate(request())}
         focusOnRetry={createButton}
       />
     </form>

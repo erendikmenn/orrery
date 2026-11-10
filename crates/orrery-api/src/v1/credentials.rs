@@ -17,19 +17,20 @@ use axum::response::{IntoResponse as _, Response};
 use bytes::Bytes;
 use orrery_core::crypto::KeyWrapper;
 use orrery_core::error::{ErrorCode, ValidationError};
-use orrery_core::ids::{CredentialId, JobId, WorkspaceScope};
+use orrery_core::ids::{CredentialId, JobId, ProjectId, WorkspaceScope};
 use orrery_core::job::{JobGrants, JobKind, LlmGrant, Priority, RateLimit};
 use orrery_core::metrics::{LlmCallLabels, metrics};
 use orrery_core::patch::{self, Patch};
 use orrery_core::secret::SecretString;
 use orrery_llm::{ChatCall, check_extra_headers};
 use orrery_meta::{
-    CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT, CredentialUpdate, MetaError,
-    NewCredential, ProviderCredential, UsableCredential,
+    CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT, CREDENTIAL_PINNED_IN_USE_CONSTRAINT,
+    CREDENTIAL_TARGET_IN_USE_CONSTRAINT, CredentialUpdate, MetaError, NewCredential,
+    ProviderCredential, UsableCredential,
 };
 use orrery_queue::NewJob;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::auth::Tenant;
 use crate::error::ApiError;
@@ -322,6 +323,34 @@ pub async fn update(
     Ok(Json(credential_json(&updated)).into_response())
 }
 
+/// Whether a live reference refused a deletion.
+fn in_use(error: &MetaError) -> bool {
+    [
+        CREDENTIAL_IN_USE_CONSTRAINT,
+        CREDENTIAL_TARGET_IN_USE_CONSTRAINT,
+        CREDENTIAL_PINNED_IN_USE_CONSTRAINT,
+    ]
+    .iter()
+    .any(|constraint| error.violates(constraint))
+}
+
+/// The 409 of a refused deletion, naming the running experiments that retain
+/// the credential: finishing or cancelling them releases it.
+fn refused_deletion(error: &MetaError, blockers: &[ProjectId]) -> ApiError {
+    let message = if error.violates(CREDENTIAL_IN_USE_CONSTRAINT) {
+        "an evaluator uses this credential"
+    } else {
+        "a running experiment uses this credential"
+    };
+    let refused = ApiError::new(ErrorCode::Conflict, message);
+    if blockers.is_empty() {
+        return refused;
+    }
+    let mut details = Map::new();
+    details.insert("experiment_ids".to_owned(), json!(blockers));
+    refused.with_details(details)
+}
+
 /// `DELETE /provider-credentials/{credential_id}`.
 pub async fn delete(
     State(state): State<AppState>,
@@ -329,12 +358,14 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id: CredentialId = path_id(&id, "credential")?;
-    let deleted = state
-        .meta()
-        .provider_credentials()
-        .delete(tenant.scope(), id)
-        .await
-        .map_err(stored)?;
+    let credentials = state.meta().provider_credentials();
+    let deleted = match credentials.delete(tenant.scope(), id).await {
+        Err(error) if in_use(&error) => {
+            let blockers = credentials.running_experiments(tenant.scope(), id).await?;
+            return Err(refused_deletion(&error, &blockers));
+        }
+        deleted => deleted.map_err(stored)?,
+    };
     if !deleted {
         return Err(ApiError::not_found("credential"));
     }

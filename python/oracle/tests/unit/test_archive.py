@@ -37,6 +37,22 @@ def compress(data, *, checksum=True, content_size=True):
     ).compress(data)
 
 
+def test_scrub_fields_of_the_envelope_are_read():
+    envelope = {
+        **ENVELOPE,
+        "redacted_keys": ["user.account_id", "user.email"],
+        "scrubbed_ops": "gQM",
+        "scrubbed": True,
+    }
+    record = next(iter(read_segment(compress(frame(envelope)), key=KEY)))
+    assert record.redacted_keys == ("user.account_id", "user.email")
+    assert record.scrubbed_ops == {0, 7, 8, 9}
+    assert record.scrubbed
+    for bad in ({"scrubbed": 1}, {"redacted_keys": "user.email"}):
+        with pytest.raises(ValueError, match="archive"):
+            next(iter(read_segment(compress(frame({**ENVELOPE, **bad})), key=KEY)))
+
+
 def test_binary_archive_preserves_original_body_and_envelope():
     body = zstandard.ZstdCompressor().compress(b'{"post":[]}')
     envelope = {

@@ -55,6 +55,77 @@ export interface paths {
         patch: operations["updateWorkspace"];
         trace?: never;
     };
+    "/workspaces/{workspace_id}/redaction-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id. */
+                workspace_id: components["parameters"]["WorkspaceIdPath"];
+            };
+            cookie?: never;
+        };
+        /** The workspace's identity attribute redaction policy */
+        get: operations["getRedactionPolicy"];
+        /**
+         * Change the workspace's identity attribute redaction policy
+         * @description A new revision, kept with who made it; an admin principal only
+         *     (ADR 0034). It applies to requests received afterwards, within
+         *     10 seconds while the metadata store is reachable, and never alters
+         *     stored rows.
+         */
+        put: operations["setRedactionPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/traces/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete traces of a project
+         * @description Fences the traces, writes a tombstone and answers; rows, blobs and
+         *     the deletion's cascades go in the background (ADR 0034, data model
+         *     4.4). An admin principal only. Ids with stored runs only in another
+         *     project are ignored; ids with no stored run are fenced, so a late
+         *     span cannot create them.
+         */
+        post: operations["deleteTraces"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trace-deletions/{deletion_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The deletion. */
+                deletion_id: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        /** How a trace deletion is going */
+        get: operations["getTraceDeletion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects": {
         parameters: {
             query?: never;
@@ -225,6 +296,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/traces/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Query traces
+         * @description One `TraceSummary` per trace whose head lies in the projects and the
+         *     time range, under its head's project and `start_time`. This is the
+         *     read for a trace's own facts: run reads return the same values for a
+         *     run whether or not its trace has a root. A root's arrival can change
+         *     a trace's head, and with it the trace's project, start time and
+         *     position in a page.
+         */
+        post: operations["queryTraces"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/traces/{trace_id}": {
         parameters: {
             query?: never;
@@ -270,7 +366,7 @@ export interface paths {
         put?: never;
         /**
          * Query threads
-         * @description Threads of a project (root runs grouped by `thread_id`) active in a time range.
+         * @description Threads of a project (turns grouped by `thread_id`) active in a time range. A turn is a root run or the head of a rootless trace.
          */
         post: operations["queryThreads"];
         delete?: never;
@@ -301,7 +397,7 @@ export interface paths {
         };
         /**
          * Get a thread
-         * @description The thread's summary and its turns (root runs) in start order.
+         * @description The thread's summary and its turns (root runs and heads of rootless traces) in start order.
          */
         get: operations["getThread"];
         put?: never;
@@ -774,7 +870,9 @@ export interface paths {
          *     items, each with more attempts (as `POST /jobs/{job_id}/retry`); a
          *     finished experiment runs again. A target error is a result, not a
          *     failure (its run carries the error), so it is not retried. An
-         *     experiment of the SDK and a cancelled one are 409.
+         *     experiment of the SDK, a cancelled one and one whose dataset is
+         *     deleted are 409, and so is one with a failure it would retry whose
+         *     job has been compacted (past the job retention period).
          */
         post: operations["retryExperiment"];
         delete?: never;
@@ -901,7 +999,7 @@ export interface paths {
          * @description Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
          *     Soft delete: the name is free again, its rules are deleted and
          *     their queued jobs cancelled (leased ones finish), and a judge lets
-         *     go of its provider credential.
+         *     go of its provider credential, unless a running experiment pinned it.
          */
         delete: operations["deleteEvaluator"];
         options?: never;
@@ -1026,8 +1124,13 @@ export interface paths {
          *     them a page at a time at backfill priority, with the rule's
          *     filter and sampling, while the rule has fewer than 2,000 queued
          *     backfill jobs, and resumes where it stopped after a restart. A run
-         *     the rule evaluated already is not evaluated again. The range may
-         *     span at most 400 days and may not end in the future.
+         *     that already has a job for this rule and evaluator is skipped,
+         *     whatever that job's outcome. Retry a failed or cancelled job with
+         *     `POST /jobs/{job_id}/retry` within the retention period; after that
+         *     only a new rule evaluates the run. The range may
+         *     span at most 400 days and may not end in the future. A rule whose
+         *     target is deleted is 404; deleting the target of a running backfill
+         *     ends it `done` with `stop_reason: target_deleted`.
          */
         post: operations["backfillEvaluatorRule"];
         delete?: never;
@@ -1271,11 +1374,15 @@ export interface paths {
         /**
          * Delete a provider credential
          * @description Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
-         *     Returns 409 while a live evaluator or running experiment configuration
-         *     references the credential. Finished/cancelled runner configurations and
-         *     historical job revisions alone do not prevent deletion. Deletion and
-         *     admission of a live reference serialize; a later proxy use of a removed
-         *     credential returns 422. Retrying a runner requires its credential again.
+         *     Returns 409 while a live evaluator, or a running experiment's target or
+         *     pinned evaluator revisions, reference the credential;
+         *     `details.experiment_ids` names up to ten running blockers, and
+         *     finishing or cancelling them releases it. Finished/cancelled runner
+         *     configurations and historical job revisions alone do not prevent
+         *     deletion. Changing the secret and shredding workspace keys stay
+         *     allowed. Deletion and admission of a live reference serialize; a later
+         *     proxy use of a removed credential returns 422. Retrying a runner
+         *     requires its credentials again.
          */
         delete: operations["deleteProviderCredential"];
         options?: never;
@@ -1343,7 +1450,9 @@ export interface paths {
          * @description Creates a key in the caller's workspace (so it needs an existing key
          *     of that workspace, or local mode). A workspace's first key comes from
          *     `orrery admin create-api-key` or `ORRERY_BOOTSTRAP_API_KEY`
-         *     (docs/architecture.md section 7).
+         *     (docs/architecture.md section 7). Any key creates `member` keys;
+         *     only an admin principal (an `admin` key or the local user) creates
+         *     an `admin` key (ADR 0034). Job keys are refused.
          */
         post: operations["createApiKey"];
         delete?: never;
@@ -1368,7 +1477,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke an API key */
+        /**
+         * Revoke an API key
+         * @description Any key of the workspace revokes a `member` key; only an admin
+         *     principal revokes an `admin` key (ADR 0034). Job keys are refused.
+         */
         delete: operations["revokeApiKey"];
         options?: never;
         head?: never;
@@ -1420,7 +1533,8 @@ export interface paths {
          * List jobs
          * @description The workspace's jobs, newest first by creation. Jobs are created by
          *     orrery itself (rules, the experiment runner, credential checks),
-         *     never through this API.
+         *     never through this API. Jobs past the retention period are omitted
+         *     once compacted.
          */
         get: operations["listJobs"];
         put?: never;
@@ -2029,6 +2143,10 @@ export interface components {
         };
         TraceTree: {
             trace_id: components["schemas"]["Uuid"];
+            head_run_id: components["schemas"]["Uuid"];
+            root_state: components["schemas"]["RootState"];
+            /** @description As in `TraceSummary`. This, `head_run_id` and `root_state` read the whole trace, past the 50,000 runs of `runs`. */
+            remote_parent: boolean;
             /** @description Runs in `dotted_order` order. */
             runs: components["schemas"]["RunSkeleton"][];
             /** @description Number of stored runs in the trace. At most 50,000 runs (the earliest) are returned in `runs`. */
@@ -2039,9 +2157,88 @@ export interface components {
             start_time?: components["schemas"]["NullableTimestamp"];
             end_time?: components["schemas"]["NullableTimestamp"];
         };
+        /**
+         * @description Whether a trace's root was delivered: `present` when it has a root;
+         *     else `awaiting` while its latest received event is less than 1 hour
+         *     old; else `absent`. Server receive time decides, a later event
+         *     returns `absent` to `awaiting`, and a root makes it `present`.
+         *     `absent` says only that no root has arrived: not that an agent
+         *     stopped or failed, and no run's `status` changes with it.
+         * @enum {string}
+         */
+        RootState: "present" | "awaiting" | "absent";
+        TraceSort: {
+            /**
+             * @default start_time
+             * @enum {string}
+             */
+            field: "start_time";
+            /**
+             * @default desc
+             * @enum {string}
+             */
+            direction: "asc" | "desc";
+        };
+        TraceQuery: {
+            project_ids: components["schemas"]["Uuid"][];
+            /** @description The range of the head's `start_time`. */
+            time_range: components["schemas"]["TimeRange"];
+            /** @description Matches a trace when any of its runs in these projects and this range matches. */
+            filter?: components["schemas"]["RunFilter"] | null;
+            /** @description Full-text search, matching a trace like `filter`. */
+            search?: string | null;
+            /** @description The root states to return; empty or absent returns every state. */
+            root_state?: components["schemas"]["RootState"][];
+            sort?: components["schemas"]["TraceSort"];
+            cursor?: string | null;
+            /** @default 50 */
+            limit: number;
+        };
+        /**
+         * @description The per-trace facts of a trace, under its head's project and
+         *     `start_time`. The head is the trace's first root in sibling order;
+         *     without a root, its first run whose parent is not stored; without
+         *     one either (a cycle), its first run. A head locates and names a
+         *     trace. Unless it is a root, it is not the trace's input, output or
+         *     outcome: `status`, `end_time`, `latency_ms`, `inputs_preview` and
+         *     `outputs_preview` are null for a rootless trace, which means unknown.
+         */
+        TraceSummary: {
+            trace_id: components["schemas"]["Uuid"];
+            project_id: components["schemas"]["Uuid"];
+            head_run_id: components["schemas"]["Uuid"];
+            name: string | null;
+            run_type: string | null;
+            start_time: components["schemas"]["Timestamp"];
+            root_state: components["schemas"]["RootState"];
+            /** @description True when the trace has no root and every run whose parent is not stored carries OTLP `flags` with both 0x100 and 0x200. False does not prove a parent is local, since a producer may omit the flags. */
+            remote_parent: boolean;
+            /** @description The head's with a root; else that of the trace's first run, in sibling order, that has one. */
+            thread_id: string | null;
+            status: components["schemas"]["RunStatus"] | null;
+            end_time: components["schemas"]["NullableTimestamp"];
+            latency_ms: number | null;
+            inputs_preview: string | null;
+            outputs_preview: string | null;
+            /** @description Selected runs of the trace, in every project and at every start time. */
+            run_count: number;
+            /** @description Those with status `error`. */
+            error_run_count: number;
+            first_token_time: components["schemas"]["NullableTimestamp"];
+            last_received_at: components["schemas"]["Timestamp"];
+            /** @description Over the trace's llm and embedding runs, as a root's rollup has them. */
+            total_tokens: number | null;
+            total_cost: number | null;
+            /** @description Feedback on the head run, per key. */
+            feedback_stats: components["schemas"]["FeedbackStats"];
+        };
+        TracePage: {
+            items: components["schemas"]["TraceSummary"][];
+            next_cursor: components["schemas"]["NextCursor"];
+        };
         ThreadQuery: {
             time_range: components["schemas"]["TimeRange"];
-            /** @description Full-text search over the turns' inputs and outputs. */
+            /** @description Full-text search over the turns' inputs, outputs and errors; a rootless turn answers by its head run's own text. */
             search?: string | null;
             cursor?: string | null;
             /** @default 50 */
@@ -2050,17 +2247,24 @@ export interface components {
         ThreadSummary: {
             thread_id: string;
             project_id: components["schemas"]["Uuid"];
+            /** @description Root turns and rootless turns. */
             turn_count: number;
-            error_count?: number;
+            /** @description Turns that are the heads of rootless traces. */
+            rootless_turn_count: number;
+            /** @description Root turns with status `error`. */
+            error_count: number;
+            /** @description Rootless turns whose trace holds an error run. */
+            rootless_error_turn_count: number;
             first_start_time: components["schemas"]["Timestamp"];
             last_start_time: components["schemas"]["Timestamp"];
             /** @description Maximum known end among the selected root turns in the query start-time range; null only when none ended. A newest open turn does not erase it or imply thread completion. */
             last_end_time?: components["schemas"]["NullableTimestamp"];
+            /** @description Model runs of the turns' traces; a rootless turn adds its whole trace's totals. */
             total_tokens?: number | null;
             total_cost?: number | null;
-            /** @description First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters. */
+            /** @description The first root turn's. First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters. */
             first_inputs_preview?: string | null;
-            /** @description First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters. */
+            /** @description The latest root turn's. First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters. */
             last_outputs_preview?: string | null;
             /** @description Feedback on the thread and on its turns, per key. */
             feedback_stats?: components["schemas"]["FeedbackStats"];
@@ -2071,8 +2275,10 @@ export interface components {
         };
         ThreadDetail: {
             thread: components["schemas"]["ThreadSummary"];
-            /** @description Root runs of the thread in start order. */
+            /** @description The page's turns in start order. A rootless turn is its head run, with `is_root` false. */
             turns: components["schemas"]["RunSummary"][];
+            /** @description The trace of each rootless turn on the page. */
+            rootless_traces: components["schemas"]["TraceSummary"][];
             next_cursor: components["schemas"]["NextCursor"];
         };
         /** @description Dense UTC Unix-epoch-aligned buckets for each interval intersecting [from,to), including before the epoch. The first/last bucket start names the full aligned interval; measurements are clipped to the requested half-open range. Empty buckets have zero run/error/token counts and null error rate, latency/first-token quantiles and costs. Totals aggregate the selected runs directly: additive fields sum; rates and percentiles are recomputed, never summed from buckets. */
@@ -2080,8 +2286,12 @@ export interface components {
             start: components["schemas"]["Timestamp"];
             run_count: number;
             error_count: number;
+            /** @description Rootless traces whose head's project is this one and whose head started here. They are never in `run_count` under `root_only`. */
+            rootless_trace_count: number;
+            /** @description Those of them holding an error run. */
+            rootless_error_trace_count: number;
             error_rate?: number | null;
-            /** @description Median latency of the counted runs using R7 interpolation. Exact through 8,192 non-null observations; above that use the bottom-8,192 SHA-256 full-identity sample defined by orrery/quantile-sample/v1 in docs/contracts/data-model.md section 13. */
+            /** @description Median latency of the counted runs using R7 interpolation, rounded to 1 microsecond (data-model.md section 13). Exact through 8,192 non-null observations; above that use the bottom-8,192 SHA-256 full-identity sample defined by orrery/quantile-sample/v1 in docs/contracts/data-model.md section 13. */
             latency_p50_ms?: number | null;
             /** @description 99th percentile of the latency of the counted runs, estimated like `latency_p50_ms`. */
             latency_p99_ms?: number | null;
@@ -2209,7 +2419,7 @@ export interface components {
             latest_version: number;
             /** @description Examples at the latest version. */
             example_count: number;
-            /** @description The split names of the examples at the latest version, sorted (`base` when an example has no other split). For split filters and experiment creation. */
+            /** @description The split names of the examples at the latest version, sorted (`base` for an example with no other split, or one that names it). For split filters and experiment creation. */
             readonly splits: string[];
             experiment_count?: number;
             created_at: components["schemas"]["Timestamp"];
@@ -2263,6 +2473,7 @@ export interface components {
             inputs: components["schemas"]["JsonObject"];
             outputs?: components["schemas"]["JsonObject"];
             metadata?: components["schemas"]["JsonObject"];
+            /** @description Leave it out for `base`. Without it, `metadata.dataset_split` gives the splits, and an empty one is 400. */
             splits?: string[];
             source_run_id?: components["schemas"]["Uuid"];
         };
@@ -2270,6 +2481,7 @@ export interface components {
             inputs?: components["schemas"]["JsonObject"];
             outputs?: components["schemas"]["JsonObject"] | null;
             metadata?: components["schemas"]["JsonObject"];
+            /** @description Replaces the example's splits; leave it out to keep them. Without it, `metadata.dataset_split` gives the splits, and an empty one is 400. */
             splits?: string[];
         };
         ExamplesFromRuns: {
@@ -2365,7 +2577,7 @@ export interface components {
             error_count: number;
             /** @description error_count / run_count; null without runs. */
             error_rate: number | null;
-            /** @description Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation (data-model.md section 13). */
+            /** @description Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation, rounded to 1 microsecond (data-model.md section 13). */
             latency_p50_ms: number | null;
             latency_p99_ms: number | null;
             prompt_tokens: number;
@@ -2428,7 +2640,7 @@ export interface components {
              */
             state: "running" | "finished" | "cancelled";
             /**
-             * @description Why items never ran. With `dataset_deleted`, each of them counts as a failed target.
+             * @description Why it stopped. `dataset_deleted` for every experiment running when its dataset was deleted, however it ended; each item that never ran counts as a failed target.
              * @enum {string|null}
              */
             stop_reason?: "dataset_deleted" | null;
@@ -2737,6 +2949,11 @@ export interface components {
             jobs_enqueued: number;
             started_at: components["schemas"]["Timestamp"];
             finished_at: components["schemas"]["NullableTimestamp"];
+            /**
+             * @description Why the backfill stopped short of its range. `done` with a reason means the range was not fully scanned.
+             * @enum {string|null}
+             */
+            stop_reason?: "target_deleted" | null;
         };
         EvaluatorRule: components["schemas"]["EvaluatorRuleWrite"] & {
             id: components["schemas"]["Uuid"];
@@ -2774,7 +2991,7 @@ export interface components {
             /** @description The scheduler's last error with the rule (kept after later scans succeed; compare `last_error_at` with `last_tick_at`). */
             last_error: string | null;
             last_error_at: components["schemas"]["NullableTimestamp"];
-            /** @description The error of the rule's latest failed job. */
+            /** @description The error of the rule's latest failed job. Compacted jobs are not considered. */
             last_job_error: string | null;
             last_job_error_at: components["schemas"]["NullableTimestamp"];
             backfill: components["schemas"]["RuleBackfill"] | null;
@@ -2977,6 +3194,44 @@ export interface components {
             /** @description The provider's HTTP status, when it answered. */
             provider_status?: number | null;
         };
+        RedactionPolicy: {
+            /** @description 0 when the workspace never set a policy. */
+            revision: number;
+            default_redacted: string[];
+            keep_keys: string[];
+            drop_keys: string[];
+            /** @description What OTLP ingest removes for this workspace, sorted. */
+            effective_keys: string[];
+            changed_by: string | null;
+            updated_at: components["schemas"]["NullableTimestamp"];
+        };
+        RedactionPolicyUpdate: {
+            /** @description Default keys this workspace keeps. */
+            keep_keys: string[];
+            /** @description Keys removed on top of the defaults; none may be reserved. */
+            drop_keys: string[];
+        };
+        TraceDeleteRequest: {
+            project_id: components["schemas"]["Uuid"];
+            trace_ids: components["schemas"]["Uuid"][];
+        };
+        TraceDeletion: {
+            id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            status: "pending" | "done" | "failed";
+            project_id: components["schemas"]["NullableUuid"];
+            /** @description Traces fenced by the request. */
+            trace_count: number;
+            passes: number;
+            created_at: components["schemas"]["Timestamp"];
+            finished_at: components["schemas"]["NullableTimestamp"];
+        };
+        /**
+         * @description What a key may do (ADR 0034). An `admin` key may also run
+         *     destructive operations and create or revoke admin keys.
+         * @enum {string}
+         */
+        ApiKeyRole: "member" | "admin";
         ApiKey: {
             id: components["schemas"]["Uuid"];
             name: string;
@@ -2985,6 +3240,7 @@ export interface components {
             last_used_at?: components["schemas"]["NullableTimestamp"];
             expires_at?: components["schemas"]["NullableTimestamp"];
             revoked_at?: components["schemas"]["NullableTimestamp"];
+            role: components["schemas"]["ApiKeyRole"];
         };
         /** @description USD per million tokens, exact to nine decimal places. */
         PricePerMillion: number;
@@ -3037,6 +3293,11 @@ export interface components {
         ApiKeyCreate: {
             name: string;
             expires_at?: components["schemas"]["Timestamp"];
+            /**
+             * @description `admin` needs an admin principal.
+             * @default member
+             */
+            role: components["schemas"]["ApiKeyRole"];
         };
         ApiKeyCreated: components["schemas"]["ApiKey"] & {
             /** @description The full key (`<prefix>_<secret>`). Returned only once. */
@@ -3404,6 +3665,115 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    getRedactionPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id. */
+                workspace_id: components["parameters"]["WorkspaceIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current policy, or the defaults at revision 0. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedactionPolicy"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setRedactionPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id. */
+                workspace_id: components["parameters"]["WorkspaceIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedactionPolicyUpdate"];
+            };
+        };
+        responses: {
+            /** @description The new revision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedactionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteTraces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TraceDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description The deletion, in progress. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceDeletion"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getTraceDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The deletion. */
+                deletion_id: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deletion. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceDeletion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     listProjects: {
         parameters: {
             query?: {
@@ -3685,6 +4055,35 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    queryTraces: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TraceQuery"];
+            };
+        };
+        responses: {
+            /** @description A page of traces. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TracePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     getTrace: {
         parameters: {
             query?: never;
@@ -3790,7 +4189,7 @@ export interface operations {
                 to: components["schemas"]["Timestamp"];
                 /** @description Bucket width. */
                 interval?: "1m" | "5m" | "15m" | "1h" | "6h" | "1d";
-                /** @description Count root runs only (traces). Token and cost totals always count model runs only. */
+                /** @description Count root runs only. Traces without a root are in `rootless_trace_count`. Token and cost totals always count model runs only. */
                 root_only?: boolean;
             };
             header?: {
@@ -4324,7 +4723,7 @@ export interface operations {
                 tag?: components["parameters"]["AsOfTag"];
                 /** @description Read as of the newest version created at or before this time. */
                 as_of?: components["parameters"]["AsOfTime"];
-                /** @description Only examples in these splits. */
+                /** @description Only examples in these splits (`base` is the default split). */
                 split?: string[];
                 /** @description The `next_cursor` of the previous page. */
                 cursor?: components["parameters"]["Cursor"];
@@ -5760,6 +6159,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     revokeApiKey: {
@@ -5785,6 +6185,7 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };

@@ -24,6 +24,16 @@ pub const EXAMPLES: &str = "examples";
 pub const ARCHIVE: &str = "archive";
 /// The archive format version in archive keys.
 pub const ARCHIVE_VERSION: &str = "v1";
+/// The kind segment of tombstones (followed by the format version).
+pub const TOMBSTONES: &str = "tombstones";
+/// The tombstone format version in tombstone keys.
+pub const TOMBSTONE_VERSION: &str = "v1";
+/// The kind segment of workspace erasure markers (followed by the
+/// format version): outside every workspace's prefixes.
+pub const ERASURES: &str = "erasures";
+/// The kind segment of payloads a replay into fresh tables wrote (never a
+/// key the live tables point to).
+pub const REPLAYS: &str = "replays";
 
 /// A payload field of a dataset example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +69,30 @@ pub fn payload_key(identity: &RunIdentity, event_id: EventId, field: PayloadFiel
         event_id,
         field.as_str()
     )
+}
+
+/// `replays/{replay}/payloads/{workspace}/{yyyy}/{mm}/{dd}/{run}/{event}/{field}.json.zst`
+pub fn replay_payload_key(
+    replay: Uuid,
+    identity: &RunIdentity,
+    event_id: EventId,
+    field: PayloadField,
+) -> String {
+    format!(
+        "{REPLAYS}/{}/{}",
+        replay.as_hyphenated(),
+        payload_key(identity, event_id, field)
+    )
+}
+
+/// The live payload key of a key under a fresh replay
+/// (`replays/{replay}/payloads/...`); `key` itself when it is not one.
+pub fn live_payload_key(key: &str) -> &str {
+    key.strip_prefix(REPLAYS)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(_, tail)| tail.starts_with(PAYLOADS))
+        .map_or(key, |(_, tail)| tail)
 }
 
 /// `attachments/{workspace}/{yyyy}/{mm}/{dd}/{run}/{event}/{part_index}`
@@ -122,6 +156,19 @@ pub fn archive_segment_key(
     )
 }
 
+/// `tombstones/v1/{workspace}/{kind}-{uuid}.json`
+pub fn tombstone_key(workspace_id: WorkspaceId, kind: &str, id: Uuid) -> String {
+    format!(
+        "{TOMBSTONES}/{TOMBSTONE_VERSION}/{workspace_id}/{kind}-{}.json",
+        id.as_hyphenated()
+    )
+}
+
+/// `erasures/v1/{workspace}.json`
+pub fn erasure_key(workspace_id: WorkspaceId) -> String {
+    format!("{ERASURES}/v1/{workspace_id}.json")
+}
+
 /// The workspace a key belongs to, if it is a key of a known kind.
 pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
     let mut segments = key.split('/');
@@ -129,6 +176,19 @@ pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
         PAYLOADS | ATTACHMENTS | EXAMPLES => segments.next()?,
         ARCHIVE => {
             if segments.next()? != ARCHIVE_VERSION {
+                return None;
+            }
+            segments.next()?
+        }
+        TOMBSTONES => {
+            if segments.next()? != TOMBSTONE_VERSION {
+                return None;
+            }
+            segments.next()?
+        }
+        REPLAYS => {
+            segments.next()?;
+            if segments.next()? != PAYLOADS {
                 return None;
             }
             segments.next()?
@@ -175,6 +235,38 @@ mod tests {
             run_id: "01a17e76-0000-7000-8000-000000000001".parse().unwrap(),
             start_time: Timestamp::parse("2026-03-04T05:06:07.123456Z").unwrap(),
         }
+    }
+
+    #[test]
+    fn a_replay_key_names_its_live_payload_key() {
+        let live = "payloads/ws/2026/01/01/r/e/inputs.json.zst";
+        assert_eq!(live_payload_key(live), live);
+        assert_eq!(
+            live_payload_key(&format!(
+                "replays/11111111-1111-1111-1111-111111111111/{live}"
+            )),
+            live
+        );
+        // Only payloads have replay copies.
+        let other = "replays/x/attachments/ws/y";
+        assert_eq!(live_payload_key(other), other);
+    }
+
+    #[test]
+    fn replayed_payload_keys_belong_to_their_workspace() {
+        let id = RunIdentity {
+            workspace_id: WorkspaceId::new_v7(),
+            project_id: orrery_core::ids::ProjectId::new_v7(),
+            trace_id: orrery_core::ids::TraceId::new_v7(),
+            run_id: orrery_core::ids::RunId::new_v7(),
+            start_time: Timestamp::from_micros(1_700_000_000_000_000),
+        };
+        let event = EventId::derive(orrery_core::ids::RequestId::new_v7(), 0);
+        let replay = Uuid::now_v7();
+        let key = replay_payload_key(replay, &id, event, PayloadField::Inputs);
+        assert!(key.starts_with(&format!("replays/{replay}/payloads/{}", id.workspace_id)));
+        assert_eq!(workspace_of(&key), Some(id.workspace_id));
+        assert_eq!(workspace_of("replays/x/other/y"), None);
     }
 
     #[test]

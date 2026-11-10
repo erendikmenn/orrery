@@ -5,6 +5,14 @@ pub(super) const IDENTITY: &str = "concat(UUIDToNum({ws:UUID}), UUIDToNum(projec
     UUIDToNum(trace_id), UUIDToNum(run_id), \
     unhex(leftPad(hex(toInt64(toUnixTimestamp64Micro(start_time))), 16, '0')))";
 
+/// A quantile as the API answers it (data-model section 13): the NaN of an
+/// empty sample is `None`, any other value is rounded to 1 µs, three decimals
+/// of a millisecond, the resolution of stored time. ClickHouse interpolates in
+/// binary64, which answers `582099.9999999999` where R7 is exactly 582100.
+pub(super) fn answered(value: f64) -> Option<f64> {
+    value.is_finite().then(|| (value * 1000.0).round() / 1000.0)
+}
+
 /// Sample membership is independent of partitioning and measurement value.
 /// `metric` and `levels` are static SQL selected by the caller, never user input.
 pub(super) fn aggregate(metric: &str, levels: &str) -> String {
@@ -32,6 +40,21 @@ mod tests {
         first_identity: String,
         last_identity: String,
         membership_sha256: String,
+    }
+
+    #[test]
+    fn an_answer_is_rounded_to_a_microsecond_and_keeps_an_empty_sample_null() {
+        assert_eq!(answered(582_099.999_999_999_9), Some(582_100.0));
+        assert_eq!(answered(0.009_000_000_000_000_001), Some(0.009));
+        assert_eq!(answered(0.009_999_999_999_999_998), Some(0.01));
+        assert_eq!(answered(29.8), Some(29.8));
+        assert_eq!(answered(0.0), Some(0.0));
+        // Half a microsecond away from zero, either way.
+        assert_eq!(answered(0.5), Some(0.5));
+        assert_eq!(answered(1.000_6), Some(1.001));
+        assert_eq!(answered(1.000_4), Some(1.0));
+        assert_eq!(answered(f64::NAN), None);
+        assert_eq!(answered(f64::INFINITY), None);
     }
 
     #[tokio::test]

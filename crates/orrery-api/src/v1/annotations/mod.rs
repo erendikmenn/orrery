@@ -22,7 +22,7 @@ pub(crate) fn number(params: &QueryParams, key: &str, default: u32) -> Result<u3
 
 pub(crate) fn caller(principal: Principal) -> String {
     match principal {
-        Principal::ApiKey { key_id } => format!("api-key:{key_id}"),
+        Principal::ApiKey { key_id, .. } => format!("api-key:{key_id}"),
         Principal::Local { .. } => "local".to_owned(),
         Principal::Job { job_id } => format!("job:{job_id}"),
     }

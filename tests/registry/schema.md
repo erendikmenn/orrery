@@ -59,7 +59,7 @@ exist here. Areas are not criterion IDs.
 | `polarity` | `positive`, `negative`, `both`, or `unspecified` (the import does not guess positive/negative assertions from prose) |
 | `dimensions` | Nonempty object of nonempty string values: semantic dimensions, initially `behaviour` and `evidence_kind`; future concrete dimension tuples may add axes |
 | `signature` | Lowercase SHA-256 of canonical UTF-8 JSON `{"dimensions": dimensions, "oracle": sorted(unique(oracle))}`; keys sorted, no whitespace, non-ASCII unescaped |
-| `owner` | Null until assigned, otherwise a test identifier; required and nonempty for `active` |
+| `owner` | Null until assigned, otherwise a test identifier or `family:<name>` for a row a whole family file answers for; required and nonempty for `active` |
 | `tier` | Nonempty array from `push`, `nightly`, `weekly`, `lab`, `chaos`, `prerelease` |
 | `status` | `planned`, `active`, `establishes`, `excluded`, or `blocked:D<n>` |
 | `sources` | Nonempty array of source objects; source IDs occur in exactly one row |
@@ -91,6 +91,15 @@ only one group and must exist in the import. The normalized group tuple is
 `{"behaviour": key, "evidence_kind": kind}`. Oracle/provenance and criterion
 links apply to the combined behavior. No fuzzy string matching silently merges
 cases.
+
+## Parameterized families
+
+`families/*.toml` is optional. Each file has `schema_version = 1`, `family`,
+`contract` (a repository path), `heading` (the exact Markdown heading above the
+contract table), `kill_points` (test ids) and one `[[row]]` per numbered table
+row, with `row`, `name` (exactly the table's), `tests` (nonempty) and `orders`
+(the tests proving both orders of a race, possibly empty). Rows and contract
+table must match one to one, and every id must be in the existing-test inventory.
 
 ## Named scenarios
 

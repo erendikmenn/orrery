@@ -178,6 +178,33 @@ def test_example_values_keep_nul_and_large_inputs(orrery_endpoint: str) -> None:
     assert via_api["splits"] == ["base"]
 
 
+def test_base_is_the_default_split_and_a_read_can_be_written_back(orrery_endpoint: str) -> None:
+    client = ls.client(orrery_endpoint)
+    dataset = client.create_dataset(_unique("base"))
+    defaulted = client.create_example(inputs={"q": 1}, dataset_id=dataset.id)
+    named = client.create_example(inputs={"q": 2}, dataset_id=dataset.id, split="base")
+    client.create_example(inputs={"q": 3}, dataset_id=dataset.id, split="train")
+    assert {e.id for e in client.list_examples(dataset_id=dataset.id, splits=["base"])} == {
+        defaulted.id,
+        named.id,
+    }
+
+    # What a read returns is valid on a write and in a filter.
+    read = client.read_example(defaulted.id)
+    assert read.metadata == {"dataset_split": ["base"]}
+    client.update_example(defaulted.id, metadata={**read.metadata, "k": "v"})
+    updated = client.read_example(defaulted.id)
+    assert updated.metadata == {"k": "v", "dataset_split": ["base"]}
+    assert [
+        e.id for e in client.list_examples(dataset_id=dataset.id, metadata=updated.metadata)
+    ] == [defaulted.id]
+    copy = client.create_dataset(_unique("base-copy"))
+    copied = client.create_examples(
+        dataset_id=copy.id, examples=[{"inputs": read.inputs, "metadata": read.metadata}]
+    )
+    assert _split_of(client.read_example(uuid.UUID(str(copied["example_ids"][0])))) == ["base"]
+
+
 @traceable(name="qa", run_type="chain")
 def qa(question: str) -> dict[str, str]:
     return {"answer": question.upper()}

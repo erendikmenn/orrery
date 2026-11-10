@@ -20,6 +20,12 @@
 //! 5. **Strict priority**: interactive jobs arriving faster than 8 workers
 //!    drain them starve the same workspace's backfill jobs; another
 //!    workspace's backfill jobs are not starved.
+//! 6. **Seeded retention horizon** (ADR 0033 gates G2-G4): terminal jobs
+//!    finished past the 30-day horizon over 16 workspaces, and compacted
+//!    receipts of one rule, seeded with SQL; table sizes after a vacuum,
+//!    the lease plans, a 32-worker lease run on top, the compactor's drain
+//!    rate under that lease load and alone, and `rule_stats` latency and
+//!    plan over the receipts.
 //!
 //! ```sh
 //! just dev-up
@@ -28,7 +34,10 @@
 //!
 //! Settings: `ORRERY_BENCH_POOL` (Postgres connections, 10: the default
 //! of `ORRERY_DATABASE_MAX_CONNECTIONS`), `ORRERY_BENCH_THREADS` (8),
-//! `ORRERY_BENCH_SCENARIOS` (`1,2,3,4,5`). Connection:
+//! `ORRERY_BENCH_SCENARIOS` (`1,2,3,4,5`; 6 runs only when named),
+//! `ORRERY_BENCH_HORIZON_JOBS` and `ORRERY_BENCH_HORIZON_RECEIPTS` (the
+//! seeded terminal jobs and compacted receipts of scenario 6, 1,000,000
+//! each), `ORRERY_BENCH_DRAIN_SECONDS` (60). Connection:
 //! `ORRERY_DATABASE_URL`.
 
 // Benchmark code: failures panic.
@@ -500,6 +509,162 @@ async fn starvation(db: &TestDatabase, pool: u32) {
     );
 }
 
+async fn horizon(db: &TestDatabase, pool: u32) {
+    let jobs: u64 = env_or("ORRERY_BENCH_HORIZON_JOBS", 1_000_000);
+    let receipts: u64 = env_or("ORRERY_BENCH_HORIZON_RECEIPTS", 1_000_000);
+    let drain = Duration::from_secs(env_or("ORRERY_BENCH_DRAIN_SECONDS", 60));
+    let retention = Duration::from_secs(30 * 86_400);
+    println!(
+        "\n## 6. Seeded retention horizon ({jobs} terminal jobs past 30 days, \
+         {receipts} compacted receipts of one rule, pool {pool})\n"
+    );
+    let q = queue(db, pool).await;
+    let mut scopes = Vec::new();
+    for _ in 0..16 {
+        scopes.push(workspace(&db.meta).await);
+    }
+    let started = Instant::now();
+    for (i, scope) in scopes.iter().enumerate() {
+        // Creates the workspace's fairness group, then leaves no live job.
+        fill(&q, scope, 1, &format!("group-{i}"), |_| {}).await;
+        let id = q
+            .list(scope, &orrery_queue::JobFilter::default(), 1, None)
+            .await
+            .unwrap()
+            .items[0]
+            .id;
+        q.cancel(scope, id).await.unwrap();
+        let share = jobs / 16 + u64::from(i < (jobs % 16) as usize);
+        q.seed_finished_jobs(
+            scope.workspace_id().as_uuid(),
+            &format!("old-{i}"),
+            share,
+            31,
+        )
+        .await;
+    }
+    let rule = uuid::Uuid::now_v7();
+    let ruled = scopes[0].workspace_id().as_uuid();
+    q.seed_compacted_receipts(ruled, rule, "receipt", receipts)
+        .await;
+    println!("Seeded in {:.0} s.\n", started.elapsed().as_secs_f64());
+    println!("| Table | Rows | MiB | Bytes per row |");
+    println!("| --- | --- | --- | --- |");
+    for table in ["jobs", "job_receipts"] {
+        let (bytes, rows) = q.table_size(table).await;
+        println!(
+            "| `{table}` | {rows} | {:.0} | {:.0} |",
+            bytes as f64 / 1_048_576.0,
+            bytes as f64 / rows.max(1) as f64
+        );
+    }
+
+    // G2: leases on top of the seeded table.
+    let fresh = |round: &'static str| {
+        let q = q.clone();
+        let scopes = scopes.clone();
+        async move {
+            for (i, scope) in scopes.iter().enumerate() {
+                fill(&q, scope, 1_250, &format!("{round}-{i}"), |_| {}).await;
+            }
+        }
+    };
+    let behaviour = Behaviour {
+        wait: Duration::ZERO,
+        call: false,
+        stop_after_empty: 3,
+    };
+    fresh("leases").await;
+    // The plans the lease run starts with: its jobs queued, the statistics
+    // as the seeding's vacuum left them (20,000 inserts do not reach the
+    // autoanalyze threshold of a table this size).
+    let group: String = scopes[0].workspace_id().to_string();
+    let (groups_plan, jobs_plan) = q.explain_lease(&[kind().as_str().to_owned()], &group).await;
+    println!("\nLease groups plan, 20,000 jobs queued:\n\n```\n{groups_plan}\n```\n");
+    println!("Lease jobs plan, 20,000 jobs queued:\n\n```\n{jobs_plan}\n```\n");
+    println!("| Run | Seconds | Jobs/s | Lease p50 ms | Lease p99 ms | Compacted | Drain rows/s |");
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    let workers = queue(db, pool).await;
+    let (mut stats, elapsed) = run(&workers, 32, behaviour, Duration::from_secs(600)).await;
+    println!(
+        "| 32 workers, 20,000 jobs | {:.1} | {:.0} | {:.1} | {:.1} | | |",
+        elapsed.as_secs_f64(),
+        stats.done.len() as f64 / elapsed.as_secs_f64(),
+        stats.lease.quantile_ms(0.5),
+        stats.lease.quantile_ms(0.99),
+    );
+
+    // G3: the compactor (a process of its own, with its own connections)
+    // under that lease load, then alone.
+    for round in ["under load", "alone"] {
+        let compactor = queue(db, 4).await;
+        let loaded = round == "under load";
+        let lease = async {
+            if loaded {
+                // Enough jobs for the drain's duration at the rate above.
+                let rounds = (drain.as_secs_f64() * stats.done.len() as f64
+                    / elapsed.as_secs_f64()
+                    / 20_000.0)
+                    .ceil() as usize
+                    + 1;
+                for n in 0..rounds {
+                    for (i, scope) in scopes.iter().enumerate() {
+                        fill(&q, scope, 1_250, &format!("load-{n}-{i}"), |_| {}).await;
+                    }
+                }
+                let workers = queue(db, pool).await;
+                Some(run(&workers, 32, behaviour, drain).await)
+            } else {
+                None
+            }
+        };
+        let (report, leased) = tokio::join!(compactor.compact_backlog(retention, drain), lease);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        let (jobs_s, p50, p99) = match leased {
+            Some((mut s, e)) => (
+                format!("{:.0}", s.done.len() as f64 / e.as_secs_f64()),
+                format!("{:.1}", s.lease.quantile_ms(0.5)),
+                format!("{:.1}", s.lease.quantile_ms(0.99)),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        println!(
+            "| compactor {round} ({}) | {:.1} | {jobs_s} | {p50} | {p99} | {} | {:.0} |",
+            report.outcome.as_str(),
+            report.duration.as_secs_f64(),
+            report.compacted,
+            report.compacted as f64 / report.duration.as_secs_f64(),
+        );
+    }
+
+    // G4: a rule's statistics over its compacted receipts.
+    let mut latency = Samples::default();
+    let scope = scopes[0];
+    for _ in 0..20 {
+        let t = Instant::now();
+        q.rule_stats(&scope, orrery_core::ids::RuleId::from_uuid(rule))
+            .await
+            .unwrap();
+        latency.add(t.elapsed());
+    }
+    let (plan, _) = q.explain_stats_reads(ruled, rule, uuid::Uuid::nil()).await;
+    println!(
+        "\n`rule_stats` over {receipts} receipts: p50 {:.1} ms, p95 {:.1} ms (20 calls).\n\n```\n{plan}\n```",
+        latency.quantile_ms(0.5),
+        latency.quantile_ms(0.95),
+    );
+    let (bytes, rows) = q.table_size("job_receipts").await;
+    println!(
+        "\nAfter the drain: `job_receipts` {rows} rows, {:.0} bytes per receipt.",
+        bytes as f64 / rows.max(1) as f64
+    );
+    let (bytes, rows) = q.table_size("jobs").await;
+    println!(
+        "After the drain: `jobs` {rows} rows, {:.0} MiB.",
+        bytes as f64 / 1_048_576.0
+    );
+}
+
 fn main() {
     let pool: u32 = env_or("ORRERY_BENCH_POOL", 10);
     let threads: usize = env_or("ORRERY_BENCH_THREADS", 8);
@@ -519,6 +684,7 @@ fn main() {
                 "3" => single_tenant(&db, pool).await,
                 "4" => rate_limited(&db, pool).await,
                 "5" => starvation(&db, pool).await,
+                "6" => horizon(&db, pool).await,
                 other => println!("unknown scenario {other}"),
             }
             db.drop().await;

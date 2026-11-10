@@ -27,10 +27,10 @@ use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
-use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
+use orrery_core::stats::{ProjectStats, RootlessCounts, StatsBucket, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::time::Timestamp;
-use orrery_core::trace::TraceTree;
+use orrery_core::trace::{TraceFacts, TracePage, TraceQuery, TraceTree};
 
 use crate::error::StorageError;
 
@@ -127,6 +127,38 @@ pub const MAX_TRACE_LOOKUP: usize = 1_000;
 
 /// The most projects one [`Storage::last_run_starts`] call may name.
 pub const MAX_PROJECT_LOOKUP: usize = 1_000;
+
+/// The most traces one deletion may name.
+pub const MAX_TRACE_DELETE: usize = 1_000;
+
+/// What a trace occupies: its runs, projects, receive hours and blobs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceFootprint {
+    /// The trace.
+    pub trace_id: TraceId,
+    /// The projects holding its runs.
+    pub project_ids: std::collections::BTreeSet<ProjectId>,
+    /// Its runs.
+    pub run_ids: std::collections::BTreeSet<RunId>,
+    /// The unix hours its events were received in.
+    pub received_hours: std::collections::BTreeSet<i64>,
+    /// Its offloaded payload blobs.
+    pub payload_keys: std::collections::BTreeSet<String>,
+    /// Its attachment blobs.
+    pub attachment_keys: std::collections::BTreeSet<String>,
+}
+
+/// What the feedback of deleted runs and traces occupies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeedbackFootprint {
+    /// The source runs it names (candidate judge traces).
+    pub source_runs: std::collections::BTreeSet<RunId>,
+    /// The feedback ids.
+    pub ids: std::collections::BTreeSet<orrery_core::ids::FeedbackId>,
+    /// The unix hours its archive records may be in: every hour from a
+    /// row's creation to its last change.
+    pub hours: std::collections::BTreeSet<i64>,
+}
 
 /// A run named together with its trace, which makes its lookup a
 /// primary-key read.
@@ -268,11 +300,12 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError>;
 
-    /// A page of a project's threads (root runs grouped by `thread_id`)
-    /// with a turn that started in the query's range, most recently active
-    /// first: turn and error counts, first and last activity, the first
-    /// input and last output previews, tokens and cost of the model runs in
-    /// the turns' traces, and feedback on the thread and its turns.
+    /// A page of a project's threads (turns grouped by `thread_id`: root
+    /// runs and the heads of rootless traces) with a turn that started in
+    /// the query's range, most recently active first: turn and error
+    /// counts, first and last activity, the first input and last output
+    /// previews of its root turns, tokens and cost of the model runs in the
+    /// turns' traces, and feedback on the thread and its turns.
     async fn query_threads(
         &self,
         scope: &WorkspaceScope,
@@ -280,14 +313,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &ThreadQuery,
     ) -> Result<ThreadPage, StorageError>;
 
-    /// One thread over all its turns, with a page of turns in start order,
-    /// or `None` when the project has no turn with that thread id.
+    /// One thread over all its turns, with a page of turns in start order
+    /// and the traces of the page's rootless turns, or `None` when the
+    /// project has no turn with that thread id. `now` decides `root_state`.
     async fn get_thread(
         &self,
         scope: &WorkspaceScope,
         project_id: ProjectId,
         thread_id: &str,
         query: &ThreadTurnsQuery,
+        now: Timestamp,
     ) -> Result<Option<ThreadDetail>, StorageError>;
 
     /// Statistics of a project over a range of start time: totals and one
@@ -341,6 +376,69 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         trace_ids: &[TraceId],
     ) -> Result<Vec<TraceTree>, StorageError>;
+
+    /// A page of traces (data model 5.7): one summary per trace whose head
+    /// lies in the query's projects and range, in the order of its head.
+    /// `now` decides `root_state`. A root's arrival can change a trace's
+    /// head, and so its project, start time and position in a list.
+    async fn query_traces(
+        &self,
+        scope: &WorkspaceScope,
+        query: &TraceQuery,
+        now: Timestamp,
+    ) -> Result<TracePage, StorageError>;
+
+    /// The facts of `trace_ids` (at most [`MAX_TRACE_LOOKUP`]) over every
+    /// run of each, whatever a tree's cap holds. Traces without a stored
+    /// run are absent.
+    async fn trace_facts(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        now: Timestamp,
+    ) -> Result<HashMap<TraceId, TraceFacts>, StorageError>;
+
+    /// The rootless traces of a project by their heads' start time, per
+    /// bucket and over the range, with those holding an error run.
+    async fn project_rootless_counts(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+    ) -> Result<RootlessCounts, StorageError>;
+
+    /// What each of `trace_ids` (at most [`MAX_TRACE_DELETE`]) occupies;
+    /// traces without stored runs are absent.
+    async fn trace_footprints(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<TraceFootprint>, StorageError>;
+
+    /// What the feedback on `run_ids` or naming `trace_ids` occupies.
+    async fn feedback_footprint(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<FeedbackFootprint, StorageError>;
+
+    /// Removes every row of `trace_ids` from the trace store (ClickHouse
+    /// mutations, waited for): run events, merged runs, attachments and
+    /// the feedback on `run_ids`. Idempotent.
+    async fn delete_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<(), StorageError>;
+
+    /// Removes every row of the workspace from the trace store
+    /// (synchronous ClickHouse mutations). Idempotent.
+    async fn erase_workspace(&self, scope: &WorkspaceScope) -> Result<(), StorageError>;
+
+    /// Whether the trace store holds any row of the workspace.
+    async fn workspace_has_rows(&self, scope: &WorkspaceScope) -> Result<bool, StorageError>;
 
     /// The stored identities of `run_ids` (at most 10,000), with their
     /// merged `dotted_order`; runs not stored are absent. Used to complete

@@ -20,8 +20,10 @@
 //! (256 concurrent producers loading the data), `ORRERY_BENCH_ITERATIONS`
 //! (50 per query, after one warm-up), `ORRERY_BENCH_SERVER_THREADS` (8),
 //! `ORRERY_BENCH_SETTLE_SECS` (0) waits before measuring, so the load's
-//! background merges finish, `ORRERY_BENCH_KEEP=1` keeps the databases
-//! (their names are printed).
+//! background merges finish, `ORRERY_BENCH_ROOTLESS_PERCENT` (0) delivers
+//! that share of the traces without their root runs (100: every trace is
+//! rootless; a mixed live shape in between), `ORRERY_BENCH_KEEP=1` keeps
+//! the databases (their names are printed).
 //! Connection: `ORRERY_CLICKHOUSE_*`, `ORRERY_DATABASE_URL`.
 
 // Benchmark code: failures panic.
@@ -359,6 +361,7 @@ fn main() {
             scope,
             project,
             now: Timestamp::now(),
+            rootless_percent: env_u64("ORRERY_BENCH_ROOTLESS_PERCENT", 0).min(100),
         });
         let started = Instant::now();
         let samples = load(&ch.storage, &workload, events, feedback, writers).await;
@@ -433,7 +436,46 @@ fn main() {
             now.saturating_add_micros(-7 * DAY_MICROS).to_rfc3339(),
             now.saturating_add_micros(1).to_rfc3339(),
         );
+        // A run that is stored in every shape: a rootless trace has no run
+        // under the trace's own id.
+        let tree_uri = format!("{base}/api/v1/traces/{trace}");
+        let (_, tree) = call(&client, Method::GET, &tree_uri, &key, None).await;
+        let tree: Value = serde_json::from_slice(&tree).unwrap();
+        let run = tree["head_run_id"].as_str().unwrap().to_owned();
+        let traces_uri = format!("{base}/api/v1/traces/query");
+        let traces = json!({"project_ids": [project], "time_range": day, "limit": 50});
+        let (_, first) = call(&client, Method::POST, &traces_uri, &key, Some(&traces)).await;
+        let first: Value = serde_json::from_slice(&first).unwrap();
+        let mut next_traces = traces.clone();
+        next_traces["cursor"] = first["next_cursor"].clone();
+        let threads_uri = format!("{base}/api/v1/projects/{project}/threads/query");
+        let newest = json!({"time_range": day, "limit": 1});
+        let (_, listed) = call(&client, Method::POST, &threads_uri, &key, Some(&newest)).await;
+        let listed: Value = serde_json::from_slice(&listed).unwrap();
+        let thread = listed["items"][0]["thread_id"].as_str().unwrap().to_owned();
         let probes = vec![
+            Probe::post(
+                "Traces query: last 24 h, newest 50",
+                traces_uri.clone(),
+                traces.clone(),
+            ),
+            Probe::post(
+                "Traces query, second page (cursor)",
+                traces_uri.clone(),
+                next_traces,
+            ),
+            Probe::post(
+                "Traces query: rootless traces, last 24 h, newest 50",
+                traces_uri.clone(),
+                json!({"project_ids": [project], "time_range": day, "limit": 50,
+                    "root_state": ["awaiting", "absent"]}),
+            ),
+            Probe::post(
+                "Traces query: holding an error run, last 7 days, newest 50",
+                traces_uri.clone(),
+                json!({"project_ids": [project], "time_range": week, "limit": 50, "filter":
+                    {"op": "eq", "field": "status", "value": "error"}}),
+            ),
             Probe::post(
                 "Runs list: root runs, last 24 h, newest 50, with feedback stats",
                 runs_uri.clone(),
@@ -492,17 +534,21 @@ fn main() {
             ),
             Probe::get(
                 "Run detail with the trace id",
-                format!("{base}/api/v1/runs/{trace}?trace_id={trace}"),
+                format!("{base}/api/v1/runs/{run}?trace_id={trace}"),
             ),
             Probe::get(
                 "Run detail without the trace id",
-                format!("{base}/api/v1/runs/{trace}"),
+                format!("{base}/api/v1/runs/{run}"),
             ),
             Probe::get("Project stats: 7 days in 1 h buckets", stats_uri),
             Probe::post(
                 "Threads: last 24 h, most recent 50",
-                format!("{base}/api/v1/projects/{project}/threads/query"),
+                threads_uri.clone(),
                 json!({"time_range": day}),
+            ),
+            Probe::get(
+                "Thread detail: the most recent thread",
+                format!("{base}/api/v1/projects/{project}/threads/{thread}"),
             ),
             Probe::get("Projects list (with last run start)", format!("{base}/api/v1/projects")),
             Probe::post(
@@ -534,7 +580,7 @@ fn main() {
             ),
             Probe::get(
                 "Feedback of a run",
-                format!("{base}/api/v1/feedback?run_id={trace}"),
+                format!("{base}/api/v1/feedback?run_id={run}"),
             ),
             Probe::get(
                 "Feedback of the project, newest 50",
@@ -551,7 +597,7 @@ fn main() {
             ),
             Probe::get(
                 "LangSmith read_run",
-                format!("{base}/langsmith/runs/{trace}"),
+                format!("{base}/langsmith/runs/{run}"),
             ),
         ];
         println!("## Query API over HTTP ({iterations} iterations each, after one warm-up)\n");

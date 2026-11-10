@@ -82,7 +82,7 @@ fn payload_json(payload: &Payload) -> Value {
 
 /// A stored JSON object (`usage_details`, `attributes`), or `null`.
 fn object_or_null(text: Option<&str>) -> Value {
-    text.and_then(|text| serde_json::from_str::<Value>(text).ok())
+    text.and_then(|text| orrery_core::json::parse(text).ok())
         .filter(Value::is_object)
         .unwrap_or(Value::Null)
 }
@@ -117,7 +117,7 @@ pub fn detail_json(detail: &RunDetail) -> Result<Value, ApiError> {
     let links = detail
         .links
         .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|text| orrery_core::json::parse(text).ok())
         .filter(Value::is_array)
         .unwrap_or_else(|| Value::Array(Vec::new()));
     run.insert("links".to_owned(), links);
@@ -143,6 +143,25 @@ pub fn detail_json(detail: &RunDetail) -> Result<Value, ApiError> {
     Ok(Value::Object(run))
 }
 
+/// A leased job's key reads nothing of a deleted trace (ADR 0034): not
+/// found, like a run outside its grants once the rows are gone.
+pub(crate) async fn refuse_fenced_job(
+    state: &AppState,
+    actor: &Actor,
+    trace: TraceId,
+) -> Result<(), ApiError> {
+    if actor.job().is_some()
+        && state
+            .meta()
+            .trace_deletions()
+            .is_fenced(actor.scope(), trace)
+            .await?
+    {
+        return Err(ApiError::not_found("run"));
+    }
+    Ok(())
+}
+
 /// A job key may read only the runs its grants name.
 fn require_run(actor: &Actor, run_id: &str) -> Result<(), ApiError> {
     actor.require(|job| {
@@ -161,6 +180,7 @@ pub async fn get(
 ) -> Result<Response, ApiError> {
     require_run(&actor, &run_id)?;
     let detail = stored_run(&state, actor.scope(), &run_id, hint.trace_id).await?;
+    refuse_fenced_job(&state, &actor, detail.summary.trace_id).await?;
     Ok(Json(detail_json(&detail)?).into_response())
 }
 
@@ -178,6 +198,7 @@ pub async fn payload(
         .find(|f| f.as_str() == field)
         .ok_or_else(|| ApiError::not_found("payload field"))?;
     let detail = stored_run(&state, tenant.scope(), &run_id, hint.trace_id).await?;
+    refuse_fenced_job(&state, &actor, detail.summary.trace_id).await?;
     let payload = match field {
         PayloadField::Inputs => detail.inputs,
         PayloadField::Outputs => detail.outputs,

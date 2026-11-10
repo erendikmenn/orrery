@@ -1333,7 +1333,7 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         IngestConfig::default(),
     );
     let report = second
-        .replay_workspace(h.scope.workspace_id())
+        .replay_workspace(h.scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
         .await
         .unwrap();
     assert_eq!(report.written, 4, "{report:?}");

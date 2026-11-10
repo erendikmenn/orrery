@@ -65,6 +65,7 @@ pub use crate::model::{
     JobPage, LEASE_RANGE, LeaseRequest, LeasedJob, MAX_ERROR_LEN, MAX_IDEMPOTENCY_KEY_LEN,
     MAX_LEASE_JOBS, MAX_LEASE_WAIT, NewJob,
 };
+pub use crate::retention::{CompactionOutcome, CompactionReport};
 pub use crate::rules::{RuleJobStats, cancel_rule_jobs_with};
 
 /// Tuning of the queue.

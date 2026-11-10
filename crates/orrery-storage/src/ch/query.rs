@@ -173,10 +173,12 @@ fn needs_rollups(query: &RunQuery) -> bool {
     matches!(
         query.sort.field,
         SortField::TotalTokens | SortField::TotalCost
-    ) || query
-        .filter
-        .as_ref()
-        .is_some_and(|filter| filter.any(&|node| node.field().is_some_and(RunField::is_usage)))
+    ) || filter_needs_rollups(query.filter.as_ref())
+}
+
+/// Whether a filter compares token counts or costs.
+pub(super) fn filter_needs_rollups(filter: Option<&RunFilter>) -> bool {
+    filter.is_some_and(|filter| filter.any(&|node| node.field().is_some_and(RunField::is_usage)))
 }
 
 /// Whether a query selects root runs only: `root_only`, or a filter that
@@ -203,6 +205,42 @@ fn roots_only(query: &RunQuery) -> bool {
 const USAGE_COLUMNS: &str =
     "prompt_tokens, completion_tokens, total_tokens, prompt_cost, completion_cost, total_cost";
 
+/// The settings of a query over [`rolled_select`].
+pub(super) const USE_ROLLUPS_SETTINGS: [(&str, &str); 2] = [
+    ("max_recursive_cte_evaluation_depth", "1000"),
+    ("join_use_nulls", "1"),
+];
+
+/// The `WITH` clause and the `SELECT` of the runs of `range` (conditions
+/// on `runs` and the merged view alike) with their usage columns replaced
+/// by their rollups. Root runs only: their trace's totals, one
+/// aggregation; else the subtree of every run.
+pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
+    let traces =
+        format!("(SELECT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} AND {range})");
+    let (cte, join) = if roots_only {
+        (
+            roots_cte(&traces),
+            "LEFT JOIN roots AS r ON r.trace_id = m.trace_id",
+        )
+    } else {
+        (
+            rolled_cte(&traces),
+            "LEFT JOIN rolled AS r ON r.trace_id = m.trace_id AND r.run_id = m.run_id",
+        )
+    };
+    let roots = if roots_only { " AND m.is_root = 1" } else { "" };
+    let select = format!(
+        "SELECT m.* EXCEPT ({USAGE_COLUMNS}), r.prompt_tokens AS prompt_tokens, \
+           r.completion_tokens AS completion_tokens, r.total_tokens AS total_tokens, \
+           r.prompt_cost AS prompt_cost, r.completion_cost AS completion_cost, \
+           r.total_cost AS total_cost \
+         FROM runs_merged(workspace_id = {{ws:UUID}}) AS m {join} \
+         WHERE {range}{roots}"
+    );
+    (cte, select)
+}
+
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct KeyRow {
     start_micros: i64,
@@ -228,39 +266,21 @@ impl ClickHouseStorage {
     ) -> Result<Vec<RunSummary>, StorageError> {
         let workspace = scope.workspace_id().as_uuid().to_string();
         let range = range.join(" AND ");
-        let traces =
-            format!("(SELECT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} AND {range})");
-        // Root runs only: their trace's totals, one aggregation; else the
-        // subtree of every run.
-        let (cte, join) = if roots_only {
-            (
-                roots_cte(&traces),
-                "LEFT JOIN roots AS r ON r.trace_id = m.trace_id",
-            )
-        } else {
-            (
-                rolled_cte(&traces),
-                "LEFT JOIN rolled AS r ON r.trace_id = m.trace_id AND r.run_id = m.run_id",
-            )
-        };
-        let roots = if roots_only { " AND m.is_root = 1" } else { "" };
+        let (cte, select) = rolled_select(&range, roots_only);
         let sql = format!(
             "{cte} SELECT toUnixTimestamp64Micro(start_time) AS start_micros, run_id FROM ( \
-               SELECT m.* EXCEPT ({USAGE_COLUMNS}), r.prompt_tokens AS prompt_tokens, \
-                 r.completion_tokens AS completion_tokens, r.total_tokens AS total_tokens, \
-                 r.prompt_cost AS prompt_cost, r.completion_cost AS completion_cost, \
-                 r.total_cost AS total_cost \
-               FROM runs_merged(workspace_id = {{ws:UUID}}) AS m {join} \
-               WHERE {range}{roots}) \
+               {select}) \
              WHERE {conditions} ORDER BY {order} LIMIT {limit}",
             conditions = conditions.join(" AND "),
         );
         let page_params = params.clone();
-        let keys = params
+        let mut request = params
             .apply(self.client.query_raw(&sql))
-            .param("ws", &workspace)
-            .with_setting("max_recursive_cte_evaluation_depth", "1000")
-            .with_setting("join_use_nulls", "1")
+            .param("ws", &workspace);
+        for (name, value) in USE_ROLLUPS_SETTINGS {
+            request = request.with_setting(name, value);
+        }
+        let keys = request
             .fetch_all::<KeyRow>()
             .await
             .map_err(|e| classify(&e))?;

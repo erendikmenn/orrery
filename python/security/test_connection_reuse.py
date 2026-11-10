@@ -8,6 +8,9 @@ serve another request until that body is gone, so the answer has to say so.
 from __future__ import annotations
 
 import json
+import re
+import socket
+import time
 
 import httpx
 import pytest
@@ -108,3 +111,22 @@ def test_http2_refuses_a_stream_and_keeps_connection_headers_out(stack: Stack) -
     )
     assert answer.status == 401
     assert "connection" not in answer.headers
+    assert "keep-alive" not in answer.headers
+
+
+def test_the_keep_alive_hint_matches_the_real_idle_close(stack: Stack) -> None:
+    port = auth_port(stack)
+    with socket.create_connection(("127.0.0.1", port), timeout=20) as connection:
+        connection.sendall(request_head(port, "GET", "/healthz", [], close=False))
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            answer += connection.recv(65536)
+        answered = time.monotonic()
+        while connection.recv(65536):
+            pass
+    idle = time.monotonic() - answered
+    match = re.search(rb"^keep-alive: timeout=(\d+)\r?$", answer, re.IGNORECASE | re.MULTILINE)
+    assert match, answer[:200]
+    assert int(match[1]) == 9, answer[:200]
+    # The announced 9 s holds, and the real close comes at the 10 s limit.
+    assert 9.0 <= idle < 10.5, f"closed after {idle:.3f} s"

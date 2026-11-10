@@ -4,8 +4,9 @@
 //! Projects are resolved first. Then the stored identities the request
 //! needs and does not have are fetched in one lookup: the parents of
 //! creates that name only their parent, updates without `dotted_order`,
-//! and updates without project, unless the request itself creates the
-//! run (or the parent), or the identity cache knows it. Each operation
+//! updates without project, and updates of runs older than the deletion of
+//! a project they name, unless the request itself creates the run (or the
+//! parent), or the identity cache knows it. Each operation
 //! then becomes a run event: its identity, `event_id` and `seq` from the
 //! request, its kind and event time. A create of a run that this request
 //! or this process already stored is a duplicate; an update whose project
@@ -19,6 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use orrery_blob::ArchiveProtocol;
 use orrery_core::ids::{EventId, ProjectId, RunId, WorkspaceScope};
 use orrery_core::run::{EventKind, EventSource, RunAttachment, RunEvent, RunIdentity, event_time};
 use orrery_core::seq::SeqBlock;
@@ -34,6 +36,18 @@ use crate::langsmith::fields::OpHead;
 use crate::langsmith::identity::{self, Draft, Placement};
 use crate::langsmith::op::OpKind;
 use crate::resolve::identities::CachedIdentity;
+
+/// The trace of a placed operation that writes one.
+fn placed_trace(placed: &Placed) -> Option<(orrery_core::ids::RunId, orrery_core::ids::TraceId)> {
+    match placed {
+        Placed::Event(event, _) => Some((event.identity.run_id, event.identity.trace_id)),
+        Placed::Deferred(deferred) => Some((
+            deferred.event.identity.run_id,
+            deferred.event.identity.trace_id,
+        )),
+        Placed::Duplicate(_) | Placed::Dropped(_) => None,
+    }
+}
 
 /// Run ids per stored-identity lookup.
 const LOOKUP_CHUNK: usize = 10_000;
@@ -82,6 +96,31 @@ pub(super) fn unknown_project() -> ProjectId {
 /// A project resolution: `None` for an update that names none.
 type ResolvedProject = Option<Result<ProjectId, RejectReason>>;
 
+/// A `patch` naming a project by a name that lost a project after the run
+/// started. Its resolution waits for the run's identity (LC section 4.7):
+/// a run in a tombstone of that name stays there, and only a run elsewhere
+/// (or unknown) may create or join the name's live project.
+struct NameGate {
+    /// The operation's place among the candidates.
+    position: usize,
+    name: String,
+}
+
+/// The start time a draft already knows.
+fn draft_start(draft: &Draft) -> Option<Timestamp> {
+    match draft {
+        Draft::Placed(placement) => Some(placement.start_time),
+        Draft::UnderParent { start_time, .. } => Some(*start_time),
+        Draft::Stored { .. } => None,
+    }
+}
+
+/// Whether `candidate` needs its run's identity even with a project: a replay
+/// holds an update of a run it does not know yet.
+fn replayed_patch(request: &InFlight, candidate: &Candidate) -> bool {
+    request.replay && candidate.head.kind == OpKind::Patch
+}
+
 /// What a request knows about the runs it places.
 struct Known<'a> {
     /// The projects the request's creates name, by run.
@@ -101,6 +140,81 @@ struct Known<'a> {
 }
 
 impl Inner {
+    /// Drops the operations of traces deleted since (ADR 0034): the fence
+    /// on a live request, the tombstones on a replay. Positions are kept.
+    pub(super) async fn fence_placed(
+        &self,
+        request: &InFlight,
+        placed: &mut [Placed],
+    ) -> Result<(), IngestError> {
+        let traces: Vec<orrery_core::ids::TraceId> = placed
+            .iter()
+            .filter_map(placed_trace)
+            .map(|(_, t)| t)
+            .collect();
+        let fenced = self.fence_for(request, &traces).await?;
+        if fenced.is_empty() {
+            return Ok(());
+        }
+        for slot in placed.iter_mut() {
+            if let Some((run_id, trace_id)) = placed_trace(slot)
+                && fenced.contains(&trace_id)
+            {
+                *slot = Placed::Dropped(Dropped::new(RejectReason::TraceDeleted, Some(run_id)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Which of `traces` are deleted, as `request` sees it.
+    pub(super) async fn fence_for(
+        &self,
+        request: &InFlight,
+        traces: &[orrery_core::ids::TraceId],
+    ) -> Result<HashSet<orrery_core::ids::TraceId>, IngestError> {
+        if request.replay {
+            Ok(traces
+                .iter()
+                .copied()
+                .filter(|t| {
+                    request
+                        .replay_state
+                        .as_ref()
+                        .is_some_and(|state| state.is_fenced(*t))
+                })
+                .collect())
+        } else {
+            self.fence.fenced(&request.scope, traces).await
+        }
+    }
+
+    /// Which of `runs` belong to deleted traces, as `request` sees it.
+    pub(super) async fn fenced_runs(
+        &self,
+        request: &InFlight,
+        runs: &[RunId],
+    ) -> Result<HashSet<RunId>, IngestError> {
+        if request.replay {
+            Ok(runs
+                .iter()
+                .copied()
+                .filter(|run| {
+                    request
+                        .replay_state
+                        .as_ref()
+                        .is_some_and(|state| state.is_run_fenced(*run))
+                })
+                .collect())
+        } else {
+            self.stores
+                .meta
+                .trace_deletions()
+                .fenced_runs_among(&request.scope, runs)
+                .await
+                .map_err(IngestError::from)
+        }
+    }
+
     /// The project `name` means in `request`: live ingest creates it on
     /// first use. A replay only reads, as of the request's receive time, so
     /// it never adds to the live metadata, and a project that was deleted
@@ -127,19 +241,47 @@ impl Inner {
         })
     }
 
+    /// Whether a `patch` of a run started at `start` (unknown without a
+    /// `dotted_order`) naming `name` waits for the run's identity. Only runs
+    /// older than a deletion of that name do, so ordinary patches add no
+    /// lookup. A replay gates nothing: it refuses a create naming a project
+    /// deleted since, and with it the run's updates.
+    async fn gated(
+        &self,
+        request: &InFlight,
+        name: &str,
+        start: Option<Timestamp>,
+        deletions: &mut HashMap<String, Option<Timestamp>>,
+    ) -> Result<bool, IngestError> {
+        if request.replay {
+            return Ok(false);
+        }
+        let deleted_at = if let Some(deleted_at) = deletions.get(name) {
+            *deleted_at
+        } else {
+            let state = self.projects.name_state(&request.scope, name).await?;
+            deletions.insert(name.to_owned(), state.deleted_at);
+            state.deleted_at
+        };
+        Ok(deleted_at.is_some_and(|deleted| start.is_none_or(|start| start < deleted)))
+    }
+
     /// Resolves the projects the candidates name, each distinct name or
-    /// id once.
+    /// id once. A patch that must wait for its run's identity stays
+    /// unresolved, and is returned as a gate.
     async fn resolve_projects(
         &self,
         request: &InFlight,
         candidates: &[Candidate],
-    ) -> Result<Vec<ResolvedProject>, IngestError> {
+    ) -> Result<(Vec<ResolvedProject>, Vec<NameGate>), IngestError> {
         let scope = &request.scope;
         let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
         let mut by_name: HashMap<String, Result<ProjectId, RejectReason>> = HashMap::new();
+        let mut deletions = HashMap::new();
         let mut default = None;
+        let mut gates = Vec::new();
         let mut resolved = Vec::with_capacity(candidates.len());
-        for candidate in candidates {
+        for (position, candidate) in candidates.iter().enumerate() {
             let project = match ProjectRef::of(&candidate.head) {
                 ProjectRef::Id(id) => {
                     let exists = if let Some(exists) = by_id.get(&id) {
@@ -154,6 +296,20 @@ impl Inner {
                     } else {
                         Err(RejectReason::UnknownProject)
                     })
+                }
+                ProjectRef::Name(name)
+                    if candidate.head.kind == OpKind::Patch
+                        && self
+                            .gated(
+                                request,
+                                &name,
+                                draft_start(&candidate.draft),
+                                &mut deletions,
+                            )
+                            .await? =>
+                {
+                    gates.push(NameGate { position, name });
+                    None
                 }
                 ProjectRef::Name(name) => Some(if let Some(id) = by_name.get(&name) {
                     *id
@@ -173,7 +329,7 @@ impl Inner {
             };
             resolved.push(project);
         }
-        Ok(resolved)
+        Ok((resolved, gates))
     }
 
     /// The stored identities of `run_ids`, one per run: a stored create
@@ -210,7 +366,7 @@ impl Inner {
     ) -> Result<Vec<Placed>, IngestError> {
         let scope = request.scope;
         let workspace = scope.workspace_id();
-        let projects = self.resolve_projects(request, &candidates).await?;
+        let (mut projects, gates) = self.resolve_projects(request, &candidates).await?;
 
         let mut created_in = HashMap::new();
         let mut created_ids = HashSet::new();
@@ -233,17 +389,64 @@ impl Inner {
             .filter_map(|(candidate, project)| {
                 let run_id = candidate.head.id;
                 let known = cached.contains_key(&run_id) || created_ids.contains(&run_id);
+                let needs_run = project.is_none() || replayed_patch(request, candidate);
                 match &candidate.draft {
                     Draft::UnderParent { parent, .. } => {
                         (!created_ids.contains(parent)).then_some(*parent)
                     }
                     Draft::Stored { .. } => (!known).then_some(run_id),
-                    Draft::Placed(_) => (project.is_none() && !known).then_some(run_id),
+                    Draft::Placed(_) => (needs_run && !known).then_some(run_id),
                 }
             })
             .collect();
+        let stored = self.stored_identities(&scope, wanted).await?;
+        for gate in gates {
+            let Some(candidate) = candidates.get(gate.position) else {
+                continue;
+            };
+            let run_id = candidate.head.id;
+            let same = |trace_id, start_time| match &candidate.draft {
+                Draft::Placed(placement) => {
+                    trace_id == placement.trace_id && start_time == placement.start_time
+                }
+                Draft::UnderParent { .. } | Draft::Stored { .. } => true,
+            };
+            let identity = created_in
+                .get(&run_id)
+                .copied()
+                .or_else(|| {
+                    cached
+                        .get(&run_id)
+                        .filter(|c| same(c.trace_id, c.start_time))
+                        .map(|c| c.project_id)
+                })
+                .or_else(|| {
+                    stored
+                        .get(&run_id)
+                        .filter(|s| same(s.identity.trace_id, s.identity.start_time))
+                        .map(|s| s.identity.project_id)
+                });
+            let kept = match identity {
+                Some(project)
+                    if self
+                        .projects
+                        .tombstone_of(&scope, project, &gate.name)
+                        .await? =>
+                {
+                    Some(project)
+                }
+                _ => None,
+            };
+            let project = match kept {
+                Some(project) => Ok(project),
+                None => self.named_project(request, &gate.name).await?,
+            };
+            if let Some(slot) = projects.get_mut(gate.position) {
+                *slot = Some(project);
+            }
+        }
         let mut known = Known {
-            stored: self.stored_identities(&scope, wanted).await?,
+            stored,
             created_in,
             cached,
             placed_creates: HashMap::new(),
@@ -338,6 +541,44 @@ impl Known<'_> {
             })
     }
 
+    /// Whether a replay drops `candidate`: an update of a run whose create
+    /// it refused, whatever project the update names.
+    fn update_of_refused_run(&self, candidate: &Candidate) -> bool {
+        let Some(state) = &self.request.replay_state else {
+            return false;
+        };
+        let refused = candidate.head.kind == OpKind::Patch && state.is_refused(candidate.head.id);
+        // A single patch reports its own drop, as the record it is.
+        if refused && self.request.protocol != ArchiveProtocol::LangsmithPatch {
+            state.count_dropped(1);
+        }
+        refused
+    }
+
+    /// Whether a replay holds `candidate`: an update of a run it knows
+    /// nothing of. Records of a receive hour replay in node order, so the
+    /// run's create may still come, and only the create says whether the run
+    /// is refused. Without it an update naming a live project would be
+    /// written there before its create is refused.
+    fn held_for_its_create(&self, candidate: &Candidate, cached: Option<CachedIdentity>) -> bool {
+        let run_id = candidate.head.id;
+        replayed_patch(self.request, candidate)
+            && cached.is_none()
+            && !self.stored.contains_key(&run_id)
+            && !self.placed_creates.contains_key(&run_id)
+    }
+
+    /// Remembers a create a replay refused for its project, for its run's
+    /// updates.
+    fn remember_refused(&self, candidate: &Candidate, reason: RejectReason) {
+        if let Some(state) = &self.request.replay_state
+            && candidate.head.kind == OpKind::Post
+            && matches!(reason, RejectReason::UnknownProject)
+        {
+            state.refuse(candidate.head.id);
+        }
+    }
+
     /// Places one candidate.
     fn place(
         &mut self,
@@ -345,9 +586,18 @@ impl Known<'_> {
         project: ResolvedProject,
     ) -> Result<Placed, IngestError> {
         let run_id = candidate.head.id;
+        if self.update_of_refused_run(&candidate) {
+            return Ok(Placed::Dropped(Dropped::new(
+                RejectReason::UnknownProject,
+                Some(run_id),
+            )));
+        }
         let mut project = match project {
             Some(Ok(project)) => Some(project),
-            Some(Err(reason)) => return Ok(Placed::Dropped(Dropped::new(reason, Some(run_id)))),
+            Some(Err(reason)) => {
+                self.remember_refused(&candidate, reason);
+                return Ok(Placed::Dropped(Dropped::new(reason, Some(run_id))));
+            }
             None => None,
         };
         let cached = self.cached.get(&run_id).copied();
@@ -429,17 +679,19 @@ impl Known<'_> {
             OpKind::Patch if candidate.fields.end_time.is_some() => EventKind::End,
             OpKind::Patch => EventKind::Update,
         };
-        Ok(self.event(candidate, kind, placement, project))
+        let held = self.held_for_its_create(&candidate, cached);
+        Ok(self.event(candidate, kind, placement, project, held))
     }
 
     /// The event of a placed candidate, or its deferred event when its
-    /// project is still unknown.
+    /// project is still unknown or a replay holds it (`held`).
     fn event(
         &self,
         candidate: Candidate,
         kind: EventKind,
         placement: Placement,
         project: Option<ProjectId>,
+        held: bool,
     ) -> Placed {
         let request = self.request;
         let mut fields = candidate.fields;
@@ -480,7 +732,7 @@ impl Known<'_> {
                 received_at: request.received_at,
             })
             .collect();
-        if project.is_some() {
+        if project.is_some() && !held {
             Placed::Event(event, attachments)
         } else {
             Placed::Deferred(DeferredEvent {

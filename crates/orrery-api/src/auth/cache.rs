@@ -125,6 +125,7 @@ mod tests {
             secret_sha256: [0; 32],
             expires_at: None,
             revoked_at: None,
+            role: orrery_meta::ApiKeyRole::Member,
         }
     }
 

@@ -386,6 +386,15 @@ impl ExperimentRunner {
         self.queue
             .cancel_experiment_with(tx, &runner.scope(), runner.project_id)
             .await?;
+        // A cancel can beat the tick that would have counted the items its
+        // dataset's deletion left without a job.
+        if runner.state == RunnerState::Running
+            && !ExperimentRunners::dataset_live_with(tx, runner).await?
+        {
+            let abandoned = runner.planned_runs.saturating_sub(counts.targets.total());
+            ExperimentRunners::abandon_with(tx, &runner.scope(), runner.project_id, abandoned)
+                .await?;
+        }
         if runner.state != RunnerState::Cancelled {
             ExperimentRunners::set_state_with(
                 tx,
@@ -424,6 +433,9 @@ impl ExperimentRunner {
             .ok_or(QueueError::Conflict("experiment runner disappeared"))?;
         if locked.state == RunnerState::Cancelled {
             return Err(QueueError::Conflict("a cancelled experiment cannot be retried").into());
+        }
+        if !ExperimentRunners::dataset_live_with(&mut tx, &locked).await? {
+            return Err(QueueError::Conflict("the experiment's dataset is deleted").into());
         }
         self.queue
             .ensure_experiment_retryable_with(&mut tx, scope, id)

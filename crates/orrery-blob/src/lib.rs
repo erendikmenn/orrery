@@ -19,6 +19,7 @@ pub mod orphans;
 mod payload;
 pub mod signed_url;
 mod store;
+mod tombstone;
 
 pub use archive::{
     ArchiveConfig, ArchiveEnvelope, ArchiveProtocol, ArchiveRecord, ArchiveWriter, ArchivedRecord,
@@ -30,3 +31,4 @@ pub use error::BlobError;
 pub use payload::MAX_FETCH_BYTES;
 pub use signed_url::{SignedAttachment, UrlSigner};
 pub use store::BlobStore;
+pub use tombstone::{ErasureMarker, Tombstone, TombstoneKind};

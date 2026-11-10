@@ -258,8 +258,8 @@ pub struct ExampleFilter {
     pub ids: Option<Vec<ExampleId>>,
     /// Only examples in at least one of these splits.
     pub splits: Option<Vec<String>>,
-    /// Only examples whose metadata holds every key of this object with
-    /// an equal value.
+    /// Only examples whose metadata as read, `dataset_split` included,
+    /// holds every key of this object with an equal value.
     pub metadata: Option<Map<String, Value>>,
 }
 
@@ -398,7 +398,7 @@ macro_rules! valid_at {
 /// A metadata filter (`$5`).
 macro_rules! by_metadata {
     () => {
-        "r.metadata @> $5"
+        "(r.metadata || jsonb_build_object('dataset_split', to_jsonb(r.splits))) @> $5"
     };
 }
 
@@ -472,7 +472,7 @@ macro_rules! revision_filter {
     () => {
         " AND ($3::uuid[] IS NULL OR r.example_id = ANY($3)) \
           AND ($4::text[] IS NULL OR r.splits && $4) \
-          AND ($5::jsonb IS NULL OR r.metadata @> $5)"
+          AND ($5::jsonb IS NULL OR (r.metadata || jsonb_build_object('dataset_split', to_jsonb(r.splits))) @> $5)"
     };
 }
 

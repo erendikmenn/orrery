@@ -10,6 +10,7 @@ use orrery_core::usage::Usd;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::quantiles::answered;
 use super::sql::{MODEL_TOKEN_SUMS, Params, Value};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
@@ -61,11 +62,6 @@ fn usd(nanos: i128) -> Usd {
     Usd::from_nanos(i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX }))
 }
 
-/// `None` for the NaN that ClickHouse quantiles return without values.
-fn finite(value: f64) -> Option<f64> {
-    value.is_finite().then_some(value)
-}
-
 impl BucketRow {
     fn into_bucket(self, start: Timestamp) -> StatsBucket {
         #[allow(clippy::cast_precision_loss)]
@@ -81,21 +77,23 @@ impl BucketRow {
                 .latency
                 .first()
                 .copied()
-                .and_then(finite)
+                .and_then(answered)
                 .filter(|_| counted),
             latency_p99_ms: self
                 .latency
                 .get(1)
                 .copied()
-                .and_then(finite)
+                .and_then(answered)
                 .filter(|_| counted),
-            first_token_p50_ms: finite(self.first_token_p50).filter(|_| counted),
+            first_token_p50_ms: answered(self.first_token_p50).filter(|_| counted),
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.total_tokens,
             prompt_cost: self.prompt_cost.map(usd),
             completion_cost: self.completion_cost.map(usd),
             total_cost: self.total_cost.map(usd),
+            rootless_trace_count: 0,
+            rootless_error_trace_count: 0,
         }
     }
 }

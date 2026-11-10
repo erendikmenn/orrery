@@ -271,12 +271,20 @@ pub struct Settings {
     #[arg(long, env = "ORRERY_MIGRATE", global = true)]
     pub migrate: Option<bool>,
 
+    /// Days after which a record's redacted values are scrubbed from the
+    /// archive (1-30). ADR 0034.
+    #[arg(long, env = "ORRERY_ARCHIVE_SCRUB_AFTER_DAYS", default_value_t = 7,
+        value_parser = clap::value_parser!(u32).range(1..=30), global = true)]
+    pub archive_scrub_after_days: u32,
+
     /// Terminal-job detail retention; receipts remain until workspace erasure.
     #[arg(long, env = "ORRERY_JOB_RETENTION_DAYS", default_value_t = 30,
         value_parser = clap::value_parser!(u32).range(1..=36500), global = true)]
     pub job_retention_days: u32,
 
-    /// Enable only after every enqueueing process understands receipts.
+    /// Compact terminal-job detail past the retention period. Off until the
+    /// gates of ADR 0033 pass; the first run starts at boot and its
+    /// deletions are final. False holds compaction in this process.
     #[arg(long, env = "ORRERY_JOB_COMPACTION_ENABLED", default_value_t = false,
         action = clap::ArgAction::Set, global = true)]
     pub job_compaction_enabled: bool,
@@ -517,7 +525,10 @@ pub struct Config {
     pub api_read_buffer_bytes: usize,
     /// Retention of terminal-job detail.
     pub job_retention: Duration,
-    /// Rolling-upgrade gate for job detail compaction.
+    /// When a record's redacted values are scrubbed from the archive.
+    pub archive_scrub_after: Duration,
+    /// Whether this process compacts job detail (ADR 0033: off until its
+    /// gates pass; false is an operator hold).
     pub job_compaction_enabled: bool,
     /// The LLM proxy's egress allowlist.
     pub llm_allowed_hosts: Vec<String>,
@@ -689,6 +700,9 @@ impl Settings {
             shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
             api_read_buffer_bytes: self.api_read_buffer_bytes,
             job_retention: Duration::from_secs(u64::from(self.job_retention_days) * 86400),
+            archive_scrub_after: Duration::from_secs(
+                u64::from(self.archive_scrub_after_days) * 86400,
+            ),
             job_compaction_enabled: self.job_compaction_enabled,
             llm_allowed_hosts: self.llm_allowed_hosts,
             llm,

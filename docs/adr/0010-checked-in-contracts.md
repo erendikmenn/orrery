@@ -1,6 +1,6 @@
 # 0010. Checked-in contracts for the LangSmith surface, the data model and the API
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0035](0035-late-work-around-deleted-dependencies.md)
 - **Date:** 2026-10-27
 
 ## Context

@@ -20,6 +20,8 @@ mod sql;
 mod stats;
 mod threads;
 mod trace;
+mod trace_delete;
+mod traces;
 mod writer;
 
 use std::sync::Arc;
@@ -43,10 +45,10 @@ use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunDetail, RunSummary};
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
-use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
+use orrery_core::stats::{ProjectStats, RootlessCounts, StatsBucket, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::time::Timestamp;
-use orrery_core::trace::TraceTree;
+use orrery_core::trace::{TraceFacts, TracePage, TraceQuery, TraceTree};
 
 use self::writer::EventWriter;
 pub use self::writer::WriterConfig;
@@ -479,9 +481,12 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         thread_id: &str,
         query: &ThreadTurnsQuery,
+        now: Timestamp,
     ) -> Result<Option<ThreadDetail>, StorageError> {
         self.heavy("get_thread", HeavyRead::Page, |store| async move {
-            store.read_thread(scope, project_id, thread_id, query).await
+            store
+                .read_thread(scope, project_id, thread_id, query, now)
+                .await
         })
         .await
     }
@@ -543,6 +548,42 @@ impl Storage for ClickHouseStorage {
             .await
     }
 
+    async fn query_traces(
+        &self,
+        scope: &WorkspaceScope,
+        query: &TraceQuery,
+        now: Timestamp,
+    ) -> Result<TracePage, StorageError> {
+        self.heavy("query_traces", HeavyRead::Page, |store| async move {
+            store.query_trace_page(scope, query, now).await
+        })
+        .await
+    }
+
+    async fn trace_facts(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        now: Timestamp,
+    ) -> Result<HashMap<TraceId, TraceFacts>, StorageError> {
+        self.bounded("trace_facts", self.read_trace_facts(scope, trace_ids, now))
+            .await
+    }
+
+    async fn project_rootless_counts(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+    ) -> Result<RootlessCounts, StorageError> {
+        self.heavy(
+            "project_rootless_counts",
+            HeavyRead::Aggregate,
+            |store| async move { store.read_rootless_counts(scope, project_id, query).await },
+        )
+        .await
+    }
+
     async fn run_identities(
         &self,
         scope: &WorkspaceScope,
@@ -564,6 +605,57 @@ impl Storage for ClickHouseStorage {
             limit,
             store.read_identities(scope, run_ids),
         )
+        .await
+    }
+
+    async fn trace_footprints(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<crate::storage::TraceFootprint>, StorageError> {
+        self.mutation("trace_footprints", |store| async move {
+            store.read_trace_footprints(scope, trace_ids).await
+        })
+        .await
+    }
+
+    async fn feedback_footprint(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<crate::storage::FeedbackFootprint, StorageError> {
+        self.mutation("feedback_footprint", |store| async move {
+            store
+                .read_feedback_footprint(scope, trace_ids, run_ids)
+                .await
+        })
+        .await
+    }
+
+    async fn delete_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<(), StorageError> {
+        self.mutation("delete_traces", |store| async move {
+            store.delete_trace_rows(scope, trace_ids, run_ids).await
+        })
+        .await
+    }
+
+    async fn workspace_has_rows(&self, scope: &WorkspaceScope) -> Result<bool, StorageError> {
+        self.mutation("workspace_has_rows", |store| async move {
+            store.read_workspace_has_rows(scope).await
+        })
+        .await
+    }
+
+    async fn erase_workspace(&self, scope: &WorkspaceScope) -> Result<(), StorageError> {
+        self.mutation("erase_workspace", |store| async move {
+            store.erase_workspace_rows(scope).await
+        })
         .await
     }
 

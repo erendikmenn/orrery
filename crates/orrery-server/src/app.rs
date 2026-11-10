@@ -51,6 +51,17 @@ fn blob_error(err: &BlobError) -> anyhow::Error {
     }
 }
 
+/// The tuning of the background loops, from `config`.
+fn loop_config(config: &Config) -> LoopConfig {
+    LoopConfig {
+        job_retention: config.job_retention,
+        job_compaction_enabled: config.job_compaction_enabled,
+        archive_scrub_after: config.archive_scrub_after,
+        archive_body_limits: config.ingest.body,
+        ..LoopConfig::default()
+    }
+}
+
 impl App {
     /// Connects to every store, bootstraps the first tenant if configured
     /// and resolves the authentication mode. `local_worker` is the
@@ -147,15 +158,7 @@ impl App {
                 meta: meta.clone(),
                 blob: state.blob().clone(),
             };
-            Loops::start(
-                state.queue(),
-                stores,
-                LoopConfig {
-                    job_retention: config.job_retention,
-                    job_compaction_enabled: config.job_compaction_enabled,
-                    ..LoopConfig::default()
-                },
-            )
+            Loops::start(state.queue(), stores, &loop_config(config))
         });
         Ok(Self {
             state,
@@ -329,6 +332,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.check(&key, Timestamp::now()), Ok(()));
+        // The operator's first key may delete (ADR 0034).
+        assert_eq!(stored.role, orrery_meta::ApiKeyRole::Admin);
         let org = db
             .meta
             .organizations()

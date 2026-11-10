@@ -15,7 +15,8 @@ mod support;
 
 use axum::http::{Method, StatusCode};
 use orrery_core::feedback::{NewFeedback, Score};
-use orrery_core::ids::FeedbackId;
+use orrery_core::ids::{FeedbackId, RunId};
+use orrery_core::time::Timestamp;
 use orrery_storage::Storage as _;
 use serde_json::{Value, json};
 use support::{Fixture, request, send};
@@ -1531,5 +1532,361 @@ async fn datasets_of_another_workspace_are_not_found() {
     )
     .await;
     assert_eq!(answer.body["inputs"], json!({"q": 1}));
+    f.drop().await;
+}
+
+/// A child of `trace` whose parent was never delivered.
+fn orphan(project: &str, id: RunId, trace: RunId, start: Timestamp, run_type: &str) -> Value {
+    let missing = support::root_run(trace, start, project, "missing", "chain");
+    support::child_run(
+        &support::Child {
+            id,
+            trace,
+            parent: trace,
+            parent_order: missing["dotted_order"].as_str().unwrap(),
+            start,
+        },
+        project,
+        run_type,
+        run_type,
+    )
+}
+
+async fn project_id(f: &Fixture, name: &str) -> String {
+    f.pg.meta
+        .projects()
+        .get_by_name(&f.scope, name)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+        .to_string()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_traces_query_reads_rootless_traces_and_run_reads_do_not_change() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let (root, llm, failing) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());
+    let rooted = RunId::new_v7();
+    let start = support::ago(600);
+    let mut model = orphan("traces", llm, root, start, "llm");
+    model["extra"] = json!({"metadata": {"thread_id": "t-1"}});
+    let tool = orphan(
+        "traces",
+        failing,
+        root,
+        start.saturating_add_micros(10),
+        "tool",
+    );
+    let whole = support::root_run(rooted, support::ago(300), "traces", "agent", "chain");
+    f.ingest_batch(
+        &router,
+        &json!({"post": [
+            support::ended(model, 100, &support::usage(6, 4), None),
+            support::ended(tool, 100, &json!({}), Some("boom")),
+            support::ended(whole, 100, &json!({"ok": true}), None),
+        ]}),
+    )
+    .await;
+    let project = project_id(&f, "traces").await;
+    let range = json!({
+        "from": support::ago(3_600).to_rfc3339(),
+        "to": support::ago(-60).to_rfc3339(),
+    });
+    let query = |body: Value| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                request(Method::POST, "/api/v1/traces/query", key, Some(&body)),
+            )
+            .await
+        }
+    };
+
+    let body = json!({"project_ids": [project], "time_range": range});
+    let answer = query(body.clone()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let items = answer.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    // Newest head first: the rooted trace, with its root's outcome.
+    assert_eq!(items[0]["trace_id"], rooted.to_string());
+    assert_eq!(items[0]["root_state"], "present");
+    assert_eq!(items[0]["status"], "success");
+    assert!(items[0]["outputs_preview"].is_string());
+    let rootless = &items[1];
+    assert_eq!(rootless["trace_id"], root.to_string());
+    assert_eq!(rootless["head_run_id"], llm.to_string());
+    assert_eq!(rootless["root_state"], "awaiting");
+    assert_eq!(rootless["remote_parent"], false);
+    assert_eq!(rootless["thread_id"], "t-1");
+    // A child's success is not the trace's: the outcome is unknown.
+    assert_eq!(rootless["status"], Value::Null);
+    assert_eq!(rootless["end_time"], Value::Null);
+    assert_eq!(rootless["latency_ms"], Value::Null);
+    assert_eq!(rootless["inputs_preview"], Value::Null);
+    assert_eq!(rootless["outputs_preview"], Value::Null);
+    assert_eq!(rootless["run_count"], 2);
+    assert_eq!(rootless["error_run_count"], 1);
+    assert_eq!(rootless["total_tokens"], 10);
+
+    // Filters and the order.
+    let mut only = body.clone();
+    only["root_state"] = json!(["awaiting", "absent"]);
+    only["sort"] = json!({"direction": "asc"});
+    only["filter"] = json!({"op": "eq", "field": "status", "value": "error"});
+    let answer = query(only).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(answer.body["items"][0]["trace_id"], root.to_string());
+    let mut bad = body.clone();
+    bad["sort"] = json!({"field": "total_tokens"});
+    assert_eq!(query(bad).await.status, StatusCode::BAD_REQUEST);
+    let mut bad = body.clone();
+    bad["root_state"] = json!(["stopped"]);
+    assert_eq!(query(bad).await.status, StatusCode::BAD_REQUEST);
+    let mut bad = body.clone();
+    bad["cursor"] = json!("runs1.e30");
+    assert_eq!(query(bad).await.status, StatusCode::BAD_REQUEST);
+
+    // The tree carries the same facts, and its placeholder no usage.
+    let uri = format!("/api/v1/traces/{root}");
+    let tree = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(tree.status, StatusCode::OK, "{}", tree.body);
+    assert_eq!(tree.body["head_run_id"], llm.to_string());
+    assert_eq!(tree.body["root_state"], "awaiting");
+    assert_eq!(tree.body["remote_parent"], false);
+
+    // Stats keep their meaning; the rootless trace is counted beside them.
+    let window = format!(
+        "from={}&to={}",
+        support::ago(3_600).to_rfc3339().replace('+', "%2B"),
+        support::ago(-60).to_rfc3339().replace('+', "%2B"),
+    );
+    let uri = format!("/api/v1/projects/{project}/stats?{window}");
+    let stats = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(stats.status, StatusCode::OK, "{}", stats.body);
+    assert_eq!(stats.body["totals"]["run_count"], 1);
+    assert_eq!(stats.body["totals"]["error_count"], 0);
+    assert_eq!(stats.body["totals"]["rootless_trace_count"], 1);
+    assert_eq!(stats.body["totals"]["rootless_error_trace_count"], 1);
+    let bucketed: u64 = stats.body["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["rootless_trace_count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(bucketed, 1);
+
+    // A thread names the trace beside the run its turn is.
+    let uri = format!("/api/v1/projects/{project}/threads/t-1");
+    let thread = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(thread.status, StatusCode::OK, "{}", thread.body);
+    assert_eq!(thread.body["thread"]["turn_count"], 1);
+    assert_eq!(thread.body["thread"]["rootless_turn_count"], 1);
+    assert_eq!(thread.body["thread"]["rootless_error_turn_count"], 1);
+    assert_eq!(thread.body["turns"][0]["id"], llm.to_string());
+    assert_eq!(thread.body["turns"][0]["is_root"], false);
+    assert_eq!(
+        thread.body["rootless_traces"][0]["trace_id"],
+        root.to_string()
+    );
+
+    // A run reads the same in both APIs, before and after its root lands.
+    let tokens = |run: RunId| {
+        let router = router.clone();
+        async move {
+            let uri = format!("/api/v1/runs/{run}?trace_id={root}");
+            let native = send(&router, request(Method::GET, &uri, key, None)).await;
+            let uri = format!("/langsmith/runs/{run}");
+            let compat = send(&router, request(Method::GET, &uri, key, None)).await;
+            assert_eq!(native.status, StatusCode::OK, "{}", native.body);
+            assert_eq!(compat.status, StatusCode::OK, "{}", compat.body);
+            (
+                native.body["total_tokens"].clone(),
+                compat.body["total_tokens"].clone(),
+            )
+        }
+    };
+    assert_eq!(tokens(llm).await, (json!(10), json!(10)));
+    let late = support::root_run(root, start, "traces", "agent", "chain");
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::ended(late, 200, &json!({"ok": true}), None)]}),
+    )
+    .await;
+    assert_eq!(tokens(llm).await, (json!(10), json!(10)));
+    let answer = query(body).await;
+    let items = answer.body["items"].as_array().unwrap();
+    let landed = items.iter().find(|t| t["trace_id"] == root.to_string());
+    let landed = landed.unwrap();
+    assert_eq!(landed["head_run_id"], root.to_string());
+    assert_eq!(landed["root_state"], "present");
+    assert_eq!(landed["status"], "success");
+    assert_eq!(landed["total_tokens"], 10);
+    f.drop().await;
+}
+
+/// A trace rooted in a project now deleted, with an llm child in a live
+/// one. Returns the query of each project's traces, deleted one first.
+async fn trace_headed_in_a_deleted_project(f: &Fixture, router: &axum::Router) -> [Value; 2] {
+    let key = Some(f.key.as_str());
+    let (root, llm) = (RunId::new_v7(), RunId::new_v7());
+    let start = support::ago(600);
+    let head = support::root_run(root, start, "gone", "agent", "chain");
+    let child = support::child_run(
+        &support::Child {
+            id: llm,
+            trace: root,
+            parent: root,
+            parent_order: head["dotted_order"].as_str().unwrap(),
+            start: start.saturating_add_micros(10),
+        },
+        "kept",
+        "llm",
+        "llm",
+    );
+    f.ingest_batch(
+        router,
+        &json!({"post": [
+            support::ended(head, 100, &json!({"ok": true}), None),
+            support::ended(child, 100, &support::usage(6, 4), None),
+        ]}),
+    )
+    .await;
+    let (gone, kept) = (project_id(f, "gone").await, project_id(f, "kept").await);
+    let uri = format!("/api/v1/projects/{gone}");
+    let answer = send(router, request(Method::DELETE, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    [gone, kept].map(|project| {
+        json!({
+            "project_ids": [project],
+            "time_range": {
+                "from": support::ago(3_600).to_rfc3339(),
+                "to": support::ago(-60).to_rfc3339(),
+            },
+        })
+    })
+}
+
+/// A strict expected failure of an open issue (data model section 14): the
+/// delete handler calls these runs unreachable through their project, and
+/// 12.1 keeps them out of project queries. When the read refuses or hides
+/// them, this test fails: drop `should_panic` then.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+#[should_panic(expected = "a deleted project still lists its traces")]
+async fn a_deleted_project_lists_no_traces() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let [gone, _] = trace_headed_in_a_deleted_project(&f, &router).await;
+    let uri = "/api/v1/traces/query";
+    let key = Some(f.key.as_str());
+    let answer = send(&router, request(Method::POST, uri, key, Some(&gone))).await;
+    f.drop().await;
+    assert!(
+        answer.status == StatusCode::NOT_FOUND || answer.body["items"] == json!([]),
+        "a deleted project still lists its traces: {}",
+        answer.body
+    );
+}
+
+/// A strict expected failure of an open issue (data model section 14): a
+/// live run under a head in a deleted project has no per-trace entry, while
+/// its project's stats count its usage. Whether it should have one is not
+/// decided; this states one answer. When a decision changes it, this test
+/// fails: drop `should_panic` or replace the test then.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+#[should_panic(expected = "a live run has no trace entry")]
+async fn a_live_run_keeps_a_trace_entry_when_its_heads_project_is_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let [_, kept] = trace_headed_in_a_deleted_project(&f, &router).await;
+    let uri = "/api/v1/traces/query";
+    let key = Some(f.key.as_str());
+    let answer = send(&router, request(Method::POST, uri, key, Some(&kept))).await;
+    f.drop().await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        answer.body["items"].as_array().map(Vec::len),
+        Some(1),
+        "a live run has no trace entry: {}",
+        answer.body
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_failed_rootless_trace_counts_in_its_stats_bucket() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let (root, llm) = (RunId::new_v7(), RunId::new_v7());
+    let model = orphan("bucketed", llm, root, support::ago(600), "llm");
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::ended(model, 100, &json!({}), Some("boom"))]}),
+    )
+    .await;
+    let project = project_id(&f, "bucketed").await;
+    let window = format!(
+        "from={}&to={}",
+        support::ago(3_600).to_rfc3339().replace('+', "%2B"),
+        support::ago(-60).to_rfc3339().replace('+', "%2B"),
+    );
+    let uri = format!("/api/v1/projects/{project}/stats?{window}");
+    let stats = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(stats.status, StatusCode::OK, "{}", stats.body);
+    let buckets = stats.body["buckets"].as_array().unwrap();
+    let held: Vec<&Value> = buckets
+        .iter()
+        .filter(|b| b["rootless_trace_count"] != 0)
+        .collect();
+    assert_eq!(held.len(), 1, "{}", stats.body);
+    assert_eq!(held[0]["rootless_trace_count"], 1);
+    assert_eq!(held[0]["rootless_error_trace_count"], 1);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_killed_trace_counts_as_no_run_and_as_one_rootless_trace() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let (root, llm) = (RunId::new_v7(), RunId::new_v7());
+    let model = orphan("killed", llm, root, support::ago(600), "llm");
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::ended(model, 100, &support::usage(6, 4), None)]}),
+    )
+    .await;
+    let project = project_id(&f, "killed").await;
+    let window = format!(
+        "from={}&to={}",
+        support::ago(3_600).to_rfc3339().replace('+', "%2B"),
+        support::ago(-60).to_rfc3339().replace('+', "%2B"),
+    );
+    let uri = format!("/api/v1/projects/{project}/stats?{window}");
+    let stats = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(stats.status, StatusCode::OK, "{}", stats.body);
+    let totals = &stats.body["totals"];
+    assert_eq!(totals["run_count"], 0);
+    assert_eq!(totals["error_rate"], Value::Null);
+    assert_eq!(totals["rootless_trace_count"], 1);
+    assert_eq!(totals["rootless_error_trace_count"], 0);
+    // Usage is usage, with or without a root.
+    assert_eq!(totals["total_tokens"], 10);
+    // LangSmith's session has no such count, and its numbers stay put.
+    let uri = format!("/langsmith/sessions/{project}?include_stats=true");
+    let session = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(session.status, StatusCode::OK, "{}", session.body);
+    assert_eq!(session.body["run_count"], 0);
+    assert_eq!(session.body["total_tokens"], 10);
+    assert!(session.body.get("rootless_trace_count").is_none());
     f.drop().await;
 }

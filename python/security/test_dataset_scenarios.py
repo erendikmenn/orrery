@@ -154,20 +154,63 @@ def test_ds12_too_many_splits_and_attachments_are_refused(stack: Stack) -> None:
     assert before == stack.snapshot()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DS-12 finding, expires 2027-06-01: data-model.md says of split names 'none is `base`' "
-    "and both catalogs read that as a refusal; the product stores an explicit `base`",
-)
-def test_ds12_a_split_named_base_is_refused(stack: Stack) -> None:
+def test_ds12_a_split_named_base_is_the_default_split(stack: Stack) -> None:
     tenant = stack.tenants[0]
-    path = f"/api/v1/datasets/{new_dataset(stack, tenant)}/examples"
-    before = stack.snapshot()
-    answer = stack.request(
+    dataset = new_dataset(stack, tenant)
+    path = f"/api/v1/datasets/{dataset}/examples"
+    named = stack.request(
         tenant, "POST", path, body={"examples": [{"inputs": {}, "splits": ["base"]}]}
     )
-    assert answer.status_code == 400
-    assert before == stack.snapshot()
+    assert named.status_code == 201, named.text[:200]
+    defaulted = stack.request(tenant, "POST", path, body={"examples": [{"inputs": {}}]})
+    assert defaulted.status_code == 201, defaulted.text[:200]
+    listed = stack.request(tenant, "GET", path + "?split=base")
+    assert listed.status_code == 200
+    assert {item["id"] for item in listed.json()["items"]} == {
+        *named.json()["example_ids"],
+        *defaulted.json()["example_ids"],
+    }
+    assert [item["splits"] for item in listed.json()["items"]] == [["base"], ["base"]]
+    assert stack.request(tenant, "GET", f"/api/v1/datasets/{dataset}").json()["splits"] == ["base"]
+
+
+def test_ds12_an_empty_langsmith_split_list_leaves_the_example_in_base(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    dataset = new_dataset(stack, tenant)
+
+    def multipart(method: str, example: str, main: dict[str, Any]) -> None:
+        parts = [(example, json.dumps(main).encode(), "application/json")]
+        if method == "POST":
+            parts.append((example + ".inputs", b"{}", "application/json"))
+        answer = stack.multipart(tenant, examples_path(dataset), parts, method=method)
+        assert answer.status_code == 200, answer.text[:200]
+
+    def legacy(split: Any) -> str:
+        body = {"dataset_id": dataset, "inputs": {}, "split": split}
+        answer = stack.request(tenant, "POST", "/langsmith/examples", body=body)
+        assert answer.status_code == 200, answer.text[:200]
+        return str(answer.json()["id"])
+
+    def metadata(example: str) -> Any:
+        read = stack.request(tenant, "GET", "/langsmith/examples/" + example)
+        assert read.status_code == 200, read.text[:200]
+        return read.json()["metadata"]
+
+    created = uid()
+    multipart("POST", created, {"split": [], "metadata": {"dataset_split": ["train"], "k": 1}})
+    assert metadata(created) == {"k": 1, "dataset_split": ["base"]}
+    assert metadata(legacy([])) == {"dataset_split": ["base"]}
+
+    updated = uid()
+    multipart("POST", updated, {"split": ["train"]})
+    assert metadata(updated) == {"dataset_split": ["train"]}
+    multipart("PATCH", updated, {"split": []})
+    assert metadata(updated) == {"dataset_split": ["base"]}
+    example = legacy(["train"])
+    answer = stack.request(tenant, "PATCH", "/langsmith/examples/" + example, body={"split": []})
+    assert answer.status_code == 200, answer.text[:200]
+    assert metadata(example) == {"dataset_split": ["base"]}
+    assert stack.request(tenant, "GET", f"/api/v1/datasets/{dataset}").json()["splits"] == ["base"]
 
 
 def test_ds14_a_write_failing_after_its_attachments_leaves_no_reference(stack: Stack) -> None:
@@ -241,11 +284,6 @@ def test_aq02_fb15_a_thread_item_of_an_otlp_thread_lands_in_thread_stats(stack: 
     assert read.json()["thread"]["feedback_stats"][key]["n"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open decision, expires 2027-06-01: data-model 13 gives R7 without saying whether it "
-    "is exact or Float64; ClickHouse answers 582099.9999999999 where exact R7 is 582100",
-)
 def test_a_stats_quantile_is_the_exact_r7_value(stack: Stack) -> None:
     tenant = stack.tenants[0]
     project = stack.create(tenant, "/api/v1/projects", {"name": "quantile-" + uid()})
@@ -268,8 +306,13 @@ def test_a_stats_quantile_is_the_exact_r7_value(stack: Stack) -> None:
     window = urlencode({"from": timestamp(-800), "to": timestamp(10), "interval": "1h"})
     stats = stack.request(tenant, "GET", f"/api/v1/projects/{project['id']}/stats?{window}")
     assert stats.status_code == 200, stats.text[:200]
-    assert stats.json()["totals"]["run_count"] == 4
-    assert stats.json()["totals"]["latency_p99_ms"] == 582100
+    answer = stats.json()
+    assert answer["totals"]["run_count"] == 4
+    buckets = [bucket for bucket in answer["buckets"] if bucket["run_count"]]
+    assert len(buckets) == 1
+    for bucket in (answer["totals"], buckets[0]):
+        assert bucket["latency_p99_ms"] == 582100, bucket
+        assert bucket["latency_p50_ms"] == 100, bucket
 
 
 def test_aq04_copying_an_offloaded_run_to_a_dataset_keeps_the_whole_value(stack: Stack) -> None:
@@ -513,16 +556,12 @@ def test_qy01_an_object_spelling_a_private_serde_key_names_the_field(
     assert names(answer, "model"), answer.text[:200]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open decision, expires 2027-06-01: with arbitrary_precision serde_json hands over a "
-    "number as this very object, so nothing past the parser can tell them apart; refusing it "
-    "takes a change to how bodies are parsed",
-)
 def test_qy01_an_object_spelling_the_private_number_key_is_refused(stack: Stack) -> None:
     value = {"$serde_json::private::Number": "5"}
     answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
     assert answer.status_code == 400
+    assert names(answer, "total_tokens"), answer.text[:200]
+    assert "serde_json" not in answer.text
 
 
 @pytest.mark.parametrize("wrapper", ["and", "or", "not"])

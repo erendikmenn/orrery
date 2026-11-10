@@ -1,5 +1,6 @@
 """Field-level LWW, independent of database aggregation implementations."""
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
@@ -196,3 +197,82 @@ def depth(run: MergedRun, trace: Iterable[MergedRun]) -> int:
         result += 1
         parent = parents.get(parent)
     return result
+
+
+ROOT_WAIT_US = 3_600_000_000
+SPAN_FLAGS_REMOTE = 0x300
+
+
+def _sibling_order(rows: Iterable[MergedRun]) -> list[MergedRun]:
+    """Spec: data-model.md#6-dotted_order"""
+    return sorted(rows, key=lambda row: (row.identity.start_us, row.identity.run_id.bytes))
+
+
+def _unparented(rows: dict[str, MergedRun]) -> list[MergedRun]:
+    """Spec: data-model.md#57-traces-without-a-root"""
+    return [
+        row
+        for row in _sibling_order(rows.values())
+        if row.values.get("parent_run_id") is not None
+        and str(row.values["parent_run_id"]) not in rows
+    ]
+
+
+def has_root(trace: Iterable[MergedRun]) -> bool:
+    """Spec: data-model.md#57-traces-without-a-root"""
+    return any(row.derived["is_root"] for row in select_identities(trace).values())
+
+
+def head_of(trace: Iterable[MergedRun]) -> MergedRun | None:
+    """The first root, else the first run without a stored parent, else the first run.
+
+    Spec: data-model.md#57-traces-without-a-root
+    """
+    rows = select_identities(trace)
+    ordered = _sibling_order(rows.values())
+    roots = [row for row in ordered if row.derived["is_root"]]
+    tops = _unparented(rows)
+    return next(iter(roots or tops or ordered), None)
+
+
+def root_state(trace: Iterable[MergedRun], now_us: int) -> str:
+    """Strictly less than an hour after the last received event awaits a root.
+
+    Spec: data-model.md#57-traces-without-a-root
+    """
+    rows = select_identities(trace)
+    if any(row.derived["is_root"] for row in rows.values()):
+        return "present"
+    received = [row.derived["last_received_at"] for row in rows.values()]
+    last = max(value for value in received if isinstance(value, int))
+    return "awaiting" if now_us < last + ROOT_WAIT_US else "absent"
+
+
+def _says_remote(row: MergedRun) -> bool:
+    """Spec: data-model.md#57-traces-without-a-root"""
+    text = row.values.get("attributes")
+    attributes = json.loads(text) if isinstance(text, str) else {}
+    flags = attributes.get("flags", 0) if isinstance(attributes, dict) else 0
+    return isinstance(flags, int) and flags & SPAN_FLAGS_REMOTE == SPAN_FLAGS_REMOTE
+
+
+def remote_parent(trace: Iterable[MergedRun]) -> bool:
+    """Every run without a stored parent says so; a root or a pure cycle has no such parent.
+
+    Spec: data-model.md#57-traces-without-a-root
+    """
+    rows = select_identities(trace)
+    tops = _unparented(rows)
+    rootless = not any(row.derived["is_root"] for row in rows.values())
+    return rootless and bool(tops) and all(_says_remote(row) for row in tops)
+
+
+def trace_thread(trace: Iterable[MergedRun]) -> str | None:
+    """A rootless trace's thread id: its first run, in sibling order, that has one.
+
+    Spec: data-model.md#7-threads
+    """
+    ordered = _sibling_order(select_identities(trace).values())
+    return next(
+        (str(row.values["thread_id"]) for row in ordered if row.values.get("thread_id")), None
+    )

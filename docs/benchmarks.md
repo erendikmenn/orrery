@@ -505,6 +505,70 @@ queries (stats 276 and 242 ms p50); the second is shown.
   an in-ClickHouse replay from `run_events`), are the next steps; both
   change the physical schema beyond an added column.
 
+### Traces without a root (2026-11-07)
+
+The workload above with `ORRERY_BENCH_ROOTLESS_PERCENT` of its traces delivered
+without their root runs ([data model 5.7](contracts/data-model.md#57-traces-without-a-root)),
+measured to gate [ADR 0031](adr/0031-traces-without-a-root.md). AWS arm64 server,
+16 vCPU, shared with other jobs (load average 5 to 17), 1,000,000 events, 20
+iterations each after one warm-up, 20 s settle.
+
+| Query, p50 / p99 ms | All rooted | 10 % rootless | All rootless |
+| --- | --- | --- | --- |
+| Traces query: last 24 h, newest 50 | 152.9 / 160.7 | 138.1 / 149.6 | 144.7 / 162.5 |
+| Traces query, second page | 150.3 / 160.9 | 133.3 / 139.4 | 134.4 / 139.4 |
+| Traces query: rootless traces, last 24 h, newest 50 | 47.4 / 51.0 | 170.5 / 177.4 | 156.2 / 177.6 |
+| Traces query: holding an error run, last 7 days, newest 50 | 225.9 / 240.4 | 242.5 / 250.5 | 71.1 / 82.5 |
+| Project stats: 7 days in 1 h buckets | 942.4 / 1,078.0 | 2,260.9 / 2,677.3 | 1,054.1 / 1,249.6 |
+| Threads: last 24 h, most recent 50 | 292.6 / 310.3 | 926.7 / 997.3 | 486.0 / 526.2 |
+
+These numbers do not compare with the 2026-10-28 tables, and only loosely with
+each other: the same build read project stats at 2,142 ms and 942 ms in two runs
+of the all-rooted workload, and the traces query at 198.0 ms and 152.9 ms.
+
+- **The gate passed, so no stored trace index.** The proposed budget was a rooted
+  traces query within twice the Threads row (337 ms) and an all-rootless one
+  within twice the Stats row (768 ms). The worst traces-query p50 in the table
+  are the error filter's 225.9 ms all rooted and 242.5 ms at 10 % rootless, and
+  the rootless filter's 156.2 ms all rootless, on a slower machine than those
+  rows. The list rows alone read at most 198.0 ms (the earlier run above) and
+  144.7 ms.
+- **The unfiltered traces query does not grow with rootless traces**: it reads a
+  page's traces whole, not the range's. A query for rootless traces does: it
+  merges the range to find traces without a root row, then reads them, so it
+  went from 47.4 ms with none to 170.5 ms at 10 %.
+- **Threads pay for finding rootless turns.** On the all-rooted workload, in two
+  runs back to back, skipping that read took Threads from 292.6 ms to 207.9 ms,
+  and left project stats within noise (942.4 ms against 991.0 ms). At 10 %
+  rootless Threads take about three times as long as all rooted, since every
+  thread with a rootless turn is read by name.
+- **Run queries.** The SQL of `/runs/query` did not change. No controlled
+  before-and-after was measured: the root-runs list read 243.3, 204.6 and
+  189.5 ms in three all-rooted runs of this build.
+
+A rerun after the review fixes of the same day, which order a thread's turns by
+`UUIDToNum`, keep id lists within one ClickHouse parameter and read a trace with
+two rows of one run, added thread detail, which the gate had not measured. Same
+workload and settings, load average 15 to 23:
+
+| Query, p50 / p99 ms | All rooted | 10 % rootless | All rootless |
+| --- | --- | --- | --- |
+| Traces query: last 24 h, newest 50 | 156.6 / 202.8 | 142.6 / 230.0 | 184.0 / 290.3 |
+| Traces query, second page | 152.3 / 163.2 | 155.5 / 195.6 | 162.6 / 229.3 |
+| Traces query: rootless traces, last 24 h, newest 50 | 39.1 / 44.0 | 190.4 / 240.4 | 184.7 / 215.8 |
+| Traces query: holding an error run, last 7 days, newest 50 | 235.2 / 262.4 | 322.8 / 366.8 | 76.7 / 115.1 |
+| Project stats: 7 days in 1 h buckets | 1,262.4 / 1,527.6 | 2,864.1 / 2,959.3 | 1,396.1 / 1,777.7 |
+| Threads: last 24 h, most recent 50 | 338.7 / 408.7 | 799.1 / 840.0 | 610.1 / 743.5 |
+| Thread detail: the most recent thread | 411.2 / 437.1 | 682.9 / 717.7 | 620.5 / 722.3 |
+
+Every traces-query p50 stays inside the budget, the error filter at 10 % rootless
+by 14 ms on a busier machine. Thread detail has no budget. The workload's threads
+average 16 turns, so that row says nothing of a long thread, and its 2,000 short
+thread ids fit one parameter, so no list here splits across queries. Apart from
+this workload, on a debug build with a load average near 16, a list of 20,000
+rootless threads with UUID ids took 1.2 s, and one of 100,000 passed the 3 s read
+deadline (503): a thread list's cost follows the rootless threads of its range.
+
 ## Run order
 
 Runs that tie sort by the bytes of their ids since the fix of RL-013
@@ -1047,6 +1111,85 @@ waited until its last interactive job was leased (41 s, none in the first
   its backfills, while other workspaces' backfills are untouched. If that
   matters later, architecture section 9 weighs aging against weighted
   shares; either is a new ADR.
+
+### Seeded retention horizon (2026-11-07)
+
+Scenario 6 measures the gates of
+[ADR 0033](adr/0033-compact-terminal-jobs-by-default.md) and runs only when
+named:
+
+```sh
+ORRERY_BENCH_SCENARIOS=1,6 ORRERY_BENCH_HORIZON_JOBS=1000000 \
+  ORRERY_BENCH_HORIZON_RECEIPTS=1000000 cargo bench -p orrery-queue --bench queue
+```
+
+It seeds terminal jobs finished 31 days ago over 16 workspaces through the
+receipt trigger, and compacted receipts of one rule, then vacuums and reports
+table sizes, the lease plans with the fresh jobs of the next run queued, a
+32-worker lease run of those 20,000 jobs, the
+compactor's drain for 60 s under a 32-worker lease load (its own pool of 4) and
+alone, and `rule_stats` over the receipts. The gates are defined at 30M rows;
+**these runs are at 1M and decide no gate.**
+
+**Environment.** The AWS dev server (Linux arm64, 16 vCPU), shared with
+mutation, fuzz and real-LLM runs: one-minute load average 6.6 to 16.5 during
+the runs (11.9 at the start of 1M run 3 and 5.7 at its end, 3.8 before the
+empty run 3). Postgres 18.6 (`postgres:18-alpine`, compose defaults), Rust 1.94.0,
+`bench` profile. Scenario 1 on this host gave 461 to 1,087 jobs/s with 8
+workers and 638 to 1,294 with 32 across two runs, against 730 to 1,350 and 950
+to 1,830 on the machine of 2026-10-29.
+
+| Seeded jobs / receipts | 32-worker leases: jobs/s, p50, p99 ms | Drain under load: rows/s (leases jobs/s, p99 ms) | Drain alone: rows/s | `rule_stats` p50 / p95 ms |
+| --- | --- | --- | --- | --- |
+| 0 / 0 | 712, 26.3, 44.8 | nothing to drain (1,400, 15.2) | nothing to drain | 0.5 / 1.2 |
+| 0 / 0, run 3 (2026-11-08) | 693, 28.2, 45.0 | nothing to drain (1,338, 17.8) | nothing to drain | 0.5 / 1.1 |
+| 1M / 1M, run 1 | 96, 53.5, 935.6 | 236 (288, 957.1) | 326 | 217.5 / 219.5 |
+| 1M / 1M, run 2 | 99, 51.7, 931.4 | 338 (453, 881.2) | 484 | 215.9 / 217.9 |
+| 1M / 1M, run 3 (2026-11-08) | 120, 50.1, 784.8 | 337 (819, 559.5) | 475 | 216.1 / 218.6 |
+
+Sizes after `VACUUM ANALYZE`: `jobs` 867 MiB for 1M rows (about 909 bytes a
+row with its indexes), `job_receipts` 492 MiB for 2M (258 bytes a receipt,
+259 after the drain). All three 1M runs gave the same plans: the lease reads
+use only the partial indexes on queued jobs (`jobs_run_after_idx`), so terminal
+rows do not enter them, and `rule_stats` reads both branches by index-only scans
+(`jobs_rule_status_idx`, `job_receipts_rule_stats_idx`).
+
+What this shows, without deciding a gate:
+
+- **G2 (leases).** The first lease run after seeding was about 6 to 7 times
+  slower than the empty baseline, p99 17 to 21 times, in all three runs; the run that
+  followed (under the drain) reached 288 to 819 jobs/s. Runs 1 and 2 took the
+  lease plans before the lease run's jobs were queued, so the empty baseline
+  recorded sequential scans of an empty table and the 1M runs a plan that
+  decides nothing about their leases. Run 3 took them with the lease run's
+  20,000 jobs queued (at 1M those inserts stay below the autoanalyze threshold,
+  so the statistics are still the seeding's), the plans the run starts with: at 1M
+  and on the empty table alike, both lease reads filter the queued jobs through
+  `jobs_run_after_idx`, and no recorded plan reads `jobs_lease_idx`. So the
+  slower first run at 1M is not a change of plan shape; its cause is not
+  known. Earlier text here named statistics taken while no job was queued
+  and a plan through `jobs_lease_idx` before the run; neither was recorded.
+- **G3 (drain).** One job per transaction drains 236 to 338 rows/s under
+  lease load and 326 to 484 alone, below twice the lease rate measured beside
+  it. Read literally, G3 fails on this host; the set-based pass of ADR 0033
+  is its remedy.
+- **G4 (`rule_stats`).** The index-only read costs about 0.22 ms per
+  thousand receipts; linearly, 30M receipts would take about 6.5 s, far above
+  1 s, so the per-rule rollup of ADR 0033 is likely needed. Not measured at
+  30M.
+- **Not run: 30M rows.** At these sizes the gate needs about 27 GiB of jobs
+  and 15 GiB of receipts on a volume with 67 GiB free that must keep 50 GiB
+  free, and seeding runs at about 4,300 rows/s here (two hours for 30M). The
+  default stays off ([ADR 0033](adr/0033-compact-terminal-jobs-by-default.md)).
+- **Not built: the remedies and S-06.** ADR 0033 replaces the per-row
+  transactions with a set-based pass if G3 fails, and adds a per-rule and
+  per-experiment rollup if G4 fails. Neither is built: the gates are defined
+  at 30M rows and none was run there, although G3 as worded names no row count
+  and fails here when read literally. The S-06 soak driver (one day of
+  retention, online rules, retries and cancels), which QUE-026 also closes on,
+  is not in `python/tools/soak` either. The default's flip waits on the 30M
+  runs of G2 and G4, on G3 passing or the set-based pass, on G4 passing or the
+  rollup, and on an S-06 run.
 
 ## Experiment runner (2026-10-29)
 

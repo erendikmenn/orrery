@@ -33,6 +33,27 @@ pub struct ItemFilter {
 }
 
 impl AnnotationQueues<'_> {
+    /// Removes the items of `traces` from every queue of the workspace:
+    /// their runs are being deleted (ADR 0034). Returns how many.
+    pub async fn delete_items_of_traces(
+        &self,
+        scope: &WorkspaceScope,
+        traces: &[orrery_core::ids::TraceId],
+    ) -> Result<u64, MetaError> {
+        let ids: Vec<uuid::Uuid> = traces
+            .iter()
+            .map(orrery_core::ids::TraceId::as_uuid)
+            .collect();
+        let result = sqlx::query(
+            "DELETE FROM annotation_queue_items WHERE workspace_id = $1 AND trace_id = ANY($2)",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&ids)
+        .execute(self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Lists items oldest first. The caller verifies that the queue is live.
     pub async fn items(
         &self,

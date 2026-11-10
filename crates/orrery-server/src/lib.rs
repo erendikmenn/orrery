@@ -11,8 +11,11 @@ mod admission;
 mod app;
 mod background;
 pub mod config;
+pub mod erase;
 pub mod openrouter;
+pub mod reconcile;
 pub mod replay;
+pub mod scrub;
 pub mod serve;
 pub mod supervisor;
 

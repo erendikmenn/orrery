@@ -60,6 +60,7 @@ IDENTIFIERS = {
     "credential_id",
     "api_key_id",
     "job_id",
+    "deletion_id",
     "tag",
     "version",
     "as_of",

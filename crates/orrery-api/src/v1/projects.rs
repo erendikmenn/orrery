@@ -274,6 +274,16 @@ pub async fn delete(
     Path(project_id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id: ProjectId = path_id(&project_id, "project")?;
+    if state
+        .meta()
+        .projects()
+        .get(tenant.scope(), id)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("project"));
+    }
+    crate::deletion::put_project_tombstone(&state, tenant.scope(), id).await?;
     if state.meta().projects().delete(tenant.scope(), id).await? {
         forget_project(&state, tenant.scope(), id);
         Ok(StatusCode::NO_CONTENT.into_response())
@@ -325,11 +335,13 @@ pub async fn stats(
         from: query.from,
         to: query.to,
     };
-    let (project_stats, feedback) = tokio::join!(
+    let (project_stats, rootless, feedback) = tokio::join!(
         storage.project_stats(tenant.scope(), project.id, &query),
+        storage.project_rootless_counts(tenant.scope(), project.id, &query),
         storage.project_feedback_stats(tenant.scope(), project.id, Some(&range)),
     );
-    let (project_stats, feedback) = (project_stats?, feedback?);
+    let (mut project_stats, feedback) = (project_stats?, feedback?);
+    project_stats.add_rootless(&rootless?);
     let Ok(Value::Object(mut body)) = serde_json::to_value(&project_stats) else {
         tracing::error!("project stats did not serialize to an object");
         return Err(ApiError::new(ErrorCode::Internal, "internal error"));

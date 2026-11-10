@@ -21,10 +21,22 @@ def test_history_reopen_and_strict_millisecond_versions():
     assert len(model.snapshots) == 5
 
 
-@pytest.mark.parametrize("value", [[], ["base"], ["x" * 257], ["a\0b"], ["x"] * 65])
+@pytest.mark.parametrize(
+    "value",
+    [[], ["x" * 257], ["a\0b"], ["a\u0085b"], [f"s{i}" for i in range(65)]],
+)
 def test_split_refusals(value):
     with pytest.raises(ValueError, match=r"version|split|attachment"):
         splits(value)
+
+
+def test_base_is_an_ordinary_name_and_duplicates_do_not_count():
+    assert splits(["base"]) == ["base"]
+    assert splits(["train", "base"]) == ["train", "base"]
+    assert splits(["x"] * 65) == ["x"]
+    names = [f"s{i}" for i in range(64)]
+    assert splits(names) == names
+    assert splits([*names, "s0"]) == names
 
 
 def test_split_order_and_utf8_limit():

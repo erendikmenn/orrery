@@ -14,7 +14,7 @@ current design as a whole is described in
 | [0003](0003-clickhouse-with-an-event-model.md) | ClickHouse with an event model for trace storage | Accepted |
 | [0004](0004-postgres-for-metadata-and-the-job-queue.md) | Postgres for metadata and the job queue | Accepted |
 | [0005](0005-langsmith-sdk-compatibility-and-otlp-ingest.md) | LangSmith SDK wire compatibility and OTLP as the ingest protocols | Accepted; partially superseded by [0010](0010-checked-in-contracts.md) |
-| [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted |
+| [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted; amended by [0034](0034-personal-data-redaction-and-erasure.md) |
 | [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted; amended by [0013](0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md) |
 | [0008](0008-testing-with-real-containers-and-openrouter.md) | Testing with real containers, real SDKs and OpenRouter | Accepted |
 | [0009](0009-dependency-license-policy-and-private-first-repo.md) | Dependency license policy and a private-first repository | Accepted; open question decided by [0011](0011-license-exceptions-and-automated-license-checks.md) |
@@ -34,9 +34,9 @@ current design as a whole is described in
 
 | [0022](0022-dependency-deletion-fences.md) | Fence work when dependencies are deleted | Accepted |
 
-| [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
+| [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted; partially superseded by [0033](0033-compact-terminal-jobs-by-default.md) |
 
-| [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted |
+| [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted; amended by [0036](0036-number-fidelity-by-store.md) |
 | [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
 | [0026](0026-domain-time-authority.md) | Separate time authority, eligibility and scheduling latency | Accepted |
 
@@ -45,7 +45,12 @@ current design as a whole is described in
 | [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
 | [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
 | [0030](0030-gate-every-lockfile-and-accept-test-only-advisories.md) | Gate every lockfile and accept test-only advisories narrowly | Accepted |
+| [0031](0031-traces-without-a-root.md) | Traces without a root | Accepted |
 | [0032](0032-inter-and-jetbrains-mono-under-the-ofl.md) | Inter and JetBrains Mono under the SIL Open Font License | Accepted; amends [0009](0009-dependency-license-policy-and-private-first-repo.md) |
+| [0033](0033-compact-terminal-jobs-by-default.md) | Compact terminal jobs by default | Accepted; partially supersedes 0023 |
+| [0034](0034-personal-data-redaction-and-erasure.md) | Personal data, attribute redaction and trace erasure | Accepted; amends 0006 |
+| [0035](0035-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
+| [0036](0036-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
 
 ## Writing a new ADR
 

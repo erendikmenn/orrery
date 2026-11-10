@@ -49,6 +49,15 @@ pub const ENDED_AT_KEY: &str = "ended_at";
 /// an experiment ran on, as a time.
 pub const DATASET_VERSION_KEY: &str = "dataset_version";
 
+/// What a project name means now ([`Projects::name_state`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameState {
+    /// The live project of that name.
+    pub live: Option<ProjectId>,
+    /// When a project of that name was last deleted.
+    pub deleted_at: Option<Timestamp>,
+}
+
 /// What a project holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProjectKind {
@@ -440,6 +449,23 @@ impl<'a> Projects<'a> {
         Ok(row.is_some())
     }
 
+    /// Whether the project exists, a deleted (tombstoned) one included: a
+    /// deleted project's runs stay in the trace store until a delete names
+    /// them, so a trace delete must still reach them.
+    pub async fn exists_or_deleted(
+        &self,
+        scope: &WorkspaceScope,
+        id: ProjectId,
+    ) -> Result<bool, MetaError> {
+        let row: Option<(i32,)> =
+            sqlx::query_as("SELECT 1 FROM projects WHERE workspace_id = $1 AND id = $2")
+                .bind(scope.workspace_id().as_uuid())
+                .bind(id.as_uuid())
+                .fetch_optional(self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
     /// The live project `id`.
     pub async fn get(
         &self,
@@ -547,6 +573,47 @@ impl<'a> Projects<'a> {
         .fetch_optional(self.pool)
         .await?;
         row.map(TryInto::try_into).transpose()
+    }
+
+    /// What `name` means now: its live project and when a project of that
+    /// name was last deleted. Read-only; never creates a project.
+    pub async fn name_state(
+        &self,
+        scope: &WorkspaceScope,
+        name: &str,
+    ) -> Result<NameState, MetaError> {
+        let (live, deleted_at): (Option<Uuid>, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT (SELECT id FROM projects \
+                     WHERE workspace_id = $1 AND name = $2 AND deleted_at IS NULL), \
+                    (SELECT max(deleted_at) FROM projects \
+                     WHERE workspace_id = $1 AND name = $2 AND deleted_at IS NOT NULL)",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(name)
+        .fetch_one(self.pool)
+        .await?;
+        Ok(NameState {
+            live: live.map(ProjectId::from_uuid),
+            deleted_at: optional_timestamp(deleted_at),
+        })
+    }
+
+    /// Whether `id` is a deleted project that was named `name`.
+    pub async fn is_tombstone_of(
+        &self,
+        scope: &WorkspaceScope,
+        id: ProjectId,
+        name: &str,
+    ) -> Result<bool, MetaError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE workspace_id = $1 AND id = $2 \
+             AND name = $3 AND deleted_at IS NOT NULL)",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(id.as_uuid())
+        .bind(name)
+        .fetch_one(self.pool)
+        .await?)
     }
 
     /// The project a request received at `at` meant by `name`, and whether

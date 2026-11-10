@@ -7,13 +7,24 @@
 //! whose parent has not arrived under placeholders. Children may arrive
 //! before their parents, and a parent may never arrive (its process
 //! crashed), so the tree never assumes completeness.
+//!
+//! A trace's own facts ([`TraceSummary`], `POST /api/v1/traces/query`) are
+//! read apart from its runs: whether a root was delivered is a fact of the
+//! trace, and a run read never stands in for it (data model 5.7).
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::dotted_order::{DottedOrder, SEGMENT_LEN, segment_text};
+use crate::error::ValidationError;
+use crate::experiment::ABANDON_PERIOD;
+use crate::feedback::FeedbackStats;
+use crate::filter::{RunFilter, validate_search};
 use crate::ids::{ProjectId, RunId, TraceId};
+use crate::page::{Page, default_page_size, validate_cursor, validate_limit};
+use crate::query::{MAX_QUERY_PROJECTS, SortDirection, TimeRange};
 use crate::rollup::{UsageNode, rollups};
 use crate::run::{RunStatus, RunType, identity_preference};
 use crate::time::Timestamp;
@@ -506,6 +517,244 @@ impl Totals {
     }
 }
 
+/// How long after a trace's latest received event a rootless trace still
+/// counts as awaiting its root: the silence after which an open root run
+/// counts as abandoned (data model 5.7 and 11).
+pub const ROOT_WAIT_PERIOD: Duration = ABANDON_PERIOD;
+
+/// The OTLP span flag bit saying the remote bit below is known.
+pub const SPAN_FLAG_REMOTE_KNOWN: u64 = 0x100;
+/// The OTLP span flag bit saying the span's parent is remote.
+pub const SPAN_FLAG_REMOTE: u64 = 0x200;
+
+/// Whether a trace's root was delivered (data model 5.7). This is a fact
+/// about delivery: it says nothing of whether an agent stopped or failed,
+/// and it changes no run's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootState {
+    /// The trace has a root.
+    Present,
+    /// No root yet, and the trace received an event within
+    /// [`ROOT_WAIT_PERIOD`].
+    Awaiting,
+    /// No root has arrived, and the trace has been quiet for longer.
+    Absent,
+}
+
+/// The root state at `now` of a trace whose latest event was received at
+/// `last_received_at`. Server receive time decides. The comparison is
+/// strict, so a trace exactly [`ROOT_WAIT_PERIOD`] old is `absent`, and a
+/// later event brings it back to `awaiting`.
+pub fn root_state(has_root: bool, last_received_at: Timestamp, now: Timestamp) -> RootState {
+    if has_root {
+        RootState::Present
+    } else if now < last_received_at.saturating_add(ROOT_WAIT_PERIOD) {
+        RootState::Awaiting
+    } else {
+        RootState::Absent
+    }
+}
+
+/// Whether every run of a rootless trace whose parent is not stored
+/// carries both remote span flags (`remote_runs` of `unparented_runs`).
+/// A trace with a root, or without such a run (a parent cycle), has no
+/// remote parent. False does not prove a parent is local: a producer may
+/// omit the flags.
+pub const fn remote_parent(has_root: bool, unparented_runs: u64, remote_runs: u64) -> bool {
+    !has_root && unparented_runs > 0 && remote_runs == unparented_runs
+}
+
+/// A run of a trace as the head rule names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadRun {
+    /// The run.
+    pub run_id: RunId,
+    /// Its project.
+    pub project_id: ProjectId,
+    /// Its identity start time.
+    pub start_time: Timestamp,
+}
+
+/// The head of a trace (data model 5.7): its first root in sibling order;
+/// without a root, its first run whose parent is not stored; without one
+/// either (every parent is stored: a cycle), its first run. A head locates
+/// and names a trace. Unless it is a root, it is not the trace's input,
+/// output or outcome.
+pub fn head_of(
+    first_root: Option<HeadRun>,
+    first_unparented: Option<HeadRun>,
+    first_run: HeadRun,
+) -> HeadRun {
+    first_root.or(first_unparented).unwrap_or(first_run)
+}
+
+/// A sortable trace field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceSortField {
+    /// The head's start time (the default).
+    #[default]
+    StartTime,
+}
+
+/// The order of a traces query. Ties are broken by the head's run id, in
+/// the same direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TraceSort {
+    /// The field.
+    #[serde(default)]
+    pub field: TraceSortField,
+    /// The direction.
+    #[serde(default)]
+    pub direction: SortDirection,
+}
+
+/// A traces query (`POST /api/v1/traces/query`): one entry per trace whose
+/// head lies in the projects and the time range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceQuery {
+    /// The projects to search (1 to 50).
+    pub project_ids: Vec<ProjectId>,
+    /// The range of the head's `start_time`.
+    pub time_range: TimeRange,
+    /// Matches a trace when any of its runs in these projects and this
+    /// range matches.
+    #[serde(default)]
+    pub filter: Option<RunFilter>,
+    /// Full-text search, matching a trace like `filter`.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// The root states to return; empty returns every state.
+    #[serde(default)]
+    pub root_state: Vec<RootState>,
+    /// The order.
+    #[serde(default)]
+    pub sort: TraceSort,
+    /// The previous page's `next_cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Page size.
+    #[serde(default = "default_page_size")]
+    pub limit: u32,
+}
+
+impl TraceQuery {
+    /// A query over `project_ids` in `time_range` with defaults otherwise.
+    pub fn new(project_ids: Vec<ProjectId>, time_range: TimeRange) -> Self {
+        Self {
+            project_ids,
+            time_range,
+            filter: None,
+            search: None,
+            root_state: Vec::new(),
+            sort: TraceSort::default(),
+            cursor: None,
+            limit: default_page_size(),
+        }
+    }
+
+    /// Checks the query as a whole.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.project_ids.is_empty() || self.project_ids.len() > MAX_QUERY_PROJECTS {
+            return Err(ValidationError::new(
+                "project_ids",
+                format!("must name 1 to {MAX_QUERY_PROJECTS} projects"),
+            ));
+        }
+        self.time_range.validate()?;
+        if let Some(filter) = &self.filter {
+            filter.check_limits()?;
+        }
+        if let Some(search) = &self.search {
+            validate_search("search", search)?;
+        }
+        validate_limit(self.limit)?;
+        validate_cursor(self.cursor.as_deref())
+    }
+
+    /// Whether the query returns traces in `state`.
+    pub fn wants(&self, state: RootState) -> bool {
+        self.root_state.is_empty() || self.root_state.contains(&state)
+    }
+}
+
+/// The per-trace facts of a trace (data model 5.7). A rootless trace's
+/// outcome fields are null, which means unknown: a head's status, end,
+/// latency and previews are a child's, never the trace's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceSummary {
+    /// The trace.
+    pub trace_id: TraceId,
+    /// The head's project.
+    pub project_id: ProjectId,
+    /// The run that locates and names the trace.
+    pub head_run_id: RunId,
+    /// The head's name.
+    pub name: Option<String>,
+    /// The head's run type.
+    pub run_type: Option<RunType>,
+    /// The head's start time.
+    pub start_time: Timestamp,
+    /// Whether the root was delivered.
+    pub root_state: RootState,
+    /// Every run whose parent is not stored says its parent is remote.
+    pub remote_parent: bool,
+    /// The head's thread with a root, else the first run's that has one.
+    pub thread_id: Option<String>,
+    /// The root's status; null for a rootless trace.
+    pub status: Option<RunStatus>,
+    /// The root's end time; null for a rootless trace.
+    pub end_time: Option<Timestamp>,
+    /// The root's latency; null for a rootless trace.
+    pub latency_ms: Option<f64>,
+    /// The root's inputs preview; null for a rootless trace.
+    pub inputs_preview: Option<String>,
+    /// The root's outputs preview; null for a rootless trace.
+    pub outputs_preview: Option<String>,
+    /// Selected runs of the trace.
+    pub run_count: u64,
+    /// Selected runs of the trace with status `error`.
+    pub error_run_count: u64,
+    /// The earliest first token of any run of the trace.
+    pub first_token_time: Option<Timestamp>,
+    /// The latest receive time of any selected run of the trace.
+    pub last_received_at: Timestamp,
+    /// Tokens of the trace's model runs, as a root's rollup has them.
+    pub total_tokens: Option<u64>,
+    /// Cost of the trace's model runs, as a root's rollup has it.
+    pub total_cost: Option<Usd>,
+    /// Feedback on the head run, per key.
+    #[serde(default)]
+    pub feedback_stats: FeedbackStats,
+}
+
+/// A page of traces.
+pub type TracePage = Page<TraceSummary>;
+
+/// The facts of a trace over every run, whatever a tree's cap holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceFacts {
+    /// The run that locates and names the trace.
+    pub head: HeadRun,
+    /// Whether the root was delivered.
+    pub root_state: RootState,
+    /// Every run whose parent is not stored says its parent is remote.
+    pub remote_parent: bool,
+    /// Selected runs of the trace.
+    pub run_count: u64,
+    /// Selected runs of the trace with status `error`.
+    pub error_run_count: u64,
+    /// The earliest first token of any run of the trace.
+    pub first_token_time: Option<Timestamp>,
+    /// The latest receive time of any selected run of the trace.
+    pub last_received_at: Timestamp,
+    /// Tokens of the trace's model runs, as a root's rollup has them.
+    pub total_tokens: Option<u64>,
+    /// Cost of the trace's model runs, as a root's rollup has it.
+    pub total_cost: Option<Usd>,
+}
+
 #[cfg(test)]
 mod tests {
     use uuid::Uuid;
@@ -753,5 +1002,105 @@ mod tests {
         let tree = build_trace_tree(trace(), vec![row(1, None, 0), bad, row(1, None, 0)], 3);
         assert_eq!(ids(&tree), [(1, 0, false), (2, 1, false)]);
         assert!(tree.runs[1].dotted_order.contains('.'));
+    }
+
+    fn head_run(n: u128) -> HeadRun {
+        HeadRun {
+            run_id: id(n),
+            project_id: ProjectId::from_uuid(Uuid::from_u128(99)),
+            start_time: Timestamp::from_micros(0),
+        }
+    }
+
+    #[test]
+    fn a_head_is_a_root_then_an_unparented_run_then_the_first_run() {
+        let (root, top, first) = (head_run(1), head_run(2), head_run(3));
+        assert_eq!(head_of(Some(root), Some(top), first), root);
+        assert_eq!(head_of(None, Some(top), first), top);
+        assert_eq!(head_of(None, None, first), first);
+    }
+
+    #[test]
+    fn a_root_is_awaited_for_strictly_less_than_the_period() {
+        let last = Timestamp::from_micros(1_000);
+        let edge = last.saturating_add(ROOT_WAIT_PERIOD);
+        let before = edge.saturating_add_micros(-1);
+        assert_eq!(root_state(false, last, before), RootState::Awaiting);
+        assert_eq!(root_state(false, last, edge), RootState::Absent);
+        assert_eq!(
+            root_state(false, last, edge.saturating_add_micros(1)),
+            RootState::Absent
+        );
+        // A root decides whatever the clock says.
+        assert_eq!(root_state(true, last, before), RootState::Present);
+        assert_eq!(root_state(true, last, edge), RootState::Present);
+    }
+
+    #[test]
+    fn a_later_event_returns_absent_to_awaiting() {
+        let last = Timestamp::from_micros(1_000);
+        let now = last.saturating_add(ROOT_WAIT_PERIOD);
+        assert_eq!(root_state(false, last, now), RootState::Absent);
+        let later = now.saturating_add_micros(-1);
+        assert_eq!(root_state(false, later, now), RootState::Awaiting);
+    }
+
+    #[test]
+    fn a_remote_parent_needs_every_unparented_run_to_be_remote() {
+        assert!(remote_parent(false, 1, 1));
+        assert!(remote_parent(false, 44, 44));
+        // The shape of a killed agent: one remote span among its tops.
+        assert!(!remote_parent(false, 44, 1));
+        assert!(!remote_parent(false, 44, 0));
+        // A root has no missing parent to be remote; a cycle has no top.
+        assert!(!remote_parent(true, 3, 3));
+        assert!(!remote_parent(false, 0, 0));
+    }
+
+    #[test]
+    fn trace_queries_are_validated_and_filter_root_states() {
+        let range = TimeRange {
+            from: Timestamp::from_micros(0),
+            to: Timestamp::from_micros(1),
+        };
+        let project = ProjectId::from_uuid(Uuid::from_u128(99));
+        let mut query = TraceQuery::new(vec![project], range);
+        assert!(query.validate().is_ok());
+        assert!(query.wants(RootState::Absent));
+        query.root_state = vec![RootState::Awaiting];
+        assert!(query.wants(RootState::Awaiting));
+        assert!(!query.wants(RootState::Present));
+        let none = TraceQuery::new(Vec::new(), range);
+        assert_eq!(none.validate().unwrap_err().field, "project_ids");
+        let many = TraceQuery::new(vec![project; MAX_QUERY_PROJECTS + 1], range);
+        assert_eq!(many.validate().unwrap_err().field, "project_ids");
+        let bad_limit = TraceQuery {
+            limit: 0,
+            ..TraceQuery::new(vec![project], range)
+        };
+        assert_eq!(bad_limit.validate().unwrap_err().field, "limit");
+        let bad_search = TraceQuery {
+            search: Some("...".to_owned()),
+            ..TraceQuery::new(vec![project], range)
+        };
+        assert_eq!(bad_search.validate().unwrap_err().field, "search");
+    }
+
+    #[test]
+    fn trace_queries_sort_by_start_time_only() {
+        let parsed: TraceQuery = serde_json::from_value(serde_json::json!({
+            "project_ids": ["0190f3a0-0000-7000-8000-000000000001"],
+            "time_range": {"from": "2026-10-27T00:00:00Z", "to": "2026-10-28T00:00:00Z"},
+            "root_state": ["absent", "awaiting"],
+            "sort": {"direction": "asc"}
+        }))
+        .unwrap();
+        assert_eq!(parsed.limit, 50);
+        assert_eq!(parsed.sort.direction, SortDirection::Asc);
+        assert_eq!(parsed.root_state, [RootState::Absent, RootState::Awaiting]);
+        let by_tokens = serde_json::from_value::<TraceSort>(serde_json::json!({
+            "field": "total_tokens"
+        }));
+        assert!(by_tokens.is_err());
     }
 }

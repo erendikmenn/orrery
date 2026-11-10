@@ -129,7 +129,7 @@ the SDKs reach it, end-to-end tests.
 | LangSmith ingest (`/runs`, `/runs/batch`, `/runs/multipart` with attachments and `feedback.*` parts), OTLP over HTTP and gRPC | Built |
 | Trace store: event model, merge on read, offload, raw archive, group commits, memory budgets | Built |
 | Costs from model prices (seed rows, `orrery admin sync-prices`, `/api/v1/model-prices`), token and cost rollups | Built |
-| Reads: `/api/v1` workspaces, projects, runs (query, detail, payloads, attachments), traces, threads, stats, API keys; LangSmith sessions, `GET /runs/{id}`, `POST /runs/query`, attachment downloads | Built |
+| Reads: `/api/v1` workspaces, projects, runs (query, detail, payloads, attachments), traces (tree, query), threads, stats, API keys; LangSmith sessions, `GET /runs/{id}`, `POST /runs/query`, attachment downloads | Built |
 | `orrery replay`, `/metrics`, request ids, JSON logs, `/healthz`, `/readyz`, roles, admin commands | Built |
 | Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), feedback configs (`/api/v1/feedback-configs`) and the checks of feedback against them, feedback filters and stats on runs and projects | Built |
 | Datasets, versions, tags and examples: LangSmith's `/datasets` and `/examples` endpoints (the multipart platform endpoints with attachments and the legacy JSON ones), orrery's `/api/v1/datasets` (examples, versions, tags, examples from runs, example attachments) | Built |
@@ -242,7 +242,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | `all` | Every role below in one process | One machine (local mode) |
 | `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets, examples, annotation queues and feedback configs; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers, UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), plus experiment orchestration every 2 s. The `all` role runs these loops too (later: retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
+| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), plus experiment orchestration every 2 s and the hourly job compactor (one process at a time; [section 9](#9-job-queue-rate-limiting-and-fairness)). The `all` role runs these loops too (later: zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role runs on a Tokio runtime with 8 MiB thread stacks: JSON decoding and
 encoding recurse once per level, and the accepted depth of 1,000 must fit in
@@ -304,9 +304,9 @@ milestones add.
 | `ORRERY_CLICKHOUSE_USER`, `ORRERY_CLICKHOUSE_PASSWORD` | ClickHouse credentials (the password is a secret) | `orrery` / `orrery-dev` |
 | `ORRERY_CLICKHOUSE_DATABASE` | Database holding orrery's tables (created by the migrations) | `orrery` |
 | `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Server execution limit (`max_execution_time`); at least 1,000. Client operations also stop 20 % later, with the shorter read deadline below applied to reads. A write (all its attempts) fails after 30 s | `30000` |
-| `ORRERY_TRACE_READ_TIMEOUT_MS` | Monotonic deadline for each trace-store read of a few runs or a page (run and trace reads, run queries, threads), including waiting for a heavy-read slot and all its backend requests; 1–300,000 ms. The effective deadline is the smaller of this setting and 120 % of the query timeout. Expiry is 503 with `Retry-After: 1` on both API surfaces. Ingest's own identity lookups are not user reads: they wait as long as a write. Feedback mutations, including the reads that prepare them, have 120 % of the query timeout | `3000` |
+| `ORRERY_TRACE_READ_TIMEOUT_MS` | Monotonic deadline for each trace-store read of a few runs or a page (run and trace reads, run and trace queries, threads), including waiting for a heavy-read slot and all its backend requests; 1–300,000 ms. The effective deadline is the smaller of this setting and 120 % of the query timeout. Expiry is 503 with `Retry-After: 1` on both API surfaces. Ingest's own identity lookups are not user reads: they wait as long as a write. Feedback mutations, including the reads that prepare them, have 120 % of the query timeout | `3000` |
 | `ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS` | The same deadline for aggregates over a range (project statistics, totals and feedback statistics, experiment aggregates and comparisons, rule scans), whose cost grows with the range and which a retry only repeats; 1–300,000 ms, capped the same way. A store that says nothing at all still fails them with 503 sooner, through a liveness check: after the read deadline and then 27 s of silence, or twice the read deadline if that is longer, so about 30 s by default. A slow answer or a refusal from ClickHouse is not silence | `36000` |
-| `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES`, `ORRERY_CLICKHOUSE_HEAVY_READS` | The most memory one query may use (`max_memory_usage`; grouping spills to disk past half of it), so one tenant's heavy reads fail with 503 instead of exhausting the server for everyone; and how many heavy reads one process runs at once (more wait for a turn within their read deadline; the server stops a read before its client gives up on it, and a read abandoned anyway keeps its turn for a second while ClickHouse cancels it on the closed connection, so a turn covers the query's whole life): every read that scans or merges a time range rather than a few runs by id, namely run queries (the runs table, full-text search, LangSmith's `/runs/query`), changed runs (rule ticks), project statistics, totals and feedback statistics, threads, and experiment aggregates and comparisons | 4 GiB, `4` |
+| `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES`, `ORRERY_CLICKHOUSE_HEAVY_READS` | The most memory one query may use (`max_memory_usage`; grouping spills to disk past half of it), so one tenant's heavy reads fail with 503 instead of exhausting the server for everyone; and how many heavy reads one process runs at once (more wait for a turn within their read deadline; the server stops a read before its client gives up on it, and a read abandoned anyway keeps its turn for a second while ClickHouse cancels it on the closed connection, so a turn covers the query's whole life): every read that scans or merges a time range rather than a few runs by id, namely run queries (the runs table, full-text search, LangSmith's `/runs/query`), trace queries, changed runs (rule ticks), project statistics, totals and feedback statistics, threads, and experiment aggregates and comparisons | 4 GiB, `4` |
 | `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write. The archive's group commit uses the same bytes and interval, so a request waits about as long for both | `100000`, 8 MiB, `250` |
 | `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503); the trace writer and the archive writer each have a budget of this size | 256 MiB |
 | `ORRERY_WRITER_CONCURRENCY` | Inserts (and archive segment writes) running at once ([benchmarks](benchmarks.md)) | `8` |
@@ -364,6 +364,8 @@ come before or after them:
   no imported row yet or whose price changed, in one transaction
   ([data model 9](contracts/data-model.md#9-tokens-and-cost)). It prints
   how many models it read, skipped and added.
+- `orrery admin erase-workspace --workspace <id> --yes` erases a workspace
+  ([data model 4.4](contracts/data-model.md#44-personal-data)).
 - `orrery replay [--workspace <id>]... [--allow-existing]` rebuilds the
   trace store from the raw event archive into the ClickHouse database
   `--clickhouse-database` names (created and migrated), with the
@@ -389,6 +391,10 @@ it for ever) and serves at most 16,384 connections at once.
 An answer given before a request's body was read to its end, as a refusal on
 the headers is, says `Connection: close`: the connection cannot take another
 request until that body is gone, so a client is told, not left to find out.
+The same 10 s limit applies while an HTTP/1 connection waits for its next
+request, so an idle connection closes at 10 s. An answer on a connection
+that stays open announces it: `Keep-Alive: timeout=9`, a second below the
+limit and derived from it. An HTTP/2 answer carries no such header.
 
 On SIGTERM or Ctrl-C a supervised local worker is stopped first, within
 a third of `ORRERY_SHUTDOWN_TIMEOUT_MS`, while the servers still serve
@@ -542,6 +548,7 @@ sequenceDiagram
     participant C as ClickHouse
     O->>I: ExportTraceServiceRequest (protobuf or JSON, gzip)
     I->>I: authenticate, resolve project from header or resource attribute
+    I->>I: remove identity attributes (the workspace's effective set, ADR 0034)
     I->>I: map each span to one run event (ids, times, status, kind, links)
     I->>I: normalize gen_ai.*, OpenInference, langsmith.* and langfuse.* attributes
     I->>B: offload large fields
@@ -561,6 +568,10 @@ sequenceDiagram
   (`application/json`), any other type is 415; `Content-Encoding` gzip or
   zstd (others 415); gRPC messages may be compressed with gzip or zstd
   (`grpc-encoding`; others `UNIMPLEMENTED`).
+- Identity attributes (`user.email` and the other keys of
+  `docs/contracts/identity-attributes-v1.json`, adjusted per workspace) are
+  removed before mapping, and the removed keys are recorded per archive record
+  ([data model 4.4](contracts/data-model.md#44-personal-data)).
 - Auth: `x-api-key` (what the LangSmith OTel exporter sends, empty without
   a key) or `Authorization: Bearer` (common for OTel exporters and
   Collectors), on both OTLP paths and as gRPC metadata. The workspace
@@ -1019,8 +1030,8 @@ tracking), and no reviewed vendor documents doing it.
 
 Every raw ingested request (LangSmith JSON or multipart body, OTLP protobuf or
 JSON), and every other write that reaches ClickHouse (feedback writes and
-deletes through either API, annotation-queue submissions, run and project
-deletions as tombstones), is archived append-only in the blob store **before**
+deletes through either API, annotation-queue submissions), is archived append-only in the blob
+store **before**
 it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archive)).
 
 - Segments are written by the group commit:
@@ -1034,8 +1045,9 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   answer 429/503.
 - **Durability.** Each segment is written once, under a fresh UUIDv7 key,
   with one atomic put (a staged file renamed into place and fsynced on the
-  local filesystem, one PUT on S3), so it is never partially visible and
-  never overwritten. A crash loses only records that were not
+  local filesystem, one PUT on S3), so it is never partially visible; only
+  the offline scrub replaces a segment ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md)),
+  after decoding and comparing both versions. A crash loses only records that were not
   acknowledged, which the clients retry; shutdown writes every queued
   record first.
 - A segment is a zstd-compressed sequence of length-prefixed records. Each
@@ -1048,18 +1060,24 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   decoding, placement, pricing, offload and writes, with the request id,
   receive time and `seq` block of its envelope, and without archiving it
   again; a create answered 409 when received is dropped again, and
-  updates still waiting for their run's project are resolved at the end.
+  updates waiting for their run's project are resolved by receive time.
   So replay reproduces identical events, feedback rows (stamped with the
   request's receive time and `seq`) and costs (prices as of the receive
   time): rebuilding ClickHouse, backfilling a new schema, or loading a
   different engine all use this path. Tested end to end: requests of both
   protocols ingested over HTTP, replayed into a fresh database, read back
   equal field for field. Feedback changes of either API replay to the
-  same rows; records of protocols not built yet (deletion tombstones)
-  are skipped and counted. Projects are
-  resolved through the metadata store as it is at replay time, so a
-  project renamed or deleted since gets the name's current project (a
-  new one, for a deleted name). Replay runs sequentially (about 70
+  same rows; deletions are tombstones outside the archive
+  (`tombstones/v1/`), read before a replay (ADR 0034): a replay drops the
+  operations of tombstoned traces. Projects are resolved through the metadata store
+  as it is at replay time, read-only: a record naming a project deleted since
+  is refused, with every update of a run whose create was refused, and a
+  name no project held by then drops its operation
+  ([data model 8.4](contracts/data-model.md#84-raw-event-archive)). A replay is in
+  place (`--allow-existing`: each record removes exactly its recorded
+  `redacted_keys`, so rows do not change) or into fresh tables (the default:
+  each record also loses the current effective redaction set, and payloads
+  go under `replays/{replay_id}/`). Replay runs sequentially (about 70
   records a second on the dev archive, each record its own insert);
   parallel replay per workspace is a later optimization.
 - Retried requests are archived again under a new `request_id`; their events
@@ -1071,11 +1089,13 @@ needed for SaaS.
 
 ### 6.7 Threads
 
-A thread is the set of root runs in a project that share a `thread_id`
-([section 6.3](#63-derived-fields)). The threads view groups root runs by
-`thread_id`: first and last activity, turn count, total tokens and cost, error
-count, and feedback. Threads need no separate table; the query groups the
-merged `runs` state.
+A thread is the set of turns in a project that share a `thread_id`
+([section 6.3](#63-derived-fields)): its root runs and the heads of its rootless
+traces ([data model 7](contracts/data-model.md#7-threads)). The threads view
+groups turns by `thread_id`: first and last activity, turn count, total tokens
+and cost, error count, and feedback. Threads need no separate table; the query
+groups the merged `runs` state, and rootless turns come from reading those
+traces whole.
 
 ### 6.8 Feedback
 
@@ -1238,6 +1258,15 @@ API-key mode has no such gate, so its links never use the request's authority
   same reason). The stored hash is compared in constant time, before
   revocation and expiry are looked at, so a caller without the secret
   learns nothing about the key.
+- **Key roles** ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md)):
+  a key is a `member` (the default) or an `admin`. Destructive operations
+  need an admin principal: an `admin` key or the local user. Any key of a
+  workspace creates and revokes member keys; only an admin principal creates
+  or revokes an admin key, so a member key cannot raise itself. Job keys are
+  never admins and manage no keys. Keys created before roles existed are
+  members. The key `ORRERY_BOOTSTRAP_API_KEY` registers when it creates the
+  first tenant is an admin, and so is a key from `orrery admin
+  create-api-key --key-role admin`.
 - **Key lookups are cached** per process by prefix for 10 seconds (records
   only, never presented keys, so a wrong secret is still refused), keeping
   Postgres off the ingest hot path. The process that revokes a key (or
@@ -1374,7 +1403,10 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   retires a workspace's wrapped DEKs, so no secret stored under them can
   be decrypted again with any master key; the credentials stay, unusable
   (the proxy answers 422) until their secret is stored again, under a new
-  DEK. Deleting a workspace deletes its keys and credentials with it.
+  DEK. Deleting a workspace deletes its keys and credentials with it. A shred
+  also writes a tombstone before it is acknowledged, and the worker's reconcile
+  re-shreds keys created before it after a restore, never later ones
+  ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md)).
 - **As built** (`orrery_core::crypto`, `orrery-meta`'s
   `ProviderCredentials`): RustCrypto `aes-gcm` with zeroized key
   schedules for both layers; the workspace's DEK is created with its first
@@ -1405,6 +1437,11 @@ Canonical payload representation follows
 [ADR 0024](adr/0024-lossless-json-number-tokens.md): structural JSON normalization
 preserves every valid numeric token. Mapping version 2 uses this policy;
 historical version 1 replay retains its original number conversion.
+[ADR 0036](adr/0036-number-fidelity-by-store.md) states the rule by store:
+customer JSON held as text keeps its tokens on every read, an OTLP double is
+its shortest round-trip text, a reported OTLP cost keeps its source number
+from mapping 6, jsonb holds nearest binary64 values, and derived text is
+lexical.
 
 ## 9. Job queue, rate limiting and fairness
 
@@ -1412,17 +1449,38 @@ Terminal-job detail is retained for 30 days by default. Thereafter a bounded
 hourly compactor may remove it: detail lookup returns 404 and manual retry 409,
 while a compact receipt preserves the workspace-scoped idempotency key, original
 job ID, outcome, aggregate usage and immutable provenance until workspace erasure.
-Re-enqueue returns that identity without execution. Active leases and running
-experiment dependencies are never compacted. See
-[ADR 0023](adr/0023-terminal-job-retention.md) for cutoff, pin and rollout rules.
+Re-enqueue returns that identity without execution. Active jobs are never
+compacted. A job of an experiment runner becomes eligible only once that runner
+is no longer running and its own `finished_at` is also before the cutoff, so an
+experiment that outlives the retention period keeps its failures retryable for a
+full retention period after it ends. The horizon bounds job detail only. See
+[ADR 0023](adr/0023-terminal-job-retention.md) and
+[ADR 0033](adr/0033-compact-terminal-jobs-by-default.md) for cutoff, pin and
+rollout rules.
 `ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
-`ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
-enable it only after all enqueueing processes understand receipts. Each hourly
-worker/all run compacts passes of at most 500 rows until the backlog is cleared
-or 30 minutes are spent; a backlog that outgrows that extends actual retention
-and shows in `queue_compaction_backlog`.
+`ORRERY_JOB_COMPACTION_ENABLED` defaults to false until the gates of ADR 0033
+pass and S-06 has run; neither the 30M-row runs, the remedies a failed gate
+calls for, nor the S-06 driver exist yet
+([benchmarks](benchmarks.md#seeded-retention-horizon-2026-11-07)). Setting
+it true compacts at boot and removes detail past the horizon for good; false
+holds compaction per process, so a hold is set on every `worker` and `all`
+process before boot. One process
+at a time runs compaction: the worker/all process that takes a Postgres advisory
+lock keeps it between its hourly runs and runs them while it lives, and the
+others skip theirs, so apart from a handover compaction takes at most 30
+minutes of each hour however many processes run. A leader that loses the lock's connection takes the lock
+again or stops leading. A run compacts passes
+of at most 500 rows until a pass finds fewer, compacts none, or 30 minutes are
+spent. A job that cannot be compacted is skipped and logged, so it cannot hold
+back the jobs after it, and the run ends as `error`. A backlog that outgrows
+the 30 minutes extends actual retention and shows in
+`queue_compaction_backlog`. Every run logs its outcome, cutoff, rows compacted,
+duration and remaining backlog, and counts in `queue_compaction_runs_total`; a
+held run (compaction disabled) still samples the backlog, so a hold or a failure
+never reads as an empty queue (section 15). Startup logs the retention period
+and whether compaction is enabled.
 
-Dependency deletion follows the sixteen outcomes in
+Dependency deletion follows the eighteen outcomes in
 [data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
 and [ADR 0022](adr/0022-dependency-deletion-fences.md). Postgres fences new
 admission and makes queued cancellation durable before deletion is acknowledged;
@@ -1782,8 +1840,12 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
 | Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
 
-**Open question:** per-workspace retention (ClickHouse TTL cannot vary per
-tenant directly; options are retention-class partitions or lightweight deletes,
+Trace deletion and redaction ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md))
+reuse a fence and tombstones and remove physical data in a background pass;
+retention stays a separate decision and must reuse this path.
+
+**Open question:** per-workspace retention (it must reuse the deletion path and
+keep tombstones, ADR 0034; ClickHouse TTL cannot vary per tenant directly; options are retention-class partitions or lightweight deletes,
 plus blob lifecycle rules).
 
 ## 15. Self-observability
@@ -1840,7 +1902,7 @@ plus blob lifecycle rules).
     `writer_buffered_bytes` for the group commit;
   - archive and blob store: `archive_segments_total{outcome}`,
     `archive_group_records`, `archive_segment_bytes`,
-    `archive_segment_duration_seconds`, `archive_buffered_bytes`,
+    `archive_segment_duration_seconds`, `archive_buffered_bytes`, `archive_scrub_failed_total`, `archive_scrubbed_total`,
     `blob_operations_total{operation, outcome}`,
     `blob_operation_duration_seconds{operation}`,
     `blob_orphans_deleted_total{kind}` (`run_attachment`, `example`: blobs
@@ -1856,8 +1918,15 @@ plus blob lifecycle rules).
     `queue_jobs{kind, status}` (queued and leased jobs, sampled every
     15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
     this version knows, else `other`; `queue_compaction_backlog` (terminal jobs
-    past the retention horizon left after the last compactor run, counted up
-    to one million);
+    past the retention horizon left after this process's last compactor run,
+    failed and held runs included, counted up to one million; 0 in a process
+    that does not run it, so take the maximum across processes),
+    `queue_jobs_compacted_total`, `queue_compaction_runs_total{outcome}`
+    (`ok`: nothing eligible left before the run's cutoff; `partial`: the
+    budget ran out or the rows left were locked; `error`; `held`: compaction
+    disabled) and `queue_compaction_last_success_timestamp_seconds` (Unix
+    time of this process's last `ok` run; its age, with `error` runs, carries
+    the alert when Postgres is down);
   - outbound LLM calls: `llm_calls_total{caller, outcome}` (`caller`
     `proxy` or `credential_test`; `outcome` `ok`,
     `provider_rate_limited`, `provider_error`, `provider_rejected`,
@@ -1912,7 +1981,9 @@ plus blob lifecycle rules).
   received longer ago than the project's heartbeat TTL has status `zombie`
   (server receive time, so producer clock skew does not matter). Runs that never
   heartbeat stay `pending`, so ordinary long runs are not flagged. The `worker`
-  role can later emit notifications for new zombies.
+  role can later emit notifications for new zombies. `root_state` is a
+  trace-level delivery fact, not a run status: a run that never heartbeats
+  stays `pending`, whatever its trace's `root_state`.
 - **Cross-process traces:** storage is keyed by `trace_id`, and ingest never
   assumes that a trace arrives in one request or from one process. Children may
   arrive before parents; the trace view shows them under a placeholder until

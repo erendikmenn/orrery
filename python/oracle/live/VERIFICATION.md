@@ -313,3 +313,31 @@ The mutants and their runner are not committed. The mutant audits used the audit
 sample function without its clean-tree gate, since a mutant binary is not the committed
 build. gRPC, S3, cost on `ai.*` spans and replay under a recorded earlier rules version
 were not run.
+
+# Live verification record — 2026-11-07, decision DS-12
+
+On `campaign/decisions` at 54a291c, a clean tree, with the binary built there. The
+dataset machine now sends `["base"]` and `["train", "base"]`, which shifts its random
+stream, so its pinned seeds were run again.
+
+| Machine | Seed | Requested | Passed | Requests | Checks | Accepted writes naming `base` |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| dataset | 20261029 | 500 × 12 | 500 | 98,616 | 315,228 | 1,388 of 3,431 |
+| dataset | 11 | 12 × 8 | 12 | 1,290 | 3,926 | 21 of 56 |
+
+The run does not count the last column. A script outside the repository replayed
+each seed's plans through `DatasetMachine.step` with no server and counted every
+create and update that carried splits, attachment writes included. Its coverage
+counters equal each run's `summary.json`, so it took the run's branches. The
+duplicates refused with 409 also named splits and are not in the column: 290 of
+742 named `base` at seed 20261029, and 6 of 16 at seed 11.
+
+The lockstep `run` was not repeated: its generator has no datasets, so seed 20261029
+of the record above still stands. The audit of this machine, which checks the
+archive, SQL rows, metrics and replay, did not run. `validate_schema` stopped it
+because `schema.json` pins 24 Postgres migrations and the branch has 28. DS-12 adds
+none, so the pin was already behind, and capturing it is a separate review.
+
+This branch predates `deploy/ports.toml`, so lane 7 in `stack.py` is 47000, inside
+Linux's ephemeral range. A launcher outside the repository set `BASE` to 27000 for
+these runs and changed nothing else: the project was `orrery-w7`.

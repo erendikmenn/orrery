@@ -21,6 +21,7 @@ model = importlib.import_module("tools.registry.model")
 storage = importlib.import_module("tools.registry.storage")
 matrix = importlib.import_module("tools.registry.matrix")
 cli = importlib.import_module("tools.registry.__main__")
+families = importlib.import_module("tools.registry.families")
 REPO = PYTHON.parent
 
 
@@ -271,10 +272,11 @@ def test_active_chaos_needs_a_numeric_recovery_deadline() -> None:
 def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> None:
     data = storage.read_registry(REPO / "tests/registry")
     model.validate(data)
-    assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 409, "P1": 289, "P2": 34}
+    assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 415, "P1": 304, "P2": 34}
     sources = [s for row in data["rows"] for s in row["sources"]]
     assert Counter(s["id"].split(":")[0] for s in sources) == {
-        "AC": 753,
+        "AC": 774,
+        "DEC": 1,
         "IO": 184,
         "SC": 342,
         "SEC": 78,
@@ -290,18 +292,18 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
     assert cli.main(["report", "--output", str(tmp_path)]) == 0
     report = json.loads((tmp_path / "matrix.json").read_text())
     assert report["counts"] == {
-        "criteria": 732,
-        "source_rows": 1528,
-        "registry_rows": 1484,
-        "distinct_behaviours": 1319,
+        "criteria": 753,
+        "source_rows": 1550,
+        "registry_rows": 1506,
+        "distinct_behaviours": 1341,
         "conformance": 111,
         "volume": 40,
         "excluded": 14,
         "establishes": 23,
         "passing_behaviours": 0,
     }
-    assert len(report["uncovered"]["P0"]) == 409
-    assert len(report["uncovered"]["P1"]) == 289
+    assert len(report["uncovered"]["P0"]) == 415
+    assert len(report["uncovered"]["P1"]) == 304
     assert report["counts"]["passing_behaviours"] == 0
     assert (tmp_path / "summary.md").is_file()
     before = (tmp_path / "matrix.json").read_bytes()
@@ -386,7 +388,7 @@ def test_split_dedup_roundtrip_and_deterministic_serialization(tmp_path: Path) -
     storage.write_dedup(tmp_path, data)
     assert storage.read_dedup(tmp_path) == data
     assert len(data["groups"]) == 28
-    assert len(data["amendments"]) == 3
+    assert len(data["amendments"]) == 15
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     data["groups"].reverse()
     storage.write_dedup(tmp_path, data)
@@ -609,3 +611,104 @@ def test_named_scenario_records_are_refused_when_they_claim_too_much(
     storage.write_records(path, [record])
     with pytest.raises(ValueError, match=message):
         scenarios.read_scenarios(path, [scenario_row("LS-01")], {"t"})
+
+
+def family_files(tmp_path: Path) -> tuple[Path, Path]:
+    contract = tmp_path / "contract.md"
+    contract.write_text(
+        "### Other\n\n| 9 Not this | x |\n\n### Fences\n\n"
+        "| F-DEL | Required outcome |\n| --- | --- |\n"
+        "| 1 Project → rule | A. |\n| 2 Dataset → rule | B. |\n\n### Next\n\n| 3 No | x |\n"
+    )
+    family = tmp_path / "f.toml"
+    family.write_text(
+        """schema_version = 1
+family = "F"
+contract = "contract.md"
+heading = "### Fences"
+kill_points = ["kill"]
+
+[[row]]
+row = 1
+name = "Project → rule"
+tests = ["one"]
+orders = ["race"]
+
+[[row]]
+row = 2
+name = "Dataset → rule"
+tests = ["two"]
+orders = []
+"""
+    )
+    return contract, family
+
+
+def test_a_family_matches_its_contract_table_and_the_inventory(tmp_path: Path) -> None:
+    _, family = family_files(tmp_path)
+    known = {"one", "two", "race", "kill"}
+    assert families.validate_family(family, known, tmp_path) == {
+        "family": "F",
+        "rows": 2,
+        "rows_with_both_orders": 1,
+        "kill_points": 1,
+        "tests": 4,
+    }
+    assert families.validate_families(tmp_path, known, tmp_path)[0]["family"] == "F"
+    assert "| F | 2 | 1 | 1 |" in families.markdown(
+        families.validate_families(tmp_path, known, tmp_path)
+    )
+
+
+def test_a_contract_row_without_a_family_row_fails(tmp_path: Path) -> None:
+    contract, family = family_files(tmp_path)
+    known = {"one", "two", "race", "kill"}
+    contract.write_text(
+        contract.read_text().replace("\n\n### Next", "\n| 4 New | C. |\n\n### Next")
+    )
+    with pytest.raises(ValueError, match="differs from its contract table"):
+        families.validate_family(family, known, tmp_path)
+
+
+def test_a_renamed_row_or_an_unknown_test_fails(tmp_path: Path) -> None:
+    _, family = family_files(tmp_path)
+    with pytest.raises(ValueError, match="names unknown tests"):
+        families.validate_family(family, {"one", "two", "race"}, tmp_path)
+    family.write_text(family.read_text().replace('name = "Dataset → rule"', 'name = "Other"'))
+    with pytest.raises(ValueError, match="differs from its contract table"):
+        families.validate_family(family, {"one", "two", "race", "kill"}, tmp_path)
+
+
+def test_a_family_needs_a_test_for_every_row(tmp_path: Path) -> None:
+    _, family = family_files(tmp_path)
+    family.write_text(family.read_text().replace('tests = ["two"]', "tests = []"))
+    with pytest.raises(ValueError, match="family tests"):
+        families.validate_family(family, {"one", "race", "kill"}, tmp_path)
+
+
+def test_the_committed_f_del_family_covers_every_row_of_the_contract() -> None:
+    table = families.contract_rows(
+        REPO / "docs/contracts/data-model.md", "### 12.1 Deletion fences and retained history"
+    )
+    assert sorted(table) == list(range(1, 27))
+
+
+def test_readme_states_the_counts_of_the_rows() -> None:
+    """Prose counts sit outside the checked meta counts, so they are read here."""
+    rows = [
+        json.loads(line)
+        for runner in ("cargo", "pytest", "node", "vitest")
+        for line in (REPO / f"tests/registry/existing-tests/{runner}.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    runners = Counter(row["runner"] for row in rows)
+    empty = sum(not row["assertions"] for row in rows)
+    text = " ".join((REPO / "tests/registry/README.md").read_text().split())
+    for stated in (
+        f"records **{len(rows):,}** runner-discovered cases",
+        f"{runners['cargo']:,} Rust, {runners['pytest']:,} pytest",
+        f"{runners['node']} Node e2e and {runners['vitest']} UI tests",
+        f"maps {len(rows) - empty:,} tests and retains {empty:,} with empty mappings",
+    ):
+        assert stated in text

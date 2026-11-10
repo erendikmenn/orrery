@@ -119,8 +119,21 @@ class AnnotationQueueMachine:
         size = c.request("GET", f"/langsmith/annotation-queues/{self.queue}/size")
         c.check("SDK pending size", model.counts(time.time())["pending"], size["size"], 7)
 
+    def check_project_deletion(self) -> None:
+        """Every item of this sequence targets its project: deleting it empties the queue."""
+        c, model = self.c, self.model
+        base = "/api/v1/annotation-queues/" + self.queue
+        c.request("DELETE", "/api/v1/projects/" + c.project, status=204)
+        model.delete_project(set(self.items))
+        actual = c.request("GET", base)
+        c.check("deleted project progress", model.counts(time.time()), actual["item_counts"])
+        size = c.request("GET", f"/langsmith/annotation-queues/{self.queue}/size")
+        c.check("deleted project SDK size", 0, size["size"], 7)
+        c.hit("project-deleted-items")
+
     def cleanup(self) -> None:
         if self.queue:
+            self.check_project_deletion()
             self.c.request("DELETE", "/api/v1/annotation-queues/" + self.queue, status=204)
             self.c.request("DELETE", "/api/v1/feedback-configs/quality", status=204)
 

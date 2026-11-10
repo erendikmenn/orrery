@@ -34,7 +34,7 @@ use crate::error::StorageError;
 /// nearly every row, so the rest is rarely compared, and `UUIDToNum` sorts
 /// like the text form without building it: sorting every run in range by
 /// stringified ids made filters over token rollups twice as slow.
-const SELECTION_ORDER: &str = "trace_id, run_id, has_start DESC, last_received_at DESC, \
+pub(super) const SELECTION_ORDER: &str = "trace_id, run_id, has_start DESC, last_received_at DESC, \
     UUIDToNum(project_id), start_time";
 
 /// The own usage of every run of the traces `traces` names (a SQL set:

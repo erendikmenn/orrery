@@ -92,6 +92,9 @@ pub struct Backfill {
     pub started_at: Timestamp,
     /// When it finished.
     pub finished_at: Option<Timestamp>,
+    /// Why it stopped short of its range: `target_deleted`. `None` for a
+    /// backfill that is running or scanned its whole range.
+    pub stop_reason: Option<String>,
 }
 
 /// A stored rule.
@@ -204,6 +207,7 @@ struct RuleRow {
     backfill_jobs_enqueued: i64,
     backfill_started_at: Option<DateTime<Utc>>,
     backfill_finished_at: Option<DateTime<Utc>>,
+    backfill_stop_reason: Option<String>,
     last_tick_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
     last_error_at: Option<DateTime<Utc>>,
@@ -220,7 +224,7 @@ macro_rules! rule_columns {
          watermark_run_id, settle_watermark, settle_start_time, settle_run_id, backfill_from, \
          backfill_to, backfill_status, backfill_project_id, backfill_cursor, \
          backfill_runs_scanned, backfill_jobs_enqueued, backfill_started_at, \
-         backfill_finished_at, last_tick_at, last_error, last_error_at, runs_scanned, \
+         backfill_finished_at, backfill_stop_reason, last_tick_at, last_error, last_error_at, runs_scanned, \
          jobs_enqueued, created_at, updated_at"
     };
 }
@@ -281,6 +285,7 @@ impl TryFrom<RuleRow> for Rule {
                 jobs_enqueued: count(row.backfill_jobs_enqueued),
                 started_at: timestamp(started),
                 finished_at: optional_timestamp(row.backfill_finished_at),
+                stop_reason: row.backfill_stop_reason,
             }),
             _ => None,
         };
@@ -543,7 +548,10 @@ impl<'a> EvaluatorRules<'a> {
     }
 
     /// Starts a backfill of rule `id` over `[from, to)`, replacing an
-    /// unfinished one; `None` when there is no such rule.
+    /// unfinished one; `None` when there is no such rule. The
+    /// `rule_backfill_fence` trigger clears the previous stop reason, and
+    /// fails with [`RULE_PROJECT_CONSTRAINT`] or
+    /// [`RULE_DATASET_CONSTRAINT`] when the rule's target is deleted.
     pub async fn start_backfill(
         &self,
         scope: &WorkspaceScope,

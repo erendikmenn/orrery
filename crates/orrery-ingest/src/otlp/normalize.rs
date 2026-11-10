@@ -28,6 +28,7 @@ use super::metadata;
 use super::proto::{
     self, ExportTraceServiceRequest, InstrumentationScope, Resource, STATUS_CODE_ERROR, Span,
 };
+use super::redact::{Redactions, SpanRedaction};
 use super::value::{Attributes, to_object};
 use crate::error::RejectReason;
 use crate::json::canonical;
@@ -126,16 +127,48 @@ impl RejectedSpan {
     }
 }
 
+/// Every attribute name the mapping reads for routing, example links,
+/// model, provider and usage: the `reserved` list of
+/// `docs/contracts/identity-attributes-v1.json` must equal these.
+#[cfg(test)]
+pub(super) fn reserved_mapping_names() -> std::collections::BTreeSet<&'static str> {
+    use orrery_core::usage::otel_names as usage;
+    let mut names: Vec<&'static str> = Vec::new();
+    names.extend_from_slice(&[SESSION_ID_ATTRIBUTE, SESSION_NAME_ATTRIBUTE]);
+    names.extend_from_slice(RESOURCE_PROJECT_ATTRIBUTES);
+    names.extend_from_slice(EXAMPLE_ATTRIBUTES);
+    names.extend_from_slice(MODEL_ATTRIBUTES);
+    names.extend_from_slice(AI_SDK_MODEL_ATTRIBUTES);
+    names.extend_from_slice(PROVIDER_ATTRIBUTES);
+    names.extend_from_slice(AI_SDK_PROVIDER_ATTRIBUTES);
+    names.extend_from_slice(&usage::INPUT_TOKENS);
+    names.extend_from_slice(&usage::OUTPUT_TOKENS);
+    names.extend_from_slice(&usage::TOTAL_TOKENS);
+    names.extend_from_slice(&usage::CACHE_READ_TOKENS);
+    names.extend_from_slice(&usage::CACHE_WRITE_TOKENS);
+    names.extend_from_slice(&usage::AUDIO_INPUT_TOKENS);
+    names.extend_from_slice(&usage::REASONING_TOKENS);
+    names.extend_from_slice(&usage::AUDIO_OUTPUT_TOKENS);
+    names.extend_from_slice(&usage::INPUT_COST);
+    names.extend_from_slice(&usage::OUTPUT_COST);
+    names.extend_from_slice(&usage::TOTAL_COST);
+    names.push(usage::LANGFUSE_USAGE);
+    names.push(usage::LANGFUSE_COST);
+    names.into_iter().collect()
+}
+
 /// What every span of a resource shares.
 struct ResourceContext {
     attributes: Map<String, Json>,
     truncated: Vec<String>,
+    /// The keys redaction removed.
+    redacted: Vec<String>,
     dropped: u32,
     project: Result<Option<String>, RejectedSpan>,
 }
 
 impl ResourceContext {
-    fn new(resource: Option<&Resource>) -> Self {
+    fn new(resource: Option<&Resource>, redacted: Vec<String>) -> Self {
         let pairs = resource.map_or(&[][..], |r| r.attributes.as_slice());
         let lookup = Attributes::new(pairs);
         let project = RESOURCE_PROJECT_ATTRIBUTES
@@ -150,6 +183,7 @@ impl ResourceContext {
         Self {
             attributes,
             truncated,
+            redacted,
             dropped: resource.map_or(0, |r| r.dropped_attributes_count),
             project,
         }
@@ -160,10 +194,12 @@ impl ResourceContext {
 struct ScopeContext {
     json: Map<String, Json>,
     truncated: Vec<String>,
+    /// The keys redaction removed.
+    redacted: Vec<String>,
 }
 
 impl ScopeContext {
-    fn new(scope: Option<&InstrumentationScope>) -> Self {
+    fn new(scope: Option<&InstrumentationScope>, redacted: Vec<String>) -> Self {
         let mut json = Map::new();
         let mut truncated = Vec::new();
         if let Some(scope) = scope {
@@ -187,19 +223,36 @@ impl ScopeContext {
                 );
             }
         }
-        Self { json, truncated }
+        Self {
+            json,
+            truncated,
+            redacted,
+        }
     }
 }
 
 /// Every span of `request`, in order, as a run event or a rejection.
 pub fn normalize(request: &ExportTraceServiceRequest) -> Vec<Result<NormalizedSpan, RejectedSpan>> {
+    normalize_redacted(request, &Redactions::default())
+}
+
+/// Like [`normalize`], for a request [`redact`](super::redact::redact)
+/// already ran on: each span lists what was removed under
+/// `attributes.redacted`.
+pub fn normalize_redacted(
+    request: &ExportTraceServiceRequest,
+    redactions: &Redactions,
+) -> Vec<Result<NormalizedSpan, RejectedSpan>> {
     let mut spans = Vec::new();
-    for group in &request.resource_spans {
-        let resource = ResourceContext::new(group.resource.as_ref());
-        for scope_spans in &group.scope_spans {
-            let scope = ScopeContext::new(scope_spans.scope.as_ref());
-            for span in &scope_spans.spans {
-                spans.push(normalize_span(span, &resource, &scope));
+    for (g, group) in request.resource_spans.iter().enumerate() {
+        let resource_keys = redactions.at(g, 0, 0).0.unwrap_or_default().to_vec();
+        let resource = ResourceContext::new(group.resource.as_ref(), resource_keys);
+        for (s, scope_spans) in group.scope_spans.iter().enumerate() {
+            let scope_keys = redactions.at(g, s, 0).1.unwrap_or_default().to_vec();
+            let scope = ScopeContext::new(scope_spans.scope.as_ref(), scope_keys);
+            for (i, span) in scope_spans.spans.iter().enumerate() {
+                let redacted = redactions.at(g, s, i).2.cloned().unwrap_or_default();
+                spans.push(normalize_span(span, &resource, &scope, &redacted));
             }
         }
     }
@@ -325,7 +378,12 @@ fn span_kind(kind: i32) -> Json {
 
 /// The `attributes` column: the raw span, resource and scope attributes
 /// and what else the span carries that no field holds.
-fn raw_attributes(span: &Span, resource: &ResourceContext, scope: &ScopeContext) -> String {
+fn raw_attributes(
+    span: &Span,
+    resource: &ResourceContext,
+    scope: &ScopeContext,
+    redacted: &SpanRedaction,
+) -> String {
     let mut object = Map::new();
     let mut span_attributes = to_object(&span.attributes);
     let span_truncated = truncate_object(&mut span_attributes);
@@ -401,6 +459,24 @@ fn raw_attributes(span: &Span, resource: &ResourceContext, scope: &ScopeContext)
     }
     if !truncated.is_empty() {
         object.insert("truncated".to_owned(), Json::Object(truncated));
+    }
+    let mut listed = Map::new();
+    for (section, keys) in [
+        ("span", &redacted.span),
+        ("resource", &resource.redacted),
+        ("scope", &scope.redacted),
+        ("events", &redacted.events),
+        ("links", &redacted.links),
+    ] {
+        if !keys.is_empty() {
+            listed.insert(
+                section.to_owned(),
+                Json::Array(keys.iter().cloned().map(Json::String).collect()),
+            );
+        }
+    }
+    if !listed.is_empty() {
+        object.insert("redacted".to_owned(), Json::Object(listed));
     }
     canonical(&Json::Object(object))
 }
@@ -614,6 +690,7 @@ fn span_usage(attributes: &Attributes, ai_sdk_embedding: bool) -> ExtractedUsage
             _ => attributes.get(name),
         },
         crate::json::count_policy(),
+        crate::json::cost_policy(),
     )
 }
 
@@ -621,6 +698,7 @@ fn normalize_span(
     span: &Span,
     resource: &ResourceContext,
     scope: &ScopeContext,
+    redacted: &SpanRedaction,
 ) -> Result<NormalizedSpan, RejectedSpan> {
     let (trace_id, run_id, parent_run_id) = ids(span)?;
     let attributes = Attributes::new(&span.attributes);
@@ -704,7 +782,7 @@ fn normalize_span(
         tokens: usage.tokens,
         cost: usage.cost,
         usage_details: usage.details.as_ref().map(canonical),
-        attributes: Some(raw_attributes(span, resource, scope)),
+        attributes: Some(raw_attributes(span, resource, scope, redacted)),
         links: links_json(span),
     };
     Ok(NormalizedSpan {

@@ -21,6 +21,9 @@
 //!   another request until that body is gone, drops it only if it has
 //!   arrived, and closes otherwise, after an answer that promised nothing
 //!   of the kind. A pooled client would lose its next request to that.
+//! - An HTTP/1 connection that stays open waits for the next request under
+//!   the same header deadline, so an idle connection closes at it. The answer
+//!   says so: `Keep-Alive: timeout=<seconds>`, a second below the deadline.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -32,7 +35,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderValue, Version, header};
+use axum::http::{HeaderName, HeaderValue, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use bytes::Bytes;
@@ -64,6 +67,9 @@ impl Default for ServeLimits {
         }
     }
 }
+
+/// `Keep-Alive`, which `http` has no constant for.
+const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
 
 /// A request body that records when it has been read to its end.
 struct WatchedBody {
@@ -119,6 +125,49 @@ async fn announce_close(request: Request, next: Next) -> Response {
     response
 }
 
+/// Whether `request` may leave its connection open on HTTP/1, by what
+/// it declared: 1.1 unless it says `close`, 1.0 only if it says `keep-alive`.
+fn stays_open(request: &Request) -> bool {
+    let says = |token: &str| {
+        request
+            .headers()
+            .get_all(header::CONNECTION)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|part| part.trim().eq_ignore_ascii_case(token))
+    };
+    match request.version() {
+        Version::HTTP_11 => !says("close"),
+        Version::HTTP_10 => says("keep-alive"),
+        _ => false,
+    }
+}
+
+/// The `Keep-Alive` value of `limit`: a second below it, so a client that
+/// honours the hint never sends a request onto a connection the server is
+/// closing. Zero under a second: the client is not to reuse the connection.
+fn keep_alive_hint(limit: Duration) -> HeaderValue {
+    let seconds = limit.as_secs().saturating_sub(1);
+    HeaderValue::from_str(&format!("timeout={seconds}"))
+        .unwrap_or(HeaderValue::from_static("timeout=0"))
+}
+
+/// Answers `Keep-Alive: timeout=<seconds>` on an HTTP/1 connection that
+/// stays open, so the connection's idle close is announced. HTTP/2 has no
+/// such header, and closing an answer says `Connection: close` instead.
+async fn announce_keep_alive(hint: HeaderValue, request: Request, next: Next) -> Response {
+    let open = stays_open(&request);
+    let mut response = next.run(request).await;
+    if open
+        && !response.status().is_informational()
+        && !response.headers().contains_key(header::CONNECTION)
+    {
+        response.headers_mut().insert(KEEP_ALIVE, hint);
+    }
+    response
+}
+
 /// Serves `router` on `listener` until `shutdown` resolves, then lets the
 /// requests in flight finish for at most `limits.drain`.
 pub async fn serve<F>(
@@ -130,7 +179,12 @@ pub async fn serve<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let router = router.layer(middleware::from_fn(announce_close));
+    let hint = keep_alive_hint(limits.header_read_timeout);
+    let router = router
+        .layer(middleware::from_fn(announce_close))
+        .layer(middleware::from_fn(move |request, next| {
+            announce_keep_alive(hint.clone(), request, next)
+        }));
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -252,6 +306,107 @@ mod tests {
         }
     }
 
+    // `Keep-Alive` is a connection header: hyper strips it from an HTTP/2
+    // answer with a warning each time, so only the layer shows it is absent.
+    #[tokio::test]
+    async fn keep_alive_is_announced_on_an_http_1_connection_that_stays_open() {
+        use tower::ServiceExt as _;
+
+        let hint = HeaderValue::from_static("timeout=9");
+        let router = Router::new()
+            .route("/ok", get(|| async { "ok" }))
+            .route("/refused", post(|| async { StatusCode::UNAUTHORIZED }))
+            .layer(middleware::from_fn(announce_close))
+            .layer(middleware::from_fn(move |request, next| {
+                announce_keep_alive(hint.clone(), request, next)
+            }));
+        // version, method, path, the request's Connection, body sent, expected.
+        for (version, connection, body, expected) in [
+            (Version::HTTP_11, None, false, Some("timeout=9")),
+            (Version::HTTP_11, Some("close"), false, None),
+            (Version::HTTP_11, Some("Keep-Alive, CLOSE"), false, None),
+            (Version::HTTP_2, None, false, None),
+            (Version::HTTP_10, None, false, None),
+            (
+                Version::HTTP_10,
+                Some("keep-alive"),
+                false,
+                Some("timeout=9"),
+            ),
+            // An unread body says `Connection: close` instead.
+            (Version::HTTP_11, None, true, None),
+        ] {
+            let method = if body { "POST" } else { "GET" };
+            let path = if body { "/refused" } else { "/ok" };
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .version(version);
+            if let Some(connection) = connection {
+                request = request.header(header::CONNECTION, connection);
+            }
+            let body = if body {
+                Body::from("late")
+            } else {
+                Body::empty()
+            };
+            let answer = router
+                .clone()
+                .oneshot(request.body(body).unwrap())
+                .await
+                .unwrap();
+            let hint = answer.headers().get(KEEP_ALIVE);
+            let hint = hint.map(|value| value.to_str().unwrap());
+            assert_eq!(hint, expected, "{version:?} {connection:?}");
+        }
+    }
+
+    #[test]
+    fn the_keep_alive_hint_is_a_whole_second_below_the_timeout() {
+        for (limit, expected) in [
+            (Duration::from_secs(10), "timeout=9"),
+            (Duration::from_millis(10_500), "timeout=9"),
+            (Duration::from_secs(1), "timeout=0"),
+            (Duration::from_millis(300), "timeout=0"),
+        ] {
+            assert_eq!(keep_alive_hint(limit), expected, "{limit:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_idle_http_1_connection_closes_at_the_hint_it_was_given() {
+        let limit = Duration::from_secs(3);
+        let (addr, stop, task) = server(ServeLimits {
+            header_read_timeout: limit,
+            ..QUICK
+        })
+        .await;
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let head = answer(&mut socket).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        let line = head.lines().find(|line| line.starts_with("keep-alive:"));
+        assert_eq!(line.map(str::trim), Some("keep-alive: timeout=2"), "{head}");
+        let answered = Instant::now();
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut rest))
+            .await
+            .expect("the idle connection closes")
+            .unwrap();
+        // The announced time holds, and the close comes at the real limit.
+        let idle = answered.elapsed();
+        assert!(idle >= Duration::from_secs(2), "closed after {idle:?}");
+        assert!(
+            idle < limit + Duration::from_secs(1),
+            "closed after {idle:?}"
+        );
+        let _ = stop.send(());
+        task.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn a_client_that_never_finishes_its_headers_is_disconnected() {
         let (addr, stop, task) = server(QUICK).await;
@@ -308,6 +463,9 @@ mod tests {
         let head = answer(&mut socket).await;
         assert!(head.starts_with("http/1.1 401"), "{head}");
         assert!(head.contains("connection: close"), "{head}");
+        // A closing answer promises no idle time: `serve` layers the two
+        // announcements so the keep-alive one sees the close.
+        assert!(!head.contains("keep-alive"), "{head}");
         // The body comes after the answer, in a write of its own.
         let _ = socket.write_all(b"late").await;
         assert_closed(&mut socket).await;

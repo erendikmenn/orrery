@@ -198,3 +198,15 @@ def test_portable_pattern_subset_is_explicit():
     for pattern in (r"(?=toy)", r"(toy)\1", r"(a+)+", r"\p{L}"):
         with pytest.raises(ValueError, match="portable subset"):
             pattern_matches(pattern, "toy")
+
+
+def test_a_typed_cost_rounds_the_binary64_product_and_the_detail_keeps_the_source():
+    result = otel_usage({"llm.cost.total": 0.023993399999999998, "llm.cost.prompt": 4e-10})
+    assert result["total_cost"] == D("0.0239934")
+    assert result["prompt_cost"] == D(0)
+    assert result["usage_details"] == {"input_cost": 4e-10, "total_cost": 0.023993399999999998}
+    # Its exact value lies below the half nanodollar, its binary64 product on it.
+    assert otel_usage({"llm.cost.total": 884.1079958715})["total_cost"] == D("884.107995872")
+    assert otel_usage({"llm.cost.total": -1e-10})["total_cost"] == D(0)
+    for refused in (-0.1, 1e10, float("inf"), "0.1", True):
+        assert "total_cost" not in otel_usage({"llm.cost.total": refused}), refused

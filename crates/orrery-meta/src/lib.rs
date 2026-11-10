@@ -2,7 +2,8 @@
 //!
 //! Organizations, workspaces, projects, API keys, feedback configs,
 //! datasets and their versioned examples, evaluators and their revisions,
-//! evaluator rules (and the scheduler's leadership lock), the experiments
+//! evaluator rules (and the leadership locks of the rule scheduler and the job
+//! compactor), the experiments
 //! of orrery's runner, annotation queues and provider credentials, stored in Postgres with versioned
 //! migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
@@ -30,6 +31,7 @@ mod bootstrap;
 mod credentials;
 pub mod cursor;
 mod datasets;
+mod deletions;
 mod error;
 mod evaluators;
 mod examples;
@@ -40,6 +42,7 @@ mod leader;
 mod model_prices;
 pub mod notify;
 mod projects;
+mod redaction;
 mod rows;
 mod rules;
 mod runners;
@@ -54,19 +57,23 @@ pub use annotations::{
     QueueFilter, QueueSettings, RubricItem,
 };
 pub use api_keys::{
-    API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,
+    API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeyRole, ApiKeys, CreatedApiKey, KeyRejection,
+    StoredApiKey,
 };
 pub use bootstrap::{
     BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
 };
 pub use credentials::{
-    CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT, CredentialUpdate, NewCredential,
-    ProviderCredential, ProviderCredentials, RewrapReport, SHREDDED_KEY_ID, UsableCredential,
+    CREDENTIAL_BLOCKERS, CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT,
+    CREDENTIAL_PINNED_IN_USE_CONSTRAINT, CREDENTIAL_TARGET_IN_USE_CONSTRAINT, CredentialUpdate,
+    NewCredential, ProviderCredential, ProviderCredentials, RewrapReport, SHREDDED_KEY_ID,
+    UsableCredential,
 };
 pub use datasets::{
     DATASET_NAME_CONSTRAINT, Dataset, DatasetFilter, DatasetSummary, DatasetUpdate, DatasetVersion,
     Datasets, NewDataset, ResolvedVersion,
 };
+pub use deletions::{ArchiveScrub, TraceDeletion, TraceDeletions};
 pub use error::MetaError;
 pub use evaluators::{
     EVALUATOR_CREDENTIAL_CONSTRAINT, EVALUATOR_NAME_CONSTRAINT, Evaluator, EvaluatorRevision,
@@ -82,17 +89,18 @@ pub use feedback_configs::{
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
 pub use feedback_locks::lock_feedback_with;
-pub use leader::{LeaderLock, RULE_SCHEDULER_LOCK};
+pub use leader::{ARCHIVE_SCRUB_LOCK, JOB_COMPACTOR_LOCK, LeaderLock, RULE_SCHEDULER_LOCK};
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
 };
 pub use notify::{CACHE_CHANNEL, JOBS_CHANNEL, Notice, Notifications};
 pub use projects::{
-    DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NewProject,
-    PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
+    DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NameState,
+    NewProject, PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
     PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectKind,
     ProjectUpdate, Projects,
 };
+pub use redaction::{RedactionPolicies, StoredRedactionPolicy};
 pub use rules::{
     Backfill, BackfillStatus, EvaluatorRules, RULE_DATASET_CONSTRAINT, RULE_EVALUATOR_CONSTRAINT,
     RULE_PROJECT_CONSTRAINT, Rule, RuleFilter, RuleWrite, ScanPass,
@@ -169,7 +177,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25
+                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37
             ]
         );
         for migration in MIGRATOR.iter() {

@@ -105,3 +105,74 @@ async fn quantile_vectors_survive_reversed_parts_and_compaction() {
         db.drop().await;
     }
 }
+
+/// Latencies and first tokens in microseconds whose exact R7 has at most three
+/// decimals of a millisecond, and which binary64 misses by a last place.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn every_stats_quantile_is_exact_r7_rounded_to_a_microsecond() {
+    let db = TestDb::new().await;
+    let scope = WorkspaceScope::new(WorkspaceId::from_uuid(Uuid::from_u128(5)));
+    let base = Timestamp::parse("2026-10-27T10:00:00Z").unwrap();
+    let group = |offset: i64, rows: &[(i64, Option<i64>)], first_id: u128| -> Vec<_> {
+        let start = base.saturating_add_micros(offset * 1_000_000);
+        rows.iter()
+            .zip(first_id..)
+            .map(|(&(latency, first_token), id)| {
+                let run = RunId::from_uuid(Uuid::from_u128(id));
+                let trace = TraceId::from_uuid(Uuid::from_u128(id));
+                let end = start.saturating_add_micros(latency);
+                event(
+                    identity(scope, trace, run, start),
+                    EventKind::End,
+                    1,
+                    end,
+                    RunFields {
+                        end_time: Some(end),
+                        first_token_time: first_token.map(|us| start.saturating_add_micros(us)),
+                        ..RunFields::default()
+                    },
+                )
+            })
+            .collect()
+    };
+    let wide = [
+        (100_000, Some(8)),
+        (100_000, Some(10)),
+        (100_000, None),
+        (600_100_000, None),
+    ];
+    let narrow = [(9, None), (11, None)];
+    let mut events = group(0, &wide, 100);
+    events.extend(group(7_200, &narrow, 200));
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let stats = |from: i64| {
+        let query = StatsQuery {
+            from: base.saturating_add_micros(from * 1_000_000),
+            to: base.saturating_add_micros((from + 3_600) * 1_000_000),
+            interval: StatsInterval::OneHour,
+            root_only: true,
+        };
+        let storage = &db.storage;
+        async move {
+            storage
+                .project_stats(&scope, project(), &query)
+                .await
+                .unwrap()
+        }
+    };
+    let found = stats(0).await;
+    for bucket in [&found.totals, &found.buckets[0]] {
+        assert_eq!(bucket.latency_p99_ms, Some(582_100.0));
+        assert_eq!(bucket.latency_p50_ms, Some(100.0));
+        assert_eq!(bucket.first_token_p50_ms, Some(0.009));
+    }
+    let found = stats(7_200).await;
+    // Exact R7: (9 + 11) / 2 = 10 us and 9 + 0.99 * 2 = 10.98 us.
+    assert_eq!(found.totals.latency_p50_ms, Some(0.01));
+    assert_eq!(found.totals.latency_p99_ms, Some(0.011));
+    db.drop().await;
+}

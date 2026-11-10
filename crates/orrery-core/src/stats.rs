@@ -5,6 +5,7 @@
 //! to root runs (traces); token and cost totals always count model runs
 //! only ([`crate::usage::counts_toward_totals`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -169,6 +170,24 @@ impl StatsQuery {
     }
 }
 
+/// The rootless traces of a bucket or range (data model 5.7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootlessCount {
+    /// Rootless traces, by their head.
+    pub rootless_trace_count: u64,
+    /// Those holding an error run.
+    pub rootless_error_trace_count: u64,
+}
+
+/// The rootless traces of a project over a range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RootlessCounts {
+    /// Over the whole range.
+    pub totals: RootlessCount,
+    /// Per bucket start; buckets without one are absent.
+    pub buckets: BTreeMap<Timestamp, RootlessCount>,
+}
+
 /// The statistics of one bucket (or of the whole range).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatsBucket {
@@ -199,6 +218,14 @@ pub struct StatsBucket {
     pub completion_cost: Option<Usd>,
     /// Total cost of model runs; `None` likewise.
     pub total_cost: Option<Usd>,
+    /// Rootless traces whose head started here (data model 5.7). They are
+    /// never in `run_count` under `root_only`. Only `/api/v1` reads them;
+    /// a store's stats leave them 0.
+    #[serde(default)]
+    pub rootless_trace_count: u64,
+    /// Those of them holding an error run.
+    #[serde(default)]
+    pub rootless_error_trace_count: u64,
 }
 
 impl StatsBucket {
@@ -218,6 +245,8 @@ impl StatsBucket {
             prompt_cost: None,
             completion_cost: None,
             total_cost: None,
+            rootless_trace_count: 0,
+            rootless_error_trace_count: 0,
         }
     }
 }
@@ -237,6 +266,23 @@ pub struct ProjectStats {
     pub totals: StatsBucket,
     /// One bucket per interval, gaps included, in order.
     pub buckets: Vec<StatsBucket>,
+}
+
+impl ProjectStats {
+    /// Sets the rootless counts of the totals and of each bucket.
+    pub fn add_rootless(&mut self, counts: &RootlessCounts) {
+        self.totals.rootless_trace_count = counts.totals.rootless_trace_count;
+        self.totals.rootless_error_trace_count = counts.totals.rootless_error_trace_count;
+        for bucket in &mut self.buckets {
+            let count = counts
+                .buckets
+                .get(&bucket.start)
+                .copied()
+                .unwrap_or_default();
+            bucket.rootless_trace_count = count.rootless_trace_count;
+            bucket.rootless_error_trace_count = count.rootless_error_trace_count;
+        }
+    }
 }
 
 #[cfg(test)]

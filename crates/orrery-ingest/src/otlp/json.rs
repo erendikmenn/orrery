@@ -66,6 +66,9 @@ pub struct DecodedJson {
     pub request: ExportTraceServiceRequest,
     /// The rejected spans.
     pub rejected: Vec<RejectedSpans>,
+    /// The position among the body's spans, rejected ones included, of each
+    /// span of `request`, in order.
+    pub raw_positions: Vec<u32>,
 }
 
 type Result<T> = std::result::Result<T, FieldError>;
@@ -83,8 +86,9 @@ pub fn decode(body: &[u8]) -> std::result::Result<DecodedJson, IngestError> {
         Some(Json::Array(groups)) => groups,
         Some(_) => return Err(IngestError::Unreadable("resourceSpans is not an array")),
     };
+    let mut next = 0_u32;
     for group in groups {
-        if let Some(group) = resource_spans(group, &mut decoded.rejected) {
+        if let Some(group) = resource_spans(group, &mut decoded, &mut next) {
             decoded.request.resource_spans.push(group);
         }
     }
@@ -118,7 +122,7 @@ fn count_spans(value: &Json, nested: bool) -> usize {
     }
 }
 
-fn resource_spans(value: &Json, rejected: &mut Vec<RejectedSpans>) -> Option<ResourceSpans> {
+fn resource_spans(value: &Json, out: &mut DecodedJson, next: &mut u32) -> Option<ResourceSpans> {
     let decoded = (|| {
         let object = value
             .as_object()
@@ -138,11 +142,13 @@ fn resource_spans(value: &Json, rejected: &mut Vec<RejectedSpans>) -> Option<Res
             resource,
             scope_spans: scopes
                 .iter()
-                .filter_map(|scope| scope_spans(scope, rejected))
+                .filter_map(|scope| scope_spans(scope, out, next))
                 .collect(),
         }),
         Err(error) => {
-            reject(rejected, count_spans(value, true), error);
+            let count = count_spans(value, true);
+            *next = next.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+            reject(&mut out.rejected, count, error);
             None
         }
     }
@@ -168,7 +174,7 @@ fn resource(value: &Json) -> Result<Resource> {
     })
 }
 
-fn scope_spans(value: &Json, rejected: &mut Vec<RejectedSpans>) -> Option<ScopeSpans> {
+fn scope_spans(value: &Json, out: &mut DecodedJson, next: &mut u32) -> Option<ScopeSpans> {
     let decoded = (|| {
         let object = value
             .as_object()
@@ -185,15 +191,22 @@ fn scope_spans(value: &Json, rejected: &mut Vec<RejectedSpans>) -> Option<ScopeS
         Ok((scope, spans)) => {
             let mut kept = Vec::with_capacity(spans.len());
             for value in spans {
+                let at = *next;
+                *next = next.saturating_add(1);
                 match span(value) {
-                    Ok(span) => kept.push(span),
-                    Err(error) => reject(rejected, 1, error),
+                    Ok(span) => {
+                        out.raw_positions.push(at);
+                        kept.push(span);
+                    }
+                    Err(error) => reject(&mut out.rejected, 1, error),
                 }
             }
             Some(ScopeSpans { scope, spans: kept })
         }
         Err(error) => {
-            reject(rejected, count_spans(value, false), error);
+            let count = count_spans(value, false);
+            *next = next.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+            reject(&mut out.rejected, count, error);
             None
         }
     }
@@ -437,6 +450,11 @@ fn id_field(
             .ok_or(FieldError::new(camel, "is not a hex id")),
         Some(_) => Err(FieldError::new(camel, "is not a string")),
     }
+}
+
+/// A trace id as it appears in OTLP/JSON, when `text` is one.
+pub(crate) fn trace_id_of(text: &str) -> Option<[u8; 16]> {
+    id(text, 16)?.try_into().ok()
 }
 
 /// An id of `len` bytes as hex, or (what proto3 JSON encoders write) as

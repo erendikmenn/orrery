@@ -768,6 +768,96 @@ async fn lists_filter_page_and_find_examples_by_id() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_metadata_filter_sees_the_splits_as_a_read_returns_them() {
+    let db = TestDb::new().await;
+    let meta = &db.meta;
+    let scope = db.scope().await;
+    let qa = dataset(meta, &scope, "qa").await;
+    let (a, b) = (ExampleId::new_v7(), ExampleId::new_v7());
+    let mut first = new_example(a, "{}", &["train", "test"]);
+    first.metadata = object(&json!({"k": 1}));
+    let v1 = write(
+        meta,
+        &scope,
+        qa,
+        vec![
+            ExampleChange::Create(first),
+            ExampleChange::Create(new_example(b, "{}", &[])),
+        ],
+    )
+    .await
+    .unwrap();
+    let v2 = write(
+        meta,
+        &scope,
+        qa,
+        vec![ExampleChange::Update(ExampleUpdate {
+            splits: Some(vec!["dev".to_owned()]),
+            ..ExampleUpdate::of(a)
+        })],
+    )
+    .await
+    .unwrap();
+    assert!(v1.version < v2.version);
+    let page = ExamplePaging::Offset {
+        offset: 0,
+        limit: 100,
+    };
+    let found = |metadata: Value, version: (i64, bool)| {
+        let (examples, page) = (meta.examples(), page.clone());
+        async move {
+            let filter = ExampleFilter {
+                metadata: Some(object(&metadata)),
+                ..ExampleFilter::default()
+            };
+            let items = examples.list(&scope, qa, version, &filter, page).await;
+            let items = items.unwrap().items;
+            items.iter().map(|e| e.id).collect::<Vec<_>>()
+        }
+    };
+    let (old, latest) = ((v1.version, false), (v2.version, true));
+
+    // A list matches when it holds the listed items, in any order.
+    for listed in [json!(["train"]), json!(["test", "train"])] {
+        let filter = json!({"dataset_split": listed});
+        assert_eq!(found(filter.clone(), old).await, [a], "{filter}");
+        assert!(found(filter.clone(), latest).await.is_empty(), "{filter}");
+    }
+    let dev = json!({"dataset_split": ["dev"]});
+    assert_eq!(found(dev.clone(), latest).await, [a]);
+    assert!(found(dev, old).await.is_empty());
+    assert_eq!(found(json!({"dataset_split": ["base"]}), latest).await, [b]);
+    // With another key, both must hold; a string is not the list a read returns.
+    let both = json!({"dataset_split": ["train"], "k": 1});
+    assert_eq!(found(both, old).await, [a]);
+    let other = json!({"dataset_split": ["train"], "k": 2});
+    assert!(found(other, old).await.is_empty());
+    assert!(
+        found(json!({"dataset_split": "dev"}), latest)
+            .await
+            .is_empty()
+    );
+
+    // The lookup by id reads through the same filter.
+    let by_id = |metadata: Value| {
+        let examples = meta.examples();
+        async move {
+            let filter = ExampleFilter {
+                ids: Some(vec![a, b]),
+                metadata: Some(object(&metadata)),
+                ..ExampleFilter::default()
+            };
+            let items = examples.list_by_ids(&scope, None, &filter, 0, 100).await;
+            items.unwrap().iter().map(|e| e.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(by_id(json!({"dataset_split": ["dev"], "k": 1})).await, [a]);
+    assert!(by_id(json!({"dataset_split": ["train"]})).await.is_empty());
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn concurrent_creates_of_one_id_conflict() {
     let db = TestDb::new().await;
     let meta = &db.meta;

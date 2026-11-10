@@ -45,6 +45,12 @@ lint() {
   cargo fmt --all --check
   step "rust: cargo clippy"
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  step "rust: the binary keeps serde_json's default float parsing"
+  binary_features="$(cargo tree -p orrery-server --locked -e features,normal --target all)"
+  if [[ "${binary_features}" == *'"float_roundtrip"'* ]]; then
+    echo "error: the binary now has serde_json's float_roundtrip, which changes mapping-1 replay" >&2
+    exit 1
+  fi
   step "harness: cargo fmt --check"
   cargo fmt --manifest-path harness/Cargo.toml --all --check
   step "harness: cargo clippy"
@@ -81,6 +87,11 @@ unit_tests() {
   require cargo uv pnpm
   step "rust: cargo test"
   cargo test --workspace --locked
+  # jsonschema, a dev-dependency of orrery-api, turns on serde_json's
+  # float_roundtrip in every workspace test build. The binary has it off, so
+  # only this crate alone reads floats as the binary does.
+  step "rust: orrery-core alone, with the binary's float parsing"
+  ORRERY_TEST_SHIPPED_FLOATS=1 cargo test -p orrery-core --lib --locked
   step "harness: cargo test"
   cargo test --manifest-path harness/Cargo.toml --workspace --locked \
     --target-dir "${CARGO_TARGET_DIR:-target}"

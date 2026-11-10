@@ -249,6 +249,7 @@ fn workload() -> Arc<Workload> {
         scope: WorkspaceScope::new(WorkspaceId::new_v7()),
         project: ProjectId::new_v7(),
         now: Timestamp::now(),
+        rootless_percent: 0,
     })
 }
 

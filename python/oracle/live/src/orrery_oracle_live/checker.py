@@ -227,7 +227,8 @@ class Checker:
                     "langsmith-compat.md#91-token-and-cost-rollups",
                 ),
                 policies={
-                    "canonical": "semantic G1 comparison; sorted model bytes for offload",
+                    "canonical": "canonical JSON with exact tokens (G1); OTLP numbers by binary64 "
+                    "value (ADR 0036); sorted model bytes for offload",
                     "error_encoding": self.policy.error_encoding,
                     "missing_parent_time": self.policy.missing_parent_time,
                     "has_start": self.policy.has_start,

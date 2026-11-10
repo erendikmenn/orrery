@@ -7,6 +7,7 @@ Server-assigned fields come only from a validated archive envelope.
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -27,6 +28,7 @@ from orrery_oracle.model.offload import (
     offload,
     utf8_preview,
 )
+from orrery_oracle.model.redaction import DEFAULT_REDACTED, redact
 from orrery_oracle.model.usage import langsmith_usage, otel_usage
 
 from . import span_mapping
@@ -35,7 +37,7 @@ from .drivers import Operation, object_json
 # The mapping rules this model was read against, per protocol family. Any other version
 # stops at the archive boundary, so nobody runs the model on rules nobody read; README.md
 # says what each version changed and how the model answers it.
-REVIEWED_RULES = {"langsmith": 5, "otlp": 5}
+REVIEWED_RULES = {"langsmith": 5, "otlp": 6}
 
 SCALARS = (
     "name",
@@ -213,6 +215,7 @@ def normalize(
             entry = object_json(item)
             attributes[str(entry["key"])] = span_mapping.value_of(entry["value"])
         span_mapping.declare(attributes)
+        attributes, removed = redact(attributes, DEFAULT_REDACTED)
         trace, run, parent = otel_ids(
             bytes.fromhex(str(fields["traceId"])),
             bytes.fromhex(str(fields["spanId"])),
@@ -272,6 +275,8 @@ def normalize(
         ]
         if truncated:
             raw["truncated"] = {"span": sorted(truncated, key=str)}
+        if removed:
+            raw["redacted"] = {"span": removed}
         values["attributes"] = raw
         values.update(otel_usage(attributes, embedding=span_mapping.is_embedding(attributes)))
     kind = event_kind(source, create=op.kind == "post", has_end=values.get("end_time") is not None)
@@ -297,6 +302,17 @@ def normalize(
     return Prediction(make_event(identity, envelope, index, kind, source, values), payloads)
 
 
+def by_value(value: Json) -> Json:
+    """Non-integer numbers as binary64 values: an OTLP double has no lexeme."""
+    if isinstance(value, dict):
+        return {key: by_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [by_value(item) for item in value]
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
 def stored(row: dict[str, Json]) -> dict[str, Json]:
     """Physical timestamp/JSON representation only; no production normalization logic."""
     result = dict(row)
@@ -304,7 +320,10 @@ def stored(row: dict[str, Json]) -> dict[str, Json]:
         value = result.get(key)
         if isinstance(value, str):
             result[key] = timestamp_us(value.replace(" ", "T") + ("Z" if "T" not in value else ""))
-    # Canonical ordering/numeric spelling are an explicit G1 gap; compare JSON semantically.
+    # Key order and whitespace are physical, number tokens are kept (G1): compare
+    # canonical JSON. An OTLP row's numbers compare by binary64 value, since a
+    # double has no lexeme and the model spells it as Python does (ADR 0036).
+    otlp = row.get("source") == "otlp" or row.get("attributes") not in (None, "")
     for key in (
         *JSON_FIELDS,
         *PAYLOAD_FIELDS,
@@ -315,7 +334,10 @@ def stored(row: dict[str, Json]) -> dict[str, Json]:
         value = result.get(key)
         if isinstance(value, str) and result.get(key + "_ref") is None:
             with suppress(ValueError):  # error may be raw under the explicit policy.
-                result[key] = dumps(loads(value))
+                decoded = loads(value)
+                if otlp and key in JSON_FIELDS:
+                    decoded = by_value(decoded)
+                result[key] = dumps(decoded)
     for key in ("has_start", "is_root"):
         if key in result:
             result[key] = bool(result[key])

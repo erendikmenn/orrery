@@ -64,6 +64,9 @@ fn archive_record(request: &InFlight, seq: SeqBlock, rejected_feedback: Vec<u32>
             mapping_rules: request.mapping_rules,
             rejected_feedback,
             feedback_materialized: false,
+            redacted_keys: request.removed_keys.clone(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
         },
         body: request.raw.clone(),
     }
@@ -187,6 +190,9 @@ impl Inner {
         )
         .await?;
         let mut refused: BTreeSet<usize> = unknown.into_iter().collect();
+        let fenced = self
+            .fenced_feedback(request, events, feedback, &refused)
+            .await?;
         if request.replay {
             refused.extend(
                 request
@@ -213,6 +219,7 @@ impl Inner {
                 }
             }
         }
+        refused.extend(&fenced);
         if refused.is_empty() {
             return Ok(Vec::new());
         }
@@ -220,7 +227,12 @@ impl Inner {
         feedback.retain(|entry| {
             let keep = !refused.contains(&index);
             if !keep {
-                drops.add(&Dropped::new(RejectReason::InvalidFeedback, entry.run_id));
+                let reason = if fenced.contains(&index) {
+                    RejectReason::TraceDeleted
+                } else {
+                    RejectReason::InvalidFeedback
+                };
+                drops.add(&Dropped::new(reason, entry.run_id));
             }
             index += 1;
             keep
@@ -228,6 +240,73 @@ impl Inner {
         Ok(refused
             .into_iter()
             .filter_map(|p| u32::try_from(p).ok())
+            .collect())
+    }
+
+    /// The positions of the feedback entries about a deleted trace: those
+    /// naming a trace, or a run whose trace this request or the trace
+    /// store knows.
+    async fn fenced_feedback(
+        &self,
+        request: &InFlight,
+        events: &[RunEvent],
+        feedback: &[NewFeedback],
+        refused: &BTreeSet<usize>,
+    ) -> Result<BTreeSet<usize>, IngestError> {
+        let scope = request.scope;
+        let mut run_traces: HashMap<RunId, orrery_core::ids::TraceId> = events
+            .iter()
+            .map(|e| (e.identity.run_id, e.identity.trace_id))
+            .collect();
+        let mut unknown = Vec::new();
+        for (index, entry) in feedback.iter().enumerate() {
+            let (Some(run), None, false) = (entry.run_id, entry.trace_id, refused.contains(&index))
+            else {
+                continue;
+            };
+            if let Some(cached) = self.identities.get(scope.workspace_id(), run) {
+                run_traces.insert(run, cached.trace_id);
+            } else if !run_traces.contains_key(&run) {
+                unknown.push(run);
+            }
+        }
+        for (run, stored) in self.stored_identities(&scope, unknown).await? {
+            run_traces.insert(run, stored.identity.trace_id);
+        }
+        let of = |entry: &NewFeedback| {
+            entry
+                .trace_id
+                .or_else(|| entry.run_id.and_then(|run| run_traces.get(&run).copied()))
+        };
+        // A run the store no longer knows may be a root (its id is its
+        // trace's) or a run of a deleted trace.
+        let root_of = |entry: &NewFeedback| {
+            entry
+                .run_id
+                .filter(|_| of(entry).is_none())
+                .map(|run| orrery_core::ids::TraceId::from_uuid(run.as_uuid()))
+        };
+        let traces: Vec<_> = feedback
+            .iter()
+            .filter_map(|entry| of(entry).or_else(|| root_of(entry)))
+            .collect();
+        let deleted = self.fence_for(request, &traces).await?;
+        let unresolved: Vec<RunId> = feedback
+            .iter()
+            .filter(|entry| of(entry).is_none())
+            .filter_map(|entry| entry.run_id)
+            .collect();
+        let deleted_runs = self.fenced_runs(request, &unresolved).await?;
+        Ok(feedback
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                of(entry)
+                    .or_else(|| root_of(entry))
+                    .is_some_and(|t| deleted.contains(&t))
+                    || entry.run_id.is_some_and(|run| deleted_runs.contains(&run))
+            })
+            .map(|(index, _)| index)
             .collect())
     }
 
@@ -257,7 +336,11 @@ impl Inner {
     }
 
     /// Writes payloads over the offload threshold to the blob store.
-    async fn offload(&self, events: &mut [&mut RunEvent]) -> Result<(), IngestError> {
+    async fn offload(
+        &self,
+        events: &mut [&mut RunEvent],
+        replay: Option<uuid::Uuid>,
+    ) -> Result<(), IngestError> {
         let mut jobs = Vec::new();
         for (position, event) in events.iter_mut().enumerate() {
             for field in offload_fields(&event.fields) {
@@ -273,9 +356,17 @@ impl Inner {
         let blob = &self.stores.blob;
         let mut stored = futures_util::stream::iter(jobs.into_iter().map(
             |(position, identity, event_id, field, text)| async move {
-                blob.store_run_payload(&identity, event_id, field, text)
-                    .await
-                    .map(|payload| (position, field, payload))
+                let stored = match replay {
+                    Some(replay) => {
+                        blob.store_replayed_run_payload(replay, &identity, event_id, field, text)
+                            .await
+                    }
+                    None => {
+                        blob.store_run_payload(&identity, event_id, field, text)
+                            .await
+                    }
+                };
+                stored.map(|payload| (position, field, payload))
             },
         ))
         .buffer_unordered(OFFLOAD_CONCURRENCY);
@@ -405,6 +496,7 @@ impl Inner {
     ) -> Result<IngestOutcome, IngestError> {
         let scope = request.scope;
         let protocol = request.protocol;
+        let replay_state = request.replay_state.clone();
         let mut outcome = IngestOutcome::default();
         // Stamped by position first, so refusing entries changes no
         // other entry's version.
@@ -444,7 +536,8 @@ impl Inner {
             .chain(deferred.iter_mut().map(|d| &mut d.event))
             .collect();
         self.price(&mut events, request.mapping_rules);
-        self.offload(&mut events).await?;
+        let replay_id = replay_state.as_ref().and_then(|state| state.replay_id());
+        self.offload(&mut events, replay_id).await?;
         let cached: Vec<(RunId, CachedIdentity)> = batch.events.iter().map(cache_entry).collect();
         outcome.accepted = batch.events.len();
         outcome.deferred = deferred.len();
@@ -473,7 +566,11 @@ impl Inner {
         self.counters.accepted(outcome.accepted);
         self.counters.duplicates(outcome.duplicates);
         self.counters.feedback(outcome.feedback);
-        if !deferred.is_empty() {
+        if let Some(state) = replay_state {
+            // Live deferrals expire by the wall clock, which says nothing
+            // about archived records: replay resolves these by receive time.
+            state.defer(deferred);
+        } else if !deferred.is_empty() {
             self.counters.deferred(deferred.len());
             let overflow = self.deferred.push(deferred);
             if !overflow.is_empty() {

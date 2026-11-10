@@ -34,6 +34,22 @@ pub enum ParseError {
     TooDeep,
 }
 
+/// A JSON text that [`parse_unique_keys`] refuses.
+#[derive(Debug, thiserror::Error)]
+pub enum UniqueKeysError {
+    /// Not JSON, or nested too deep.
+    #[error(transparent)]
+    Parse(#[from] ParseError),
+    /// An object repeats a key; the position only, as for [`ParseError`].
+    #[error("duplicate key at line {line}, column {column}")]
+    DuplicateKey {
+        /// The line of the second occurrence (1-based).
+        line: usize,
+        /// The column just after it (1-based).
+        column: usize,
+    },
+}
+
 impl From<serde_json::Error> for ParseError {
     fn from(err: serde_json::Error) -> Self {
         Self::Invalid {
@@ -95,18 +111,34 @@ pub fn parse_with(text: &str, policy: NumberPolicy) -> Result<Value, ParseError>
     if nesting_depth(text.as_bytes()) > MAX_DEPTH {
         return Err(ParseError::TooDeep);
     }
-    parser::Parser::new(text, policy).document()
+    parser::Parser::new(text, policy, false).document()
 }
 
-/// `value` with every number as an integer or binary64 float, the way a
-/// parse with [`NumberPolicy::Legacy`] reads it: for stores that hold
-/// structural JSON, not lexical payloads (ADR 0024). `None` when a number
-/// does not fit binary64 (`1e400`). What comes back is short whatever the
-/// source token: `1e-200000` becomes `0.0`, so a store that expands exponents
-/// (Postgres `numeric`) cannot turn a few bytes into megabytes.
+/// Like [`parse`], for a request the server decodes as a query, where the
+/// last of two equal keys would silently change what it asks for: an object
+/// that repeats a key is refused.
+pub fn parse_unique_keys(text: &str) -> Result<Value, UniqueKeysError> {
+    if nesting_depth(text.as_bytes()) > MAX_DEPTH {
+        return Err(ParseError::TooDeep.into());
+    }
+    let mut parser = parser::Parser::new(text, NumberPolicy::Exact, true);
+    parser
+        .document()
+        .map_err(|error| match parser.duplicate_key {
+            Some((line, column)) => UniqueKeysError::DuplicateKey { line, column },
+            None => error.into(),
+        })
+}
+
+/// `value` with every number as an integer or its nearest binary64 float: for
+/// stores that hold structural JSON, not lexical payloads (ADR 0024).
+/// `None` when the nearest value of a number is not finite (`1e400`).
+/// What comes back is short whatever the source token: `1e-200000` becomes
+/// `0.0`, so a store that expands exponents (Postgres `numeric`) cannot turn
+/// a few bytes into megabytes.
 pub fn binary64_numbers(value: Value) -> Option<Value> {
     Some(match value {
-        Value::Number(number) => parse_with(number.as_str(), NumberPolicy::Legacy).ok()?,
+        Value::Number(number) => Value::Number(structural_number(&number)?),
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
@@ -120,6 +152,21 @@ pub fn binary64_numbers(value: Value) -> Option<Value> {
         ),
         other => other,
     })
+}
+
+/// An integer that fits `UInt64` or `Int64`, except `-0`, else the nearest
+/// binary64 value. Not [`NumberPolicy::Legacy`]: that conversion is what
+/// mapping-1 replay must reproduce, and it is not correctly rounded.
+fn structural_number(number: &serde_json::Number) -> Option<serde_json::Number> {
+    if number.as_str() != "-0" {
+        if let Some(integer) = number.as_u64() {
+            return Some(integer.into());
+        }
+        if let Some(integer) = number.as_i64() {
+            return Some(integer.into());
+        }
+    }
+    serde_json::Number::from_f64(number.as_f64()?)
 }
 
 /// A schema-typed object payload, decoded from its original token stream.
@@ -196,6 +243,33 @@ pub fn deserialize_patch_object<'de, D: serde::Deserializer<'de>>(
 ) -> Result<crate::patch::Patch<serde_json::Map<String, Value>>, D::Error> {
     deserialize_optional_object(decoder)
         .map(|value| value.map_or(crate::patch::Patch::Clear, crate::patch::Patch::Set))
+}
+
+/// A schema-typed finite float: the nearest binary64 value of its token. A
+/// plain `f64` field takes `serde_json`'s own float parsing, which is not
+/// correctly rounded in the binary (no `float_roundtrip`):
+/// `0.018424799999999998` would read `0.0184248`.
+pub fn deserialize_f64<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<f64, D::Error> {
+    use serde::Deserialize as _;
+    finite(&serde_json::Number::deserialize(decoder)?)
+}
+
+/// A map of schema-typed finite floats, each read as [`deserialize_f64`].
+pub fn deserialize_f64_map<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<std::collections::BTreeMap<String, f64>, D::Error> {
+    use serde::Deserialize as _;
+    std::collections::BTreeMap::<String, serde_json::Number>::deserialize(decoder)?
+        .into_iter()
+        .map(|(key, number)| Ok((key, finite(&number)?)))
+        .collect()
+}
+
+fn finite<E: serde::de::Error>(number: &serde_json::Number) -> Result<f64, E> {
+    number
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| E::custom("number must be finite"))
 }
 
 /// Schema-typed finite floats nested in tagged serde enums need to recognize
@@ -296,6 +370,40 @@ mod tests {
         assert_eq!(parse(input).unwrap().to_string(), input);
     }
 
+    /// Whether this build's `serde_json` has `float_roundtrip`. `jsonschema`, a
+    /// dev-dependency of orrery-api, turns it on for every workspace test
+    /// build. The binary does not have it, nor does this crate built alone.
+    fn floats_read_correctly_rounded() -> bool {
+        let read = serde_json::from_str::<f64>("0.018424799999999998").unwrap();
+        read.to_bits() == 0.018_424_799_999_999_998_f64.to_bits()
+    }
+
+    /// Legacy as the binary reads it, the path mapping-1 replay reproduces.
+    /// `scripts/check.sh` runs this crate alone with the variable below, so a
+    /// dependency that brought the feature in fails here, not silently.
+    #[test]
+    fn legacy_floats_are_what_the_shipped_binary_reads() {
+        if floats_read_correctly_rounded() {
+            assert!(
+                std::env::var_os("ORRERY_TEST_SHIPPED_FLOATS").is_none(),
+                "this run stands for the shipped binary, yet serde_json has float_roundtrip"
+            );
+            return;
+        }
+        for (token, read) in [
+            ("0.018424799999999998", "0.0184248"),
+            ("0.023993399999999998", "0.0239934"),
+            ("9007199254740993.0", "9007199254740994.0"),
+            ("2.4703282292062328e-324", "0.0"),
+        ] {
+            let number = parse_with(token, NumberPolicy::Legacy).unwrap();
+            assert_eq!(number.to_string(), read, "{token}");
+        }
+        for refused in ["1.7976931348623158e308", "179769313486231570000e288"] {
+            assert!(parse_with(refused, NumberPolicy::Legacy).is_err());
+        }
+    }
+
     #[test]
     fn typed_fields_keep_number_spellings_through_text_and_values() {
         #[derive(serde::Deserialize)]
@@ -337,6 +445,69 @@ mod tests {
         );
         for out_of_range in ["1e400", "-1e400", "1e999999", r#"[{"x":[1e309]}]"#] {
             assert_eq!(binary64_numbers(parse(out_of_range).unwrap()), None);
+        }
+    }
+
+    /// The first vectors tell this rule from Legacy only in a build without
+    /// `float_roundtrip`: the crate-alone step of `scripts/check.sh`.
+    #[test]
+    fn binary64_numbers_are_the_nearest_value_of_the_token() {
+        for (token, stored) in [
+            ("0.018424799999999998", "0.018424799999999998"),
+            ("9007199254740993", "9007199254740993"),
+            ("9007199254740993.0", "9007199254740992.0"),
+            ("1.7976931348623158e308", "1.7976931348623157e+308"),
+            ("179769313486231570000e288", "1.7976931348623157e+308"),
+            ("2.4703282292062328e-324", "5e-324"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("-9223372036854775808", "-9223372036854775808"),
+            ("-9223372036854775809", "-9.223372036854776e+18"),
+            ("-0", "-0.0"),
+            ("-0e0", "-0.0"),
+            ("-0.0", "-0.0"),
+            ("1E+003", "1000.0"),
+        ] {
+            let number = parse(token).unwrap();
+            assert_eq!(
+                binary64_numbers(number).unwrap().to_string(),
+                stored,
+                "{token}"
+            );
+        }
+        for out_of_range in ["1e400", "1e309", "1.7976931348623159e308"] {
+            assert_eq!(binary64_numbers(parse(out_of_range).unwrap()), None);
+        }
+    }
+
+    /// Tells the helpers from a plain `f64` only without `float_roundtrip`:
+    /// the crate-alone step of `scripts/check.sh`.
+    #[test]
+    fn typed_floats_take_the_nearest_value_of_their_token() {
+        #[derive(serde::Deserialize)]
+        struct Typed {
+            #[serde(deserialize_with = "deserialize_f64")]
+            x: f64,
+            #[serde(deserialize_with = "deserialize_f64_map")]
+            m: std::collections::BTreeMap<String, f64>,
+        }
+        let text = r#"{"x":0.018424799999999998,"m":{"a":0.023993399999999998,"b":1E+003}}"#;
+        for typed in [
+            serde_json::from_str::<Typed>(text).unwrap(),
+            serde_json::from_value::<Typed>(parse(text).unwrap()).unwrap(),
+        ] {
+            assert_eq!(typed.x.to_bits(), 0.018_424_799_999_999_998_f64.to_bits());
+            assert_eq!(
+                typed.m["a"].to_bits(),
+                0.023_993_399_999_999_998_f64.to_bits()
+            );
+            assert_eq!(typed.m["b"].to_bits(), 1000_f64.to_bits());
+        }
+        for refused in [
+            r#"{"x":1e400,"m":{}}"#,
+            r#"{"x":1,"m":{"a":1e400}}"#,
+            r#"{"x":"1","m":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<Typed>(refused).is_err(), "{refused}");
         }
     }
 

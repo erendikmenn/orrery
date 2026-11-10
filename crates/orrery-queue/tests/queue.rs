@@ -930,3 +930,97 @@ async fn a_large_estimate_does_not_defer_an_affordable_sibling() {
     assert_eq!(next.len(), 1);
     assert_eq!(next[0].job.id, ids[1].id);
 }
+
+/// Whether job `id` is free of row locks, asked on a connection, a thread
+/// and a runtime of its own while the caller's single-threaded runtime is
+/// blocked: no task of the caller's pool can send anything meanwhile, so a
+/// lock this sees is one the caller's last call left held.
+fn unlocked(url: &str, id: JobId) -> bool {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    use sqlx::Connection as _;
+                    let mut conn = sqlx::PgConnection::connect(url).await.unwrap();
+                    let free: Option<uuid::Uuid> = sqlx::query_scalar(
+                        "SELECT id FROM jobs WHERE id = $1 FOR UPDATE SKIP LOCKED",
+                    )
+                    .bind(id.as_uuid())
+                    .fetch_optional(&mut conn)
+                    .await
+                    .unwrap();
+                    conn.close().await.unwrap();
+                    free.is_some()
+                })
+            })
+            .join()
+            .unwrap()
+    })
+}
+
+// A single-threaded runtime (the default), so a rollback left to the pool's
+// own task cannot run before `unlocked` looks.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_refused_call_releases_the_job_row_before_it_returns() {
+    let db = TestDatabase::create().await;
+    let q = queue(&db);
+    let scope = workspace(&db.meta).await;
+    let url = db.config.url.expose().clone();
+    let id = q.enqueue(&scope, &[job("refused")]).await.unwrap()[0].id;
+    let leased = q.lease(&lease("w1", 1)).await.unwrap().remove(0);
+    let access = q
+        .job_access(&leased.key, Some("token"))
+        .await
+        .unwrap()
+        .unwrap();
+    let stale = Fence {
+        attempt: 0,
+        ..fence("w1", &leased.job)
+    };
+    let failure = Failure {
+        error: "refused".into(),
+        retryable: true,
+        retry_after: None,
+    };
+
+    // Each call locks the job row, then refuses.
+    assert!(matches!(
+        q.heartbeat(&stale, Duration::from_secs(60)).await,
+        Err(QueueError::LeaseLost)
+    ));
+    assert!(unlocked(&url, id), "heartbeat");
+    assert!(matches!(
+        q.complete(&stale, &json!({})).await,
+        Err(QueueError::LeaseLost)
+    ));
+    assert!(unlocked(&url, id), "complete");
+    assert!(matches!(
+        q.fail(&stale, &failure).await,
+        Err(QueueError::LeaseLost)
+    ));
+    assert!(unlocked(&url, id), "fail");
+    assert!(matches!(
+        q.retry(&scope, id).await,
+        Err(QueueError::Conflict(_))
+    ));
+    assert!(unlocked(&url, id), "retry");
+    q.complete(&fence("w1", &leased.job), &json!({}))
+        .await
+        .unwrap();
+    assert!(matches!(
+        q.cancel(&scope, id).await,
+        Err(QueueError::Conflict(_))
+    ));
+    assert!(unlocked(&url, id), "cancel");
+    assert!(matches!(
+        q.begin_call(&access).await,
+        Err(QueueError::LeaseLost)
+    ));
+    assert!(unlocked(&url, id), "begin_call");
+    db.drop().await;
+}

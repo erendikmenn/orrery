@@ -19,7 +19,7 @@ use orrery_core::ids::{OrganizationId, WorkerTokenId, WorkspaceId};
 use orrery_core::pricing::PriceSource;
 use orrery_core::time::Timestamp;
 use orrery_meta::{
-    DEFAULT_PROJECT_NAME, MetaError, MetaStore, WORKSPACE_NAME_CONSTRAINT,
+    ApiKeyRole, DEFAULT_PROJECT_NAME, MetaError, MetaStore, WORKSPACE_NAME_CONSTRAINT,
     WORKSPACE_ORGANIZATION_CONSTRAINT,
 };
 use serde_json::json;
@@ -56,6 +56,10 @@ pub enum AdminCommand {
         /// When the key stops working (RFC 3339); never by default.
         #[arg(long)]
         expires_at: Option<Timestamp>,
+        /// `member`, or `admin` for a key that may also delete traces and
+        /// manage admin keys (ADR 0034). (`--role` is the server role.)
+        #[arg(long = "key-role", id = "key_role", default_value = "member")]
+        role: ApiKeyRole,
     },
     /// Create a worker token for a fleet of eval workers and print it
     /// (shown only once).
@@ -84,6 +88,17 @@ pub enum AdminCommand {
         /// The workspace.
         #[arg(long)]
         workspace: WorkspaceId,
+    },
+    /// Erase a workspace: refuse its requests, remove its trace store rows,
+    /// its blobs and its Postgres rows. Leaves a marker with only the id and
+    /// time, so a restored deployment erases it again. Irreversible.
+    EraseWorkspace {
+        /// The workspace.
+        #[arg(long)]
+        workspace: WorkspaceId,
+        /// Required: this cannot be undone.
+        #[arg(long)]
+        yes: bool,
     },
     /// Import global model prices from OpenRouter's public models API: a
     /// row for each model that has none yet or whose price changed.
@@ -122,6 +137,13 @@ pub async fn run(
         AdminCommand::RotateMasterKey | AdminCommand::ShredWorkspaceKeys { .. } => {
             keys(&meta, config, command).await
         }
+        AdminCommand::EraseWorkspace { workspace, yes } => {
+            if yes {
+                crate::erase::erase_command(&meta, config, workspace).await
+            } else {
+                Err(anyhow!("erase-workspace is irreversible; pass --yes"))
+            }
+        }
         command => execute(&meta, command).await,
     };
     meta.close().await;
@@ -129,6 +151,45 @@ pub async fn run(
     serde_json::to_writer_pretty(&mut *out, &output)?;
     writeln!(out)?;
     Ok(())
+}
+
+/// `create-api-key`: a key of `workspace`, printed once.
+async fn create_api_key(
+    meta: &MetaStore,
+    workspace: WorkspaceId,
+    name: &str,
+    expires_at: Option<Timestamp>,
+    role: ApiKeyRole,
+) -> anyhow::Result<serde_json::Value> {
+    if expires_at.is_some_and(|at| at <= Timestamp::now()) {
+        bail!("--expires-at is in the past");
+    }
+    let workspace = meta
+        .workspaces()
+        .find(workspace)
+        .await
+        .map_err(schema_hint)?
+        .ok_or_else(|| anyhow!("no workspace {workspace}"))?;
+    let created = meta
+        .api_keys()
+        .create_with_role(&workspace.scope(), name, expires_at, role)
+        .await?;
+    tracing::info!(
+        workspace = %workspace.id,
+        key_prefix = created.record.prefix,
+        role = %role,
+        "API key created"
+    );
+    Ok(json!({
+        "id": created.record.id,
+        "workspace_id": created.record.workspace_id,
+        "name": created.record.name,
+        "prefix": created.record.prefix,
+        "created_at": created.record.created_at,
+        "expires_at": created.record.expires_at,
+        "role": created.record.role.as_str(),
+        "key": created.key.expose(),
+    }))
 }
 
 /// Adds the hint for the most likely cause of a failed admin write.
@@ -197,40 +258,16 @@ async fn execute(meta: &MetaStore, command: AdminCommand) -> anyhow::Result<serd
             workspace,
             name,
             expires_at,
-        } => {
-            if expires_at.is_some_and(|at| at <= Timestamp::now()) {
-                bail!("--expires-at is in the past");
-            }
-            let workspace = meta
-                .workspaces()
-                .find(workspace)
-                .await
-                .map_err(schema_hint)?
-                .ok_or_else(|| anyhow!("no workspace {workspace}"))?;
-            let created = meta
-                .api_keys()
-                .create(&workspace.scope(), &name, expires_at)
-                .await?;
-            tracing::info!(
-                workspace = %workspace.id,
-                key_prefix = created.record.prefix,
-                "API key created"
-            );
-            Ok(json!({
-                "id": created.record.id,
-                "workspace_id": created.record.workspace_id,
-                "name": created.record.name,
-                "prefix": created.record.prefix,
-                "created_at": created.record.created_at,
-                "expires_at": created.record.expires_at,
-                "key": created.key.expose(),
-            }))
-        }
+            role,
+        } => create_api_key(meta, workspace, &name, expires_at, role).await,
         AdminCommand::CreateWorkerToken { .. }
         | AdminCommand::ListWorkerTokens
         | AdminCommand::RevokeWorkerToken { .. } => worker_tokens(meta, command).await,
         AdminCommand::RotateMasterKey | AdminCommand::ShredWorkspaceKeys { .. } => {
             bail!("data key commands need the configuration")
+        }
+        AdminCommand::EraseWorkspace { .. } => {
+            bail!("erase-workspace needs the configuration")
         }
         AdminCommand::SyncPrices { url, from_file } => {
             sync_prices(meta, &url, from_file.as_deref()).await
@@ -315,6 +352,27 @@ async fn keys(
                 .await
                 .map_err(schema_hint)?
                 .ok_or_else(|| anyhow!("no workspace {workspace}"))?;
+            // Durable before it is acknowledged, so a restored Postgres
+            // backup cannot bring the keys back unnoticed: the reconcile
+            // re-shreds what was created before this time (ADR 0034).
+            let blob = orrery_blob::BlobStore::open(&config.blob_url)
+                .await
+                .context("cannot open the blob store")?;
+            blob.put_tombstone(
+                workspace.id,
+                &orrery_blob::Tombstone {
+                    kind: orrery_blob::TombstoneKind::Shred,
+                    project_id: None,
+                    trace_ids: Vec::new(),
+                    run_ids: Vec::new(),
+                    feedback_ids: Vec::new(),
+                    deleted_at: Timestamp::now(),
+                    hours: Vec::new(),
+                    created_before: Some(Timestamp::now()),
+                },
+            )
+            .await
+            .context("cannot write the shred tombstone")?;
             let destroyed = meta
                 .provider_credentials()
                 .shred(&workspace.scope())
@@ -418,8 +476,39 @@ mod tests {
                 workspace: workspace.parse().unwrap(),
                 name: "ci".to_owned(),
                 expires_at: Some(Timestamp::parse("2030-01-01T00:00:00Z").unwrap()),
+                role: ApiKeyRole::Member,
             }
         );
+        let (_, command) = parse(&[
+            "orrery",
+            "admin",
+            "create-api-key",
+            "--workspace",
+            workspace,
+            "--name",
+            "ops",
+            "--key-role",
+            "admin",
+        ]);
+        assert!(matches!(
+            command,
+            AdminCommand::CreateApiKey {
+                role: ApiKeyRole::Admin,
+                ..
+            }
+        ));
+        let (_, command) = parse(&[
+            "orrery",
+            "admin",
+            "erase-workspace",
+            "--workspace",
+            workspace,
+            "--yes",
+        ]);
+        assert!(matches!(
+            command,
+            AdminCommand::EraseWorkspace { yes: true, .. }
+        ));
         let (_, command) = parse(&["orrery", "admin", "sync-prices"]);
         assert_eq!(
             command,
@@ -441,6 +530,18 @@ mod tests {
                 "w",
             ],
             &["orrery", "admin", "create-api-key", "--name", "ci"],
+            &[
+                "orrery",
+                "admin",
+                "create-api-key",
+                "--workspace",
+                workspace,
+                "--name",
+                "ci",
+                "--key-role",
+                "owner",
+            ],
+            &["orrery", "admin", "erase-workspace"],
             &["orrery", "admin", "delete-everything"],
         ] {
             assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
@@ -619,6 +720,35 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs containers: just test-integration"]
+    async fn create_api_key_stores_the_role_it_is_given() {
+        let db = TestDatabase::create().await;
+        let workspace = db.meta.ensure_local_tenant().await.unwrap().workspace.id;
+        let workspace = workspace.to_string();
+        for (args, role) in [
+            (&[][..], ApiKeyRole::Member),
+            (&["--key-role", "member"][..], ApiKeyRole::Member),
+            (&["--key-role", "admin"][..], ApiKeyRole::Admin),
+        ] {
+            let mut command = vec!["create-api-key", "--workspace", &workspace, "--name", "k"];
+            command.extend_from_slice(args);
+            let created = run_json(&db, &command).await.unwrap();
+            assert_eq!(created["role"], role.as_str(), "{args:?}");
+            let key = ApiKey::parse_str(created["key"].as_str().unwrap()).unwrap();
+            let stored = db
+                .meta
+                .api_keys()
+                .lookup(key.prefix())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.role, role, "{args:?}");
+        }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    #[allow(clippy::too_many_lines)]
     async fn data_keys_rotate_to_a_new_master_key_and_shred() {
         use base64::Engine as _;
         use orrery_core::crypto::{LocalKeyWrapper, MasterKey};
@@ -645,13 +775,18 @@ mod tests {
             .await
             .unwrap();
         let b64 = |byte: u8| base64::engine::general_purpose::STANDARD.encode([byte; 32]);
+        let blobs = tempfile::tempdir().unwrap();
+        let blob_url = format!("file://{}", blobs.path().display());
         let run_with = |args: Vec<String>| {
             let db = &db;
+            let blob_url = blob_url.clone();
             async move {
                 let mut full = vec![
                     "orrery".to_owned(),
                     "--database-url".to_owned(),
                     db.config.url.expose().clone(),
+                    "--blob-url".to_owned(),
+                    blob_url.clone(),
                 ];
                 full.extend(args);
                 let refs: Vec<&str> = full.iter().map(String::as_str).collect();

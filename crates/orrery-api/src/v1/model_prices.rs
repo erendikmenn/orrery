@@ -91,11 +91,13 @@ pub struct ModelPriceCreate {
     #[serde(default)]
     provider: Option<String>,
     model_pattern: String,
+    #[serde(deserialize_with = "orrery_core::json::deserialize_f64")]
     input_usd_per_million: f64,
+    #[serde(deserialize_with = "orrery_core::json::deserialize_f64")]
     output_usd_per_million: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "orrery_core::json::deserialize_f64_map")]
     input_price_details: BTreeMap<String, f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "orrery_core::json::deserialize_f64_map")]
     output_price_details: BTreeMap<String, f64>,
     #[serde(default)]
     valid_from: Option<Timestamp>,
@@ -223,6 +225,25 @@ mod tests {
 
     fn body(value: &Value) -> ModelPriceCreate {
         serde_json::from_value(value.clone()).unwrap()
+    }
+
+    /// Prices go through the token helpers. This build has `float_roundtrip`,
+    /// so their rounding is pinned in orrery-core; the refusal names them.
+    #[test]
+    fn prices_are_read_from_their_tokens() {
+        for field in [
+            r#"{"input_usd_per_million":1e400}"#,
+            r#"{"output_usd_per_million":1e400}"#,
+            r#"{"input_price_details":{"a":1e400}}"#,
+            r#"{"output_price_details":{"a":1e400}}"#,
+        ] {
+            let Err(err) = crate::v1::extract::decode_json::<ModelPriceCreate>(field.as_bytes())
+            else {
+                panic!("{field} was read");
+            };
+            let said = format!("{} {:?}", err.message, err.details);
+            assert!(said.contains("number must be finite"), "{field}: {said}");
+        }
     }
 
     #[test]

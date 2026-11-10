@@ -438,8 +438,8 @@ impl ValueCondition {
 /// Atomic predicates are two-valued: a comparison with a field that is
 /// null is false, except `neq`, which is true (a missing value is not equal
 /// to any value). So `not(eq(f, v))` and `neq(f, v)` agree.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "RawFilter", into = "RawFilter")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(into = "RawFilter")]
 pub enum RunFilter {
     /// All sub-filters match.
     And(Vec<RunFilter>),
@@ -513,7 +513,85 @@ enum RawValue {
 /// The key under which `serde_json`'s `arbitrary_precision` hands over a
 /// number read from text: a map of this one entry, holding its digits as a
 /// string. A number from a `serde_json::Value` may come as a plain number.
+/// The tagged decoding of [`RawFilter`] buffers its input, after which a number
+/// and an object spelling this key look the same, so [`RunFilter`]'s decoder
+/// clears such objects first ([`settle_numbers`]).
 const NUMBER_KEY: &str = "$serde_json::private::Number";
+
+/// The deepest JSON nesting of a filter accepted: what `serde_json` reads
+/// by default, and twice what [`MAX_FILTER_DEPTH`] levels of `and` take.
+const MAX_FILTER_JSON_DEPTH: usize = 128;
+
+/// Prepares a parsed filter for tagged decoding. An object that is the single
+/// key [`NUMBER_KEY`] is emptied: in a parsed tree a number is a `Value::Number`,
+/// so such an object is only ever an object, and emptied it decodes as no number
+/// and the field it was given to refuses it. An integer too wide for the buffer of
+/// that decoding becomes the nearest double ([`nearest_double`]).
+fn settle_numbers(value: &mut serde_json::Value) {
+    use serde_json::Value as Json;
+    match value {
+        Json::Object(map) if map.len() == 1 && map.contains_key(NUMBER_KEY) => map.clear(),
+        Json::Object(map) => map.values_mut().for_each(settle_numbers),
+        Json::Array(items) => items.iter_mut().for_each(settle_numbers),
+        Json::Number(number) => {
+            if let Some(nearest) = nearest_double(number) {
+                *number = nearest;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The nearest double of an integer past `u64`/`i64` but within `u128`/`i128`.
+/// `serde`'s buffer has no `u128` or `i128`, and refuses one naming no field;
+/// a double is what a filter reads such a number as anyway. A number past those
+/// widths already comes through as a double or an opaque number.
+fn nearest_double(number: &serde_json::Number) -> Option<serde_json::Number> {
+    let narrow = number.as_u64().is_some() || number.as_i64().is_some();
+    let wide = number.as_u128().is_some() || number.as_i128().is_some();
+    if narrow || !wide {
+        return None;
+    }
+    serde_json::Number::from_f64(number.as_f64()?)
+}
+
+impl<'de> Deserialize<'de> for RunFilter {
+    /// Reads the filter as text, so a number and an object spelling one stay
+    /// apart, and decodes the tree only after clearing what spells a number.
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let text = Box::<serde_json::value::RawValue>::deserialize(decoder)?;
+        if crate::json::nesting_depth(text.get().as_bytes()) > MAX_FILTER_JSON_DEPTH {
+            return Err(D::Error::custom(format!(
+                "must be at most {MAX_FILTER_DEPTH} levels deep"
+            )));
+        }
+        let mut tree = crate::json::parse_unique_keys(text.get()).map_err(D::Error::custom)?;
+        settle_numbers(&mut tree);
+        let raw = RawFilter::deserialize(tree).map_err(D::Error::custom)?;
+        Self::try_from(raw).map_err(D::Error::custom)
+    }
+}
+
+/// A filter inside another, decoded from the tree [`RunFilter`]'s decoder
+/// has already checked (its own decoding would need text it no longer has).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RawFilter")]
+struct NestedFilter(RunFilter);
+
+impl TryFrom<RawFilter> for NestedFilter {
+    type Error = ValidationError;
+
+    fn try_from(raw: RawFilter) -> Result<Self, Self::Error> {
+        RunFilter::try_from(raw).map(Self)
+    }
+}
+
+impl Serialize for NestedFilter {
+    fn serialize<S: serde::Serializer>(&self, encoder: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(encoder)
+    }
+}
 
 impl RawValue {
     fn number(digits: &str) -> Self {
@@ -635,13 +713,13 @@ impl RawValue {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum RawFilter {
     And {
-        filters: Vec<RunFilter>,
+        filters: Vec<NestedFilter>,
     },
     Or {
-        filters: Vec<RunFilter>,
+        filters: Vec<NestedFilter>,
     },
     Not {
-        filter: Box<RunFilter>,
+        filter: Box<NestedFilter>,
     },
     Eq {
         field: RunField,
@@ -805,6 +883,14 @@ pub(crate) fn membership(
     }
 }
 
+fn unnest(filters: Vec<NestedFilter>) -> Vec<RunFilter> {
+    filters.into_iter().map(|filter| filter.0).collect()
+}
+
+fn nest(filters: Vec<RunFilter>) -> Vec<NestedFilter> {
+    filters.into_iter().map(NestedFilter).collect()
+}
+
 impl TryFrom<RawFilter> for RunFilter {
     type Error = ValidationError;
 
@@ -813,9 +899,9 @@ impl TryFrom<RawFilter> for RunFilter {
             RawFilter::And { filters } | RawFilter::Or { filters } if filters.is_empty() => {
                 Err(ValidationError::new("filters", "must not be empty"))
             }
-            RawFilter::And { filters } => Ok(Self::And(filters)),
-            RawFilter::Or { filters } => Ok(Self::Or(filters)),
-            RawFilter::Not { filter } => Ok(Self::Not(filter)),
+            RawFilter::And { filters } => Ok(Self::And(unnest(filters))),
+            RawFilter::Or { filters } => Ok(Self::Or(unnest(filters))),
+            RawFilter::Not { filter } => Ok(Self::Not(Box::new(filter.0))),
             RawFilter::Eq { field, value } => compare(CompareOp::Eq, field, &value.scalar(field)?),
             RawFilter::Neq { field, value } => {
                 compare(CompareOp::Neq, field, &value.scalar(field)?)
@@ -900,9 +986,15 @@ impl TryFrom<RawFilter> for RunFilter {
 impl From<RunFilter> for RawFilter {
     fn from(filter: RunFilter) -> Self {
         match filter {
-            RunFilter::And(filters) => Self::And { filters },
-            RunFilter::Or(filters) => Self::Or { filters },
-            RunFilter::Not(filter) => Self::Not { filter },
+            RunFilter::And(filters) => Self::And {
+                filters: nest(filters),
+            },
+            RunFilter::Or(filters) => Self::Or {
+                filters: nest(filters),
+            },
+            RunFilter::Not(filter) => Self::Not {
+                filter: Box::new(NestedFilter(*filter)),
+            },
             RunFilter::Compare { op, field, value } => {
                 let value = RawValue::Scalar(value.to_scalar());
                 match op {
@@ -1216,6 +1308,140 @@ mod tests {
         let filter = json!({"op": "in", "field": "model", "values": {raw: "[\"a\"]"}});
         let error = parse_text(&filter.to_string()).unwrap_err();
         assert!(error.contains("model takes a list of values"), "{error}");
+    }
+
+    #[test]
+    fn an_object_spelling_a_number_is_refused_by_the_field_it_was_given_to() {
+        let number = "$serde_json::private::Number";
+        let spelled = json!({number: "5"});
+        let inner = json!({"op": "eq", "field": "total_tokens", "value": spelled});
+        for filter in [
+            inner.clone(),
+            json!({"op": "and", "filters": [inner]}),
+            json!({"op": "not", "filter": inner}),
+        ] {
+            let error = parse_text(&filter.to_string()).unwrap_err();
+            assert!(error.contains("total_tokens takes a number"), "{error}");
+            let error = parse(filter).unwrap_err();
+            assert!(error.contains("total_tokens takes a number"), "{error}");
+        }
+        let among = json!({"op": "in", "field": "total_tokens", "values": [1, spelled]});
+        let error = parse_text(&among.to_string()).unwrap_err();
+        assert!(
+            error.contains("values[1]: total_tokens takes a number"),
+            "{error}"
+        );
+        let values = json!({"op": "in", "field": "total_tokens", "values": spelled});
+        let error = parse_text(&values.to_string()).unwrap_err();
+        assert!(
+            error.contains("total_tokens takes a list of values"),
+            "{error}"
+        );
+        // Spelled with an escape, it is the same key.
+        let escaped = r#"{"op":"eq","field":"total_tokens","value":{"$serde_json::private::Numb\u0065r":"5"}}"#;
+        let error = parse_text(escaped).unwrap_err();
+        assert!(error.contains("total_tokens takes a number"), "{error}");
+        // A score and a feedback value have no field; both still refuse.
+        let score = json!({"op": "feedback", "key": "k", "score_op": "gt", "score": spelled});
+        assert!(parse_text(&score.to_string()).is_err(), "a spelled score");
+        let value = json!({"op": "feedback", "key": "k", "value_op": "eq", "value": spelled});
+        assert!(parse_text(&value.to_string()).is_err(), "a spelled value");
+    }
+
+    #[test]
+    fn a_filter_past_the_json_depth_is_refused_without_recursing() {
+        // Deep enough to overflow a recursive decoder's stack.
+        let depth = 200_000;
+        let text = format!(
+            "{}{{\"op\":\"exists\",\"field\":\"id\"}}{}",
+            "{\"op\":\"not\",\"filter\":".repeat(depth),
+            "}".repeat(depth)
+        );
+        let error = parse_text(&text).unwrap_err();
+        assert!(error.contains("levels deep"), "{error}");
+        // At the limit it decodes, and is left for `check_limits` to bound.
+        let at_limit = format!(
+            "{}{{\"op\":\"exists\",\"field\":\"id\"}}{}",
+            "{\"op\":\"not\",\"filter\":".repeat(MAX_FILTER_JSON_DEPTH - 1),
+            "}".repeat(MAX_FILTER_JSON_DEPTH - 1)
+        );
+        let filter = parse_text(&at_limit).unwrap();
+        assert!(filter.check_limits().is_err());
+    }
+
+    #[test]
+    fn an_integer_past_u64_is_a_number_to_its_field() {
+        // Read from text and through a `serde_json::Value`, which the buffer of
+        // tagged decoding used to refuse as u128 or i128 naming no field.
+        let compare = |filter: RunFilter| match filter {
+            RunFilter::Compare { op, field, value } => (op, field, value),
+            other => panic!("not a comparison: {other:?}"),
+        };
+        for (digits, expected) in [
+            ("18446744073709551616", 18_446_744_073_709_551_616.0),
+            ("123456789012345678901234567890", 1.234_567_890_123_456_8e29),
+            (
+                "-170141183460469231731687303715884105728",
+                -1.701_411_834_604_692_3e38,
+            ),
+            (
+                "340282366920938463463374607431768211455",
+                3.402_823_669_209_385e38,
+            ),
+        ] {
+            let text = format!(r#"{{"op":"gt","field":"total_cost","value":{digits}}}"#);
+            let from_value = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            for parsed in [parse_text(&text), parse(from_value)] {
+                let (op, field, value) = compare(parsed.unwrap());
+                assert_eq!((op, field), (CompareOp::Gt, RunField::TotalCost));
+                assert_eq!(value, FilterValue::Number(expected), "{digits}");
+            }
+        }
+        // In a list, and as a feedback score.
+        let listed = r#"{"op":"in","field":"total_tokens","values":[18446744073709551616]}"#;
+        assert!(matches!(
+            parse_text(listed).unwrap(),
+            RunFilter::In {
+                field: RunField::TotalTokens,
+                ..
+            }
+        ));
+        let score = r#"{"op":"feedback","key":"k","score_op":"gt","score":18446744073709551616}"#;
+        let RunFilter::Feedback {
+            score: Some(score), ..
+        } = parse_text(score).unwrap()
+        else {
+            panic!("not a score");
+        };
+        assert_eq!(
+            score.score.to_bits(),
+            18_446_744_073_709_551_616.0_f64.to_bits()
+        );
+        // A field that takes no number names itself, as for any other number.
+        let error =
+            parse_text(r#"{"op":"eq","field":"model","value":18446744073709551616}"#).unwrap_err();
+        assert!(error.contains("model takes"), "{error}");
+    }
+
+    #[test]
+    fn a_repeated_key_in_a_filter_is_refused() {
+        for text in [
+            r#"{"op":"eq","field":"total_tokens","value":1,"value":2}"#,
+            r#"{"op":"eq","op":"neq","field":"model","value":"a"}"#,
+            r#"{"op":"eq","field":"model","field":"name","value":"a"}"#,
+            r#"{"op":"and","filters":[{"op":"has_tag","tag":"a"}],"filters":[{"op":"has_tag","tag":"b"}]}"#,
+            // Nested, and with the second occurrence spelled with an escape.
+            r#"{"op":"not","filter":{"op":"eq","field":"model","value":"a","value":"b"}}"#,
+            r#"{"op":"eq","\u006fp":"neq","field":"model","value":"a"}"#,
+        ] {
+            let error = parse_text(text).unwrap_err();
+            assert!(error.contains("duplicate key"), "{text}: {error}");
+        }
+        // Distinct keys, a value naming the same text, and the field names of
+        // sibling objects are not repeats.
+        let distinct =
+            r#"{"op":"or","filters":[{"op":"has_tag","tag":"op"},{"op":"has_tag","tag":"a"}]}"#;
+        assert!(parse_text(distinct).is_ok());
     }
 
     #[test]

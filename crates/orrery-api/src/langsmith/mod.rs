@@ -133,6 +133,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             .route("/langsmith/runs/batch", post(ingest::batch))
             .route("/langsmith/runs/multipart", post(ingest::multipart))
             .route("/langsmith/runs/query", post(query::query))
+            .route("/langsmith/runs/delete", post(ingest::delete_runs))
             .route(
                 "/langsmith/runs/{run_id}",
                 get(runs::read_run).patch(ingest::update_run),

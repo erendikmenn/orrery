@@ -77,7 +77,7 @@ pub(super) struct Decoded {
 }
 
 /// Decodes one operation object.
-fn candidate(
+pub(super) fn candidate(
     index: u32,
     kind: OpKind,
     object: Map<String, Value>,

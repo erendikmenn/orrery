@@ -567,6 +567,14 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
   (always the ingesting one in the `all` role), and in other processes
   when the change's notification arrives (within milliseconds; within
   60 s if it is missed).
+- A `patch` naming a project by name normally trusts the name. The exception
+  is deletion: when a project of that name was deleted after the patch's
+  `start_time`, orrery reads the run's identity (same request, cache, then
+  storage). If it lies in a tombstone of that name, the event keeps that
+  identity and no project is created. Otherwise the name resolves as usual. The
+  check runs only for runs older than a same-named deletion, so ordinary patches
+  add no lookup. Within the 60 s cache window of a missed notification, another
+  process may still split such a run.
 - The deferral queue lives in memory and is bounded (64 MiB of events): an
   update that does not fit is written to `default` at once, with the same
   warning and metric. Shutdown writes the queue (resolved updates to their
@@ -644,7 +652,7 @@ list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
 | `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
 | `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` (at most 1,000,000, else **422**) | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
 | `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side), **except the reserved key `__progress`**, which orrery owns and keeps: `evaluate()`'s final PATCH sends `extra: {"metadata": …}` only (`_ExperimentManager._end` → `update_project(metadata=…)`), which would otherwise erase the progress hints and evaluator keys just when the comparison view needs them. A client value for `__progress` is ignored. |
-| `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again). Its runs are not deleted yet: they stay readable by run and trace id, outside every project query. |
+| `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again). Its runs are not deleted yet: they stay readable by run and trace id, outside every project query, until the trace store erases them or a replay omits them. |
 
 `TracerSession` (`schemas.py › TracerSession`, pydantic): `id`, `name`,
 `description`, `start_time`, `end_time`, `extra`, **`tenant_id` (required; the
@@ -915,7 +923,10 @@ platform endpoints:
   (`schemas.py › UpsertExamplesResponse`). One request is one new dataset
   version. `use_source_run_io: true` copies the source run's inputs and
   outputs server side; `split` is a string or a list, stored as the example's
-  splits and returned in `metadata.dataset_split`.
+  splits and returned in `metadata.dataset_split`. A create that names none is
+  in the default split `base`, which is also a valid name, and an update that
+  names none keeps the example's splits
+  ([data-model.md 11](data-model.md#11-datasets-examples-and-experiments)).
 
   **Creating an example whose id exists.** Example ids are unique per
   workspace ([data-model.md 2](data-model.md#2-tenancy-keys)). The request is
@@ -992,9 +1003,11 @@ API):
   reads nothing). With `id` alone (repeated, at most 1,000), each example
   is read at its own dataset's newest version created at or before
   `as_of`, which must then be a time. `splits` (repeated) keeps examples
-  in any of them, `metadata` (a JSON object) those whose metadata holds
-  every key with an equal value; `limit` 1 to 100 (else 422), `offset` at
-  most 1,000,000. Newest first by the example's (`created_at`, `id`);
+  in any of them (`base` selects the default split, whether given or
+  defaulted), `metadata` (a JSON object) those whose metadata as read,
+  `dataset_split` included, holds every key with an equal value (a list
+  matches when it holds the listed items); `limit` 1 to 100 (else 422),
+  `offset` at most 1,000,000. Newest first by the example's (`created_at`, `id`);
   `order` is ignored. `filter` (P2) is **422**. `inline_s3_urls` is
   ignored: attachment URLs are always the absolute signed URLs of 7.3.
 - `select` names the fields returned besides `id`; without it the
@@ -1031,6 +1044,15 @@ P2: `POST /v1/platform/examples/multipart` (upsert),
 `GET /datasets/{id}/versions/diff`, `GET|PUT /datasets/{id}/splits`,
 `POST /datasets/upload` (CSV), dataset sharing and `/public/...` endpoints,
 `GET /datasets/{id}/openai_ft`.
+
+`PUT /datasets/{id}/splits`, when built: adding an example whose only split is
+`base` replaces `base`, as `split` on an update does; adding any other example
+appends the split, and adding to `base` appends `base`. Removing an example's
+last split leaves it in `base`, so removing `base` from an example only in
+`base` changes nothing and succeeds. The handler writes `base` itself, because
+the column refuses an empty list. Since a given and a defaulted `base` are one
+state, an example that named only `base` also leaves it when added elsewhere;
+adding it to `base` afterwards keeps both.
 
 `create_example_from_run` reads the run (`GET /runs/{id}`) and creates the
 example client side, so it needs no endpoint of its own.
@@ -1174,6 +1196,16 @@ P2: `evaluate_comparative` (`POST /datasets/comparative` returning a
 `feedback_group_id`), `POST /datasets/{id}/runs` (`get_experiment_results`,
 deprecated), `POST /sessions/{id}/insights`.
 
+## 8a. Deleting runs: `POST /runs/delete` (P1)
+
+Body `{"session_id": "<uuid>", "trace_ids": ["<uuid>", ...]}`, both required,
+at most 1000 ids; unknown fields are 422. Only an admin principal (an `admin`
+key or the local user); others 403. Answers 200 `{}`: the trace is fenced and
+a tombstone written before the answer, and its rows go in the background.
+Ids with stored runs only in another project are ignored; ids with no stored
+run are fenced, so a late span cannot create them
+([data-model.md 4.4](data-model.md#44-personal-data)).
+
 ## 9. Reading runs (P1)
 
 Every trace-store read has a monotonic deadline (default three seconds,
@@ -1273,13 +1305,19 @@ fields (a run whose end arrived before its start; every OTLP run stores no
 `GET /runs/{run_id}` also returns `parent_run_ids` (the ancestors named by
 `dotted_order`, root first), token and cost details from the run's
 `usage_metadata` (`prompt_token_details` from `input_token_details`,
-integers only; `completion_token_details`, `prompt_cost_details`,
+integers only (a stored count such as `3.0` or `1E+003` reads as the integer
+`3` or `1000`); `completion_token_details`, `prompt_cost_details`,
 `completion_cost_details` likewise), `app_path: null` (orrery's UI routes
 are not LangSmith's), and `s3_urls` only from processes that hold
 `ORRERY_URL_SIGNING_KEY` (empty otherwise). The `/langsmith/runs` prefix,
 reads included, is served by the processes that run ingest (`all`,
 `ingest`); in other processes those routes, like every unimplemented
 path under `/langsmith`, answer 501.
+
+`is_root` is the stored fact. A rootless trace is not listed by `is_root:
+true` and not counted in session stats; read it by `trace`, or through
+orrery's `POST /api/v1/traces/query`. /api/v1 `rootless_*` counts have no
+LangSmith field.
 
 ### 9.1 Token and cost rollups
 

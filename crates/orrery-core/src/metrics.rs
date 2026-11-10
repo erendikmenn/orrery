@@ -254,6 +254,10 @@ pub struct Metrics {
     pub archive_segment_duration: Histogram,
     /// Bytes queued and in flight in the archive writer.
     pub archive_buffered_bytes: Gauge,
+    /// Archived records the scrub could not verify and left as they were.
+    pub archive_scrub_failed: Counter,
+    /// Records rewritten or removed by the scrub.
+    pub archive_scrubbed: Counter,
     /// Blob store operations, by operation and outcome.
     pub blob_operations: Family<OpOutcomeLabels, Counter>,
     /// Blob store operation durations, by operation.
@@ -280,8 +284,16 @@ pub struct Metrics {
     /// (sampled by the worker role).
     pub queue_jobs: Family<JobStateLabels, Gauge>,
     /// Terminal jobs past the retention horizon still awaiting compaction
-    /// after the last compactor run, counted up to one million.
+    /// after this process's last compactor run (failed and held runs too),
+    /// counted up to one million; 0 in a process that does not run it.
     pub queue_compaction_backlog: Gauge,
+    /// Jobs the compactor removed (their receipts stay).
+    pub queue_jobs_compacted: Counter,
+    /// Compactor runs, by outcome (`ok`, `partial`, `error`, `held`).
+    pub queue_compaction_runs: Family<OutcomeLabels, Counter>,
+    /// When the last `ok` compactor run of this process ended, in Unix
+    /// seconds.
+    pub queue_compaction_last_success: Gauge,
     /// Outbound LLM calls, by caller and outcome.
     pub llm_calls: Family<LlmCallLabels, Counter>,
     /// Durations of outbound LLM calls that reached the provider, by
@@ -346,6 +358,8 @@ impl Metrics {
             archive_segment_bytes: bytes(),
             archive_segment_duration: seconds(),
             archive_buffered_bytes: Gauge::default(),
+            archive_scrub_failed: Counter::default(),
+            archive_scrubbed: Counter::default(),
             blob_operations: Family::default(),
             blob_duration: Family::new_with_constructor(seconds),
             postgres_connections: Family::default(),
@@ -358,6 +372,9 @@ impl Metrics {
             queue_job_outcomes: Family::default(),
             queue_jobs: Family::default(),
             queue_compaction_backlog: Gauge::default(),
+            queue_jobs_compacted: Counter::default(),
+            queue_compaction_runs: Family::default(),
+            queue_compaction_last_success: Gauge::default(),
             llm_calls: Family::default(),
             llm_call_duration: Family::new_with_constructor(seconds),
             rule_scheduler_leader: Gauge::default(),
@@ -401,6 +418,16 @@ impl Metrics {
             "ingest_operations",
             "Ingested operations (runs, spans) by protocol and result",
             metrics.ingest_operations.clone(),
+        );
+        registry.register(
+            "archive_scrub_failed",
+            "Archived records the scrub could not verify and left as they were",
+            metrics.archive_scrub_failed.clone(),
+        );
+        registry.register(
+            "archive_scrubbed",
+            "Archived records rewritten or removed by the scrub",
+            metrics.archive_scrubbed.clone(),
         );
         registry.register(
             "ingest_rejected_operations",
@@ -582,6 +609,22 @@ impl Metrics {
             "queue_compaction_backlog",
             "Terminal jobs past the retention horizon awaiting compaction, up to one million",
             metrics.queue_compaction_backlog.clone(),
+        );
+        registry.register(
+            "queue_jobs_compacted",
+            "Terminal jobs the compactor removed",
+            metrics.queue_jobs_compacted.clone(),
+        );
+        registry.register(
+            "queue_compaction_runs",
+            "Compactor runs by outcome",
+            metrics.queue_compaction_runs.clone(),
+        );
+        registry.register_with_unit(
+            "queue_compaction_last_success_timestamp",
+            "When the last ok compactor run of this process ended, in Unix time",
+            Unit::Seconds,
+            metrics.queue_compaction_last_success.clone(),
         );
         registry.register(
             "queue_jobs",

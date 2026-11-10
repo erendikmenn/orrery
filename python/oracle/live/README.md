@@ -49,17 +49,18 @@ Every report states the policy used. Changing policies is not a product fix.
 ## Reviewed mapping rules
 
 Each protocol family counts its own versions, and `normalize.REVIEWED_RULES` names
-the one this model was read against: LangSmith 5, OTLP 5. A new version is refused
+the one this model was read against: LangSmith 5, OTLP 6. A new version is refused
 until it has been read and added here; `capture-schema` is the same kind of review.
 Read is not compared: the table says what the model does with each version.
 
 | Version | What it changed (data-model) | Model |
 | --- | --- | --- |
-| 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared semantically under G2, and offloaded bytes exactly, so it predicts this unchanged |
+| 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared as canonical JSON with exact tokens (LG2 in FINDINGS.md), and offloaded bytes exactly, so it predicts this unchanged |
 | 3 | Counts are finite mathematical integers: `3`, `3.0`, `3e0` (section 9) | `token_count` already reads these, and drops the rest |
 | 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The lockstep sends no feedback. The feedback audit predicts every record's operation, version and row from the requests it sent, then holds each stored row to the prediction of its version. Each id's newest stored row must be at its last write's version, and no stored row at a version no write had |
 | LangSmith 5 | A patch with an empty `extra` provides nothing (section 5.3) | `normalize` drops it, and every provided `extra` sets the map, empty without a `metadata` key |
 | OTLP 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | [span_mapping.py](src/orrery_oracle_live/span_mapping.py) models them from sections 4.1, 4.2, 7 and 9, and the lockstep's `deliver_ai` rule sends them through both OTLP encodings |
+| OTLP 6 | A reported OTLP cost keeps its source number in `usage_details` (section 9) | `model.usage` keeps the source number in `detail` and rounds only the typed cost; the usage variant of an OTLP span reports `llm.cost.total` = `0.023993399999999998`, and OTLP numbers compare by binary64 value |
 
 `span_mapping` declares the OTLP attributes it reads. It refuses any other name a rule
 reads, and any `ai.*` name the contract does not mention only reaches the raw attributes.

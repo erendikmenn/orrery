@@ -187,7 +187,9 @@ class DatasetMachine:
                 "ls": bool(c.random.getrandbits(1)),
                 "slot": c.random.randrange(3),
                 "value": c.random.choice([0, 1, "İ😀", "changed"]),
-                "splits": c.random.choice([["train"], ["test", "train", "test"], ["İ😀"]]),
+                "splits": c.random.choice(
+                    [["train"], ["test", "train", "test"], ["İ😀"], ["base"], ["train", "base"]]
+                ),
             }
             for _ in range(steps)
         ]

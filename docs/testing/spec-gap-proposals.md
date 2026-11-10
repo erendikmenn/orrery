@@ -30,7 +30,7 @@ The contracts, ADRs and implementation records supersede that baseline text.
 | --- | --- | --- |
 | 1 | D3 | DONE (`f3da49f`) — local authority and Origin admission |
 | 2 | D5 | DONE (`ea44ab1`) — live runner credential references and scoped reads |
-| 3 | D24 | DONE (`1b2cb50`, `091f099`, `42ff939`, `6f031c8`) — deletion/admission fences, credential-unusable feedback, per-row outcome regressions |
+| 3 | D24 | DONE (`1b2cb50`, `091f099`, `42ff939`, `6f031c8`) — deletion/admission fences, credential-unusable feedback, per-row outcome regressions. Settled again in [ADR 0035](../adr/0035-late-work-around-deleted-dependencies.md): no AC 28.6 row is open, data model 12.1 has 18 rows, and the crash and race matrix runs under `just test-integration` |
 | 4 | D23 | DONE (`d5946e0`) — terminal detail compaction and durable receipts |
 | 5 | D1 / IO G1 / oracle G1 | DONE (`0f73114`) — lossless numeric tokens and versioned replay |
 | 6 | O2 | DONE (`1a29a7d`) — merged replay invariance versus physical counts |
@@ -57,6 +57,7 @@ The contracts, ADRs and implementation records supersede that baseline text.
 | 27 | D6 / IO G3 / oracle G3 | DONE (`0d4ed18`) — UTF-8 byte index limits and full-extra fidelity |
 | 28 | D6 / IO G8 / oracle G8 | DONE (`44bef3d`, `b76ba8e`) — Unicode scalar previews across producers, comment preview unit |
 | 29 | C3 | DONE (`f1b79ab`) — optional workspace header matrix |
+| 31 | DS-12 | DONE (`16da398`, `031ec2b`) — `base` is the default split and an ordinary name; native empty-list refusal; `dataset_split` in the metadata filter |
 
 D6 is DONE through its seven rows; it is not a separate behavior change.
 The additional campaign findings are closed by:
@@ -75,7 +76,8 @@ outcome, but both race orders are exercised only for rows 1 and 8, and the
 complete race/crash matrix and long-duration retention soak are campaign work,
 not established by these regressions. Terminal compaction remains operator-enabled
 by the rollout setting in ADR 0023, so the 30-day horizon takes effect only after
-an operator enables it. Quantile cost increased; [the rollout measurements](quantile-rollout.md)
+an operator enables it; ADR 0033 turns it on by default once its measured gates
+pass. Quantile cost increased; [the rollout measurements](quantile-rollout.md)
 record that tradeoff and do not promise a service latency bound. The oracle was
 not modified. Registry links describe reviewed assertion clauses, not passing
 exhaustive campaign coverage.
@@ -948,6 +950,45 @@ optional. ADR **no**. Code: retain auth behavior; no generated-type change neede
 foreign/malformed header in both modes and SDK surfaces. Oracle: distinguish
 omission from an invalid supplied value. **AC:** TEN-009, TEN-011, TEN-013.
 
+## 30. RL-015 — Traces whose root never arrives
+
+**Contract.** Data model 5.4 says children may precede parents, forever if a
+process crashed, and 6 forbids a synthetic parent. No section said what a trace
+without a root is, so a per-trace view had no rule for it.
+
+**Today.** `is_root` is `parent_run_id IS NULL`, and `root_only`, stats and threads
+filter on it, so a killed agent and every live OTel agent stay out of them. The
+real-model ledgers hold 83 rootless traces under `field` and 104 under
+`field-linux`, and a head would read `success` in all of them while four hold an
+error run.
+
+**Options / recommendation.** Document only; redefine `is_root`; write a synthetic
+root; list the placeholder; a head inside run reads; a run-level scope; or a
+separate trace read. Recommend the **separate trace read**, without an `external`
+state: `POST /api/v1/traces/query` returns `TraceSummary` with null outcome fields
+for a rootless trace, `root_state` (`present`, `awaiting`, `absent`) and a separate
+`remote_parent` that needs every top run to be remote.
+
+**Decision effect.** New data model 5.7, amended 5.4 and 7, langsmith-compat 9 and
+architecture 16.1. ADR **yes**: [0031](../adr/0031-traces-without-a-root.md). Code:
+trace read, thread turns and stats counts; no migration, event, archive or mapping
+change. Tests: real ClickHouse and HTTP; the oracle models the head, `root_state`,
+the turn rule and the counts. A rule's default filter stays `is_root = true`.
+**AC:** MRG-041, MRG-042, MRG-043, QRY-047, QRY-048, STA-011, THR-001, THR-009,
+THR-010.
+
+## 31. Decision DS-12 (2026-11-07)
+
+`base` is the default split and an ordinary name; a given and a defaulted `base`
+are one state. 'none is `base`' meant that naming none gives `base`; it was never
+a ban. Basis: reads always return `dataset_split` and writes accept it, so a read's
+`["base"]` must be writable; neither SDK reserves the name; experiments must select
+the default split. Consequences: `/api/v1` refuses an empty
+`metadata.dataset_split`, the metadata filter sees `dataset_split`, and
+`PUT /datasets/{id}/splits` follows the rule in
+[langsmith-compat 7.2](../contracts/langsmith-compat.md#72-examples). This is an
+orrery decision, not LangSmith parity evidence.
+
 ## Decision index and review gates
 
 | Source gap | Entry |
@@ -967,6 +1008,33 @@ omission from an invalid supplied value. **AC:** TEN-009, TEN-011, TEN-013.
 | Oracle O1/O2/O3/O4/O5/O6/O7 | 18 / 6 / 19 / 9 / 7 / 26 / 8 |
 | Oracle L1/L2 | 23 / 22 and 24 |
 | Coverage C1/C2/C3 | 13 / 10 / 29 |
+| RL-015 | 30 |
+| DS-12 | 31 |
+| RL-010 | 32 |
+
+## 32. RL-010 — Personal data, attribute redaction and trace erasure
+
+**Contract.** Data model 4.4 is new: all sent data is customer content, OTLP
+ingest removes a narrow default-on key set before mapping, records keep their
+request as received and list what was removed, trace deletion is a fence, a
+tombstone and a background removal, and an offline scrub bounds how long
+removed values and deleted traces stay on disk.
+
+**Today.** A real exporter sent the signed-in email on every span and orrery
+stored it, with no way to delete a trace or erase a workspace.
+
+**Options / recommendation.** Contract text only; rewriting before the archive;
+read-time masking; D-final as adopted, with `redacted_keys` per record, a separate
+tombstone prefix, admin key roles and the offline scrub. Rejected: regex or
+model PII detection, per-workspace archive encryption in V1, and the metadata
+delete selector (absent from the LangSmith spec).
+
+**Decision effect.** New data model 4.4, amended 4.1, 8.3, 8.4, 10 and 12.1,
+`langsmith-compat` 8a; ADR **yes**: [0034](../adr/0034-personal-data-redaction-and-erasure.md),
+amending ADR 0006. Code: ingest redaction, replay modes, the fence, trace deletion,
+workspace erasure, reconcile and the scrub. OTLP mapping rules 6. Tests: real
+ClickHouse, Postgres and S3-less file blob; oracle `model/redaction.py`; criteria
+PRV-001 to 010; F-DEL rows 19 to 26.
 
 Approval should identify the chosen option, exact contract amendment and any
 version/migration boundary. A change to canonical bytes, sample membership,

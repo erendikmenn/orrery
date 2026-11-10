@@ -86,6 +86,14 @@ pub(crate) const fn counts_for_mapping(rules: u32) -> orrery_core::usage::CountP
     }
 }
 
+pub(crate) fn cost_policy() -> orrery_core::usage::CostPolicy {
+    if MAPPING.with(std::cell::Cell::get) < crate::otlp::SOURCE_COST_RULES {
+        orrery_core::usage::CostPolicy::Rounded
+    } else {
+        orrery_core::usage::CostPolicy::Source
+    }
+}
+
 /// Scope recorded rules to a synchronous decoder. Never hold across await:
 /// each blocking decoder restores its thread's mapping on return or unwind.
 pub(crate) fn with_mapping_rules<T>(rules: u32, decode: impl FnOnce() -> T) -> T {

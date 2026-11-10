@@ -418,6 +418,277 @@ async fn stored_metadata_stays_bounded_by_what_was_sent() {
     f.drop().await;
 }
 
+/// The URL-encoded metadata filter `{"x":<number>}`.
+fn metadata_query(number: &str) -> String {
+    format!("metadata=%7B%22x%22%3A{number}%7D")
+}
+
+/// This pins the routes and real `@>` semantics. Any orrery-api test build has
+/// `float_roundtrip`, so the conversion itself is pinned in orrery-core, by
+/// `binary64_numbers_are_the_nearest_value_of_the_token` run alone.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn jsonb_holds_the_nearest_value_and_a_filter_can_miss_an_older_row() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let dataset = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/datasets",
+            Some(&f.key),
+            Some(&json!({"name": "numbers-nearest"})),
+        ),
+    )
+    .await;
+    assert_eq!(dataset.status, StatusCode::OK, "{}", dataset.body);
+    let dataset_id = dataset.body["id"].as_str().unwrap().to_owned();
+    let example = |number: &str| {
+        let metadata = orrery_core::json::parse(&format!(r#"{{"x":{number}}}"#)).unwrap();
+        json!({"dataset_id": dataset_id, "inputs": {"q": 1}, "metadata": metadata})
+    };
+    // Every written row takes the nearest value, on the example route too.
+    // jsonb spells it as numeric does, so the value is what reads back.
+    let mut ids = Vec::new();
+    for (number, stored) in [
+        ("0.018424799999999998", 0.018_424_799_999_999_998),
+        ("9007199254740993.0", 9_007_199_254_740_992.0),
+        ("1.7976931348623158e308", f64::MAX),
+    ] {
+        let body = example(number);
+        let created = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/examples",
+                Some(&f.key),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::OK, "{number}: {}", created.body);
+        assert_eq!(
+            created.body["metadata"]["x"].as_f64(),
+            Some(stored),
+            "{number}"
+        );
+        ids.push(created.body["id"].as_str().unwrap().to_owned());
+    }
+
+    // A row the earlier conversion wrote, holding the neighbouring value:
+    // nothing migrates it.
+    let old = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/examples",
+            Some(&f.key),
+            Some(&example("0.018424799999999998")),
+        ),
+    )
+    .await;
+    assert_eq!(old.status, StatusCode::OK, "{}", old.body);
+    let old_id = old.body["id"].as_str().unwrap().to_owned();
+    let updated = sqlx::query(
+        "UPDATE example_revisions SET metadata = '{\"x\":0.0184248}'::jsonb WHERE example_id = $1",
+    )
+    .bind(old_id.parse::<uuid::Uuid>().unwrap())
+    .execute(f.pg.meta.pool())
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+
+    let listed = |number: &str| {
+        request(
+            Method::GET,
+            &format!(
+                "/langsmith/examples?dataset={dataset_id}&{}",
+                metadata_query(number)
+            ),
+            Some(&f.key),
+            None,
+        )
+    };
+    let matched = |answer: &support::Answer| -> Vec<String> {
+        let rows = answer.body.as_array().unwrap();
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Both spellings of one value find the row of that value, not the old row.
+    for number in ["0.018424799999999998", "1.8424799999999998e-2"] {
+        let found = send(&router, listed(number)).await;
+        assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+        assert_eq!(matched(&found), vec![ids[0].clone()], "{number}");
+    }
+    let found = send(&router, listed("0.0184248")).await;
+    assert_eq!(matched(&found), vec![old_id], "the older row's own value");
+    let found = send(&router, listed("9007199254740993.0")).await;
+    assert_eq!(matched(&found), vec![ids[1].clone()]);
+    f.drop().await;
+}
+
+/// `depth` objects around `leaf`, as stored text.
+fn nested_object(depth: usize, leaf: &str) -> String {
+    format!("{}{leaf}{}", r#"{"d":"#.repeat(depth), "}".repeat(depth))
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn stored_usage_keeps_its_tokens_on_both_read_surfaces() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let text = |answer: &support::Answer| String::from_utf8_lossy(&answer.bytes).into_owned();
+    let details = r#""input_cost_details":{"cache":1E-07},"input_token_details":{"audio":1E+001,"cache_read":3.0,"negative":-1,"note":"x","part":1.5},"input_tokens":3.0"#;
+    let plain = format!(r#"{{"big":1e22,"cost":1E-06,{details}}}"#);
+    // serde_json refuses both: its nesting limit, its private number key.
+    let deep = format!(r#"{{"deep":{},{details}}}"#, nested_object(200, "1E-06"));
+    let private = format!(r#"{{"$serde_json::private::Number":"1",{details}}}"#);
+    for usage in [plain, deep, private] {
+        let run = RunId::new_v7();
+        let mut event = root_run(run, ago(10), "numbers", "usage", "llm");
+        event["outputs"] =
+            orrery_core::json::parse(&format!(r#"{{"usage_metadata":{usage}}}"#)).unwrap();
+        // `json!` would read the numbers again and respell them.
+        let batch = serde_json::Map::from_iter([(
+            "post".to_owned(),
+            serde_json::Value::Array(vec![event]),
+        )]);
+        f.ingest_batch(&router, &serde_json::Value::Object(batch))
+            .await;
+
+        let read = |path: String| request(Method::GET, &path, Some(&f.key), None);
+        let native = send(&router, read(format!("/api/v1/runs/{run}"))).await;
+        assert_eq!(native.status, StatusCode::OK, "{}", native.body);
+        assert!(
+            text(&native).contains(&format!(r#""usage_details":{usage}"#)),
+            "{usage}: {}",
+            text(&native)
+        );
+        let sdk = send(&router, read(format!("/langsmith/runs/{run}"))).await;
+        assert_eq!(sdk.status, StatusCode::OK, "{}", sdk.body);
+        // `Answer::body` comes from `serde_json`, which refuses these outputs.
+        let body = orrery_core::json::parse(&text(&sdk)).unwrap();
+        assert_eq!(
+            body["prompt_token_details"].to_string(),
+            r#"{"audio":10,"cache_read":3,"negative":-1}"#,
+            "{usage}"
+        );
+        assert!(
+            text(&sdk).contains(r#""prompt_cost_details":{"cache":1E-07}"#),
+            "{usage}: {}",
+            text(&sdk)
+        );
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn stored_attributes_and_links_keep_their_tokens_on_read() {
+    use orrery_ingest::testing::otlp;
+    let f = Fixture::new().await;
+    let router = f.router();
+    let text = |answer: &support::Answer| String::from_utf8_lossy(&answer.bytes).into_owned();
+    let (trace, span_id) = (otlp::trace_id(), otlp::span_id());
+    let pairs = [("x", json!(1e22)), ("y", json!(1e-6))];
+    let private = "$serde_json::private::Number";
+    let mut attributes = otlp::attributes(&pairs);
+    attributes.push(otlp::attribute(private, &json!("1")));
+    let mut span = otlp::span(
+        trace,
+        span_id,
+        None,
+        "numbers",
+        ago(10),
+        Some(ago(9)),
+        attributes.clone(),
+    );
+    span.links.push(otlp::Link {
+        trace_id: bytes::Bytes::copy_from_slice(&otlp::trace_id()),
+        span_id: bytes::Bytes::copy_from_slice(&otlp::span_id()),
+        attributes,
+        ..otlp::Link::default()
+    });
+    support::export_otlp(
+        &router,
+        &f.key,
+        "numbers",
+        &otlp::request(vec![], vec![span]),
+    )
+    .await;
+
+    let run = otlp::run_id(trace, span_id);
+    let read = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/runs/{run}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let stored = format!(r#"{{"{private}":"1","x":1e+22,"y":1e-6}}"#);
+    assert!(
+        text(&read).contains(&format!(r#""span":{stored}"#)),
+        "{}",
+        text(&read)
+    );
+    assert!(
+        text(&read).contains(&format!(r#""attributes":{stored}"#)),
+        "{}",
+        text(&read)
+    );
+    // `Answer::body` comes from `serde_json`, which refuses the key.
+    let body = orrery_core::json::parse(&text(&read)).unwrap();
+    assert_eq!(body["links"].as_array().map(Vec::len), Some(1));
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_extra_and_source_metadata_keep_their_tokens() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    f.ingest_batch(
+        &router,
+        &json!({"post": [root_run(run, ago(10), "numbers", "root", "chain")]}),
+    )
+    .await;
+    let text = |answer: &support::Answer| String::from_utf8_lossy(&answer.bytes).into_owned();
+    let created = send(
+        &router,
+        raw(
+            Method::POST,
+            "/langsmith/feedback",
+            &f.key,
+            format!(
+                r#"{{"run_id":"{run}","key":"k","extra":{{"e":2.50E-1}},"feedback_source":{{"type":"api","metadata":{{"m":1E+003}}}}}}"#
+            ),
+        ),
+    )
+    .await;
+    assert!(created.status.is_success(), "{}", created.body);
+    let id = created.body["id"].as_str().unwrap();
+    let read = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/feedback/{id}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert!(text(&read).contains(r#""m":1E+003"#), "{}", text(&read));
+    assert!(text(&read).contains(r#""e":2.50E-1"#), "{}", text(&read));
+    f.drop().await;
+}
+
 /// A JSON request with `body` as its exact bytes.
 fn raw(method: Method, path: &str, key: &str, body: String) -> Request<Body> {
     Request::builder()

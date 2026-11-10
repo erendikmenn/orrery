@@ -103,6 +103,25 @@ impl BlobStore {
         self.offload(canonical_json, key).await
     }
 
+    /// [`BlobStore::store_run_payload`] for a replay into fresh tables:
+    /// offloaded under `replays/{replay}/payloads/...`, so it can never
+    /// overwrite a blob the live tables point to (its key holds the event
+    /// id, and its pointer the old size and hash).
+    pub async fn store_replayed_run_payload(
+        &self,
+        replay: uuid::Uuid,
+        identity: &RunIdentity,
+        event_id: EventId,
+        field: PayloadField,
+        canonical_json: String,
+    ) -> Result<Payload, BlobError> {
+        if !Payload::must_offload(canonical_json.len()) {
+            return Ok(Payload::inline(canonical_json));
+        }
+        let key = keys::replay_payload_key(replay, identity, event_id, field);
+        self.offload(canonical_json, key).await
+    }
+
     /// The stored form of an example's `inputs` or `outputs`, offloaded
     /// like run payloads under
     /// `examples/{workspace}/{dataset}/{example}/{upload}/{field}.json.zst`

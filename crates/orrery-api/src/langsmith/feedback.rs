@@ -189,7 +189,7 @@ pub async fn update(
         .update_langsmith(request(&tenant, &uri, &headers), id, body)
         .await
         .map_err(|e| match e {
-            FeedbackError::NotFound => not_found(),
+            FeedbackError::NotFound | FeedbackError::TraceDeleted => not_found(),
             other => failed(&other),
         })?;
     Ok(Json(feedback_json(&updated)).into_response())
@@ -209,7 +209,7 @@ pub async fn delete(
         .delete_langsmith(request(&tenant, &uri, &headers), id)
         .await
         .map_err(|e| match e {
-            FeedbackError::NotFound => not_found(),
+            FeedbackError::NotFound | FeedbackError::TraceDeleted => not_found(),
             other => failed(&other),
         })?;
     Ok(Json(json!({})).into_response())
