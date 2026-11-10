@@ -528,7 +528,9 @@ function comparisonColumns({
               <MonoValue>{text}</MonoValue> worse
             </span>
           ) : (
-            <MonoValue>{text}</MonoValue>
+            <span title={text}>
+              <MonoValue>{text}</MonoValue>
+            </span>
           );
         },
       })),

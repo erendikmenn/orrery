@@ -150,6 +150,25 @@ describe("the band and a row", () => {
     expect(links[0]?.getAttribute("href")).toContain("/traces/");
   });
 
+  it("names a long score value in full on hover, since the column cuts it", async () => {
+    const long = "partially correct but missing the second clause";
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row(
+              [run(1)],
+              [comparisonRun({ feedback: { correct: [score(null, { value: long })] } })],
+            ),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const value = within(table).getByText(long);
+    expect(value.closest("[title]")?.getAttribute("title")).toBe(long);
+  });
+
   it("reads a score below the baseline in accent, with the word", async () => {
     renderApp(BOTH, routes());
     const table = await screen.findByRole("table", { name: "Comparison" });
