@@ -429,7 +429,7 @@ test("the datasets screen is built and reads inside the frame", { skip }, async 
     () => `/w/${seeded.workspaceId}/datasets`,
     async (page) => {
       await page.getByRole("heading", { name: "Datasets", exact: true }).waitFor();
-      assert.equal(await page.getByText("This screen is not built yet").count(), 0);
+      assert.ok((await page.getByRole("button", { name: "Create dataset" }).count()) > 0);
     },
   );
 });
