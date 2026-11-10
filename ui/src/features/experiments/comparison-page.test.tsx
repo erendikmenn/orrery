@@ -177,6 +177,20 @@ describe("the band and a row", () => {
     expect(worse.textContent).toContain("worse");
   });
 
+  it("keeps the word worse whole, and cuts only the number beside it", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => compareReply([row([run(1)], [run(0.5)])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const word = await within(table).findByText("worse");
+    expect(word.className).toContain("shrink-0");
+    expect(within(table).getByText("0.5").className).toContain("truncate");
+    expect(word.parentElement?.getAttribute("title")).toBe("0.5");
+  });
+
   it("leaves a better score, and the baseline itself, without accent", async () => {
     renderApp(
       BOTH,

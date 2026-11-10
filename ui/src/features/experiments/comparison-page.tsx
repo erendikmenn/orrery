@@ -524,8 +524,10 @@ function comparisonColumns({
             lowerIsBetter !== undefined &&
             worseThanBaseline(row, baselineId, experiment.id, key, lowerIsBetter.has(key));
           return worse ? (
-            <span className="font-medium text-accent">
-              <MonoValue>{text}</MonoValue> worse
+            // The number gives way, never the word: section 7.13 of docs/ui.md.
+            <span title={text} className="flex min-w-0 justify-end gap-1 font-medium text-accent">
+              <MonoValue className="truncate">{text}</MonoValue>
+              <span className="shrink-0">worse</span>
             </span>
           ) : (
             <span title={text}>
