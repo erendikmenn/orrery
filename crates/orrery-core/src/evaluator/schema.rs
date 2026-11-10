@@ -410,4 +410,111 @@ mod tests {
         assert_eq!(schema.title.as_deref(), Some("Verdict"));
         assert!(schema.property("a").is_some());
     }
+
+    fn with_property(property: &serde_json::Value) -> OutputSchema {
+        serde_json::from_value(json!({"type": "object", "properties": {"a": property}})).unwrap()
+    }
+
+    #[test]
+    fn property_types_have_their_json_schema_names() {
+        for (kind, name) in [
+            (PropertyType::Boolean, "boolean"),
+            (PropertyType::Number, "number"),
+            (PropertyType::Integer, "integer"),
+            (PropertyType::String, "string"),
+        ] {
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(name));
+        }
+    }
+
+    #[test]
+    fn enum_values_end_at_their_limit_and_at_nul() {
+        let longest = "v".repeat(MAX_ENUM_VALUE_LEN);
+        with_property(&json!({"type": "string", "enum": [longest]}))
+            .validate()
+            .unwrap();
+        let too_long = "v".repeat(MAX_ENUM_VALUE_LEN + 1);
+        for bad in ["", "v\0", too_long.as_str()] {
+            let error = with_property(&json!({"type": "string", "enum": [bad]}))
+                .validate()
+                .unwrap_err();
+            assert_eq!(error.field, "properties.a.enum[0]", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_minimum_may_equal_its_maximum() {
+        with_property(&json!({"type": "number", "minimum": 1, "maximum": 1}))
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn descriptions_and_titles_end_at_their_limit_and_at_nul() {
+        let longest = "d".repeat(MAX_DESCRIPTION_LEN);
+        let too_long = "d".repeat(MAX_DESCRIPTION_LEN + 1);
+        let mut schema = with_property(&json!({"type": "boolean"}));
+        schema.title = Some(longest.clone());
+        schema.validate().unwrap();
+        for bad in ["d\0", too_long.as_str()] {
+            schema.title = Some(bad.to_owned());
+            assert_eq!(schema.validate().unwrap_err().field, "title", "{bad:?}");
+        }
+        schema.title = None;
+        schema.description = Some(longest.clone());
+        schema.validate().unwrap();
+        for bad in ["d\0", too_long.as_str()] {
+            schema.description = Some(bad.to_owned());
+            assert_eq!(
+                schema.validate().unwrap_err().field,
+                "description",
+                "{bad:?}"
+            );
+        }
+        with_property(&json!({"type": "boolean", "description": longest}))
+            .validate()
+            .unwrap();
+        for bad in ["d\0", too_long.as_str()] {
+            let error = with_property(&json!({"type": "boolean", "description": bad}))
+                .validate()
+                .unwrap_err();
+            assert_eq!(error.field, "properties.a.description", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn property_names_allow_letters_digits_underscore_and_hyphen() {
+        for good in ["a_b", "a-b", "A9", "-", "_"] {
+            assert!(is_property_name(good), "{good}");
+        }
+        assert!(is_property_name(&"p".repeat(MAX_PROPERTY_NAME_LEN)));
+        assert!(!is_property_name(&"p".repeat(MAX_PROPERTY_NAME_LEN + 1)));
+        for bad in ["", "a b", "a.b", "é"] {
+            assert!(!is_property_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn properties_that_are_not_an_object_say_what_was_expected() {
+        let error =
+            serde_json::from_value::<OutputSchema>(json!({"type": "object", "properties": ["a"]}))
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("an object of property schemas"), "{error}");
+    }
+
+    #[test]
+    fn required_must_name_exactly_the_properties() {
+        let schema = |required: serde_json::Value| {
+            serde_json::from_value::<OutputSchema>(json!({"type": "object",
+                "properties": {"a": {"type": "boolean"}, "b": {"type": "number"}},
+                "required": required}))
+        };
+        assert!(schema(json!(["b", "a"])).is_ok());
+        // As many names as properties, one of them unknown.
+        assert!(schema(json!(["a", "c"])).is_err());
+        // Every property named, plus one that is not a property.
+        assert!(schema(json!(["a", "b", "c"])).is_err());
+    }
 }

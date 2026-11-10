@@ -117,4 +117,11 @@ mod tests {
         assert_eq!(parse(r#"{"name":"x"}"#).unwrap().name.as_deref(), Some("x"));
         assert!(parse(r#"{"name":null}"#).is_err());
     }
+
+    #[test]
+    fn only_an_omitted_field_is_unchanged() {
+        assert!(super::Patch::<u8>::Unchanged.is_unchanged());
+        assert!(!super::Patch::<u8>::Clear.is_unchanged());
+        assert!(!super::Patch::Set(1_u8).is_unchanged());
+    }
 }

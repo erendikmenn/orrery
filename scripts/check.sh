@@ -77,6 +77,8 @@ lint() {
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
   step "tests: campaign registry"
   uv run --directory python --locked python -m tools.registry report
+  step "tests: mutation groups"
+  uv run --directory python --locked python tools/mutants.py validate
   step "deps: license policy (ADR 0009, ADR 0011, ADR 0020, ADR 0032)"
   uv run --directory python --locked python tools/check_licenses.py ..
   step "deps: reviewed lab exclusions (ADR 0020)"

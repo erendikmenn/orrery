@@ -568,4 +568,58 @@ mod tests {
             _ => 0,
         }
     }
+
+    #[derive(serde::Deserialize)]
+    struct Required {
+        #[serde(deserialize_with = "deserialize_object")]
+        o: serde_json::Map<String, Value>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Optional {
+        #[serde(default, deserialize_with = "deserialize_optional_object")]
+        o: Option<serde_json::Map<String, Value>>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Present {
+        #[serde(default, deserialize_with = "deserialize_present_object")]
+        o: Option<serde_json::Map<String, Value>>,
+    }
+
+    #[test]
+    fn object_fields_keep_their_content() {
+        let required: Required = serde_json::from_str(r#"{"o":{"a":1}}"#).unwrap();
+        assert_eq!(required.o["a"], serde_json::json!(1));
+        assert!(serde_json::from_str::<Required>(r#"{"o":[1]}"#).is_err());
+        let optional: Optional = serde_json::from_str(r#"{"o":{"a":1}}"#).unwrap();
+        assert_eq!(optional.o.unwrap()["a"], serde_json::json!(1));
+        let optional: Optional = serde_json::from_str(r#"{"o":null}"#).unwrap();
+        assert!(optional.o.is_none());
+        let present: Present = serde_json::from_str(r#"{"o":{"a":1}}"#).unwrap();
+        assert_eq!(present.o.unwrap()["a"], serde_json::json!(1));
+        assert!(serde_json::from_str::<Present>(r#"{"o":null}"#).is_err());
+    }
+
+    #[test]
+    fn nesting_depth_counts_open_levels_not_brackets_seen() {
+        assert_eq!(nesting_depth(br"[[],[],[]]"), 2);
+    }
+
+    #[test]
+    fn parse_errors_name_their_line_and_column() {
+        assert!(matches!(
+            parse("\n  x"),
+            Err(ParseError::Invalid { line: 2, column: 3 })
+        ));
+    }
+
+    #[test]
+    fn false_and_legacy_negative_integers_parse() {
+        assert_eq!(parse("false").unwrap(), serde_json::json!(false));
+        assert_eq!(
+            parse_with("-5", NumberPolicy::Legacy).unwrap(),
+            serde_json::json!(-5)
+        );
+    }
 }

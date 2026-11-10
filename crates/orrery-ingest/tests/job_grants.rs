@@ -4,7 +4,7 @@ mod common;
 
 use common::{Harness, chunked};
 use orrery_core::{
-    ids::{RunId, TraceId},
+    ids::{ExampleId, ProjectId, RunId, TraceId},
     job::{ProjectGrant, TraceGrant},
     time::Timestamp,
 };
@@ -120,4 +120,108 @@ async fn resolved_trace_grants_are_enforced_for_every_transport() {
     }
     h.drop().await;
     assert!(violations.is_empty(), "forbidden writes: {violations:?}");
+}
+
+async fn write(h: &Harness, grant: &TraceGrant, run: serde_json::Value) -> Result<(), IngestError> {
+    let mut info = h.info("/runs", None, None);
+    info.job_trace = Some(grant);
+    h.ingest
+        .create_run(info, chunked(&serde_json::to_vec(&run).unwrap()))
+        .await
+}
+
+fn run(id: RunId, extra: &serde_json::Value) -> serde_json::Value {
+    let mut run = json!({"id": id, "session_name": "work", "name": "n",
+        "run_type": "chain", "start_time": Timestamp::now()});
+    let fields = run.as_object_mut().unwrap();
+    for (key, value) in extra.as_object().unwrap() {
+        fields.insert(key.clone(), value.clone());
+    }
+    run
+}
+
+fn grant(project: ProjectGrant, example: Option<ExampleId>) -> (TraceGrant, RunId) {
+    let trace = TraceId::new_v7();
+    let root = RunId::from_uuid(trace.as_uuid());
+    let grant = TraceGrant {
+        trace_id: trace,
+        project,
+        reference_example_id: example,
+    };
+    (grant, root)
+}
+
+fn refused(result: &Result<(), IngestError>, expected: &str) -> bool {
+    matches!(result, Err(IngestError::Forbidden(message)) if *message == expected)
+}
+
+const OTHER_TRACE: &str = "a run of another trace";
+const OTHER_PROJECT: &str = "a run that does not name the job's project";
+const OTHER_EXAMPLE: &str = "a run that names another reference example";
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_job_writes_only_its_own_trace_project_and_example() {
+    let h = Harness::new().await;
+    let work = || ProjectGrant::Name("work".to_owned());
+
+    // Its root, with and without the trace id, is its own.
+    let (g, root) = grant(work(), None);
+    write(&h, &g, run(root, &json!({"trace_id": g.trace_id})))
+        .await
+        .unwrap();
+    let (g, root) = grant(work(), None);
+    write(&h, &g, run(root, &json!({}))).await.unwrap();
+
+    let (g, root) = grant(work(), None);
+    let result = write(
+        &h,
+        &g,
+        run(RunId::new_v7(), &json!({"trace_id": TraceId::new_v7()})),
+    )
+    .await;
+    assert!(refused(&result, OTHER_TRACE), "{result:?}");
+    let result = write(&h, &g, run(RunId::new_v7(), &json!({}))).await;
+    assert!(refused(&result, OTHER_TRACE), "{result:?}");
+    let result = write(
+        &h,
+        &g,
+        run(root, &json!({"parent_run_id": RunId::new_v7()})),
+    )
+    .await;
+    assert!(refused(&result, OTHER_TRACE), "{result:?}");
+
+    let extra = json!({"trace_id": g.trace_id, "session_name": "other"});
+    let result = write(&h, &g, run(root, &extra)).await;
+    assert!(refused(&result, OTHER_PROJECT), "{result:?}");
+    // A session id wins over the name, even when the name is the job's.
+    let extra = json!({"trace_id": g.trace_id, "session_id": ProjectId::new_v7()});
+    let result = write(&h, &g, run(root, &extra)).await;
+    assert!(refused(&result, OTHER_PROJECT), "{result:?}");
+
+    let extra = json!({"trace_id": g.trace_id, "reference_example_id": ExampleId::new_v7()});
+    let result = write(&h, &g, run(root, &extra)).await;
+    assert!(refused(&result, OTHER_EXAMPLE), "{result:?}");
+    let example = ExampleId::new_v7();
+    let (g, root) = grant(work(), Some(example));
+    let extra = json!({"trace_id": g.trace_id, "reference_example_id": example});
+    let result = write(&h, &g, run(root, &extra)).await;
+    assert!(
+        !matches!(result, Err(IngestError::Forbidden(_))),
+        "{result:?}"
+    );
+
+    // A project granted by id must be named by that id.
+    let project = ProjectId::new_v7();
+    let (g, root) = grant(ProjectGrant::Id(project), None);
+    let extra = json!({"trace_id": g.trace_id, "session_id": project});
+    let result = write(&h, &g, run(root, &extra)).await;
+    assert!(
+        !matches!(result, Err(IngestError::Forbidden(_))),
+        "{result:?}"
+    );
+    let extra = json!({"trace_id": g.trace_id, "session_id": ProjectId::new_v7()});
+    let result = write(&h, &g, run(root, &extra)).await;
+    assert!(refused(&result, OTHER_PROJECT), "{result:?}");
+    h.drop().await;
 }

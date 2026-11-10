@@ -210,3 +210,13 @@ pub async fn delete_runs(
     .map_err(|err| LangSmithError::new(err.code, err.message))?;
     Ok(axum::Json(serde_json::json!({})).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_without_ingest_answers_that_it_is_unavailable() {
+        assert_eq!(not_served().status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}

@@ -715,4 +715,67 @@ mod tests {
         let name = &decoded.request.resource_spans[0].scope_spans[0].spans[0].name;
         assert_eq!(std::str::from_utf8(name).unwrap(), "\u{FFFD} x");
     }
+
+    #[test]
+    fn whole_floats_read_as_integers_within_the_exact_range() {
+        assert_eq!(u64_value(&json!(5.0)), Some(5));
+        assert_eq!(
+            u64_value(&json!(9_007_199_254_740_992.0_f64)),
+            Some(1 << 53)
+        );
+        for bad in [
+            json!(5.5),
+            json!(-1.0),
+            json!(1e300),
+            json!(9.1e15_f64 * 2.0),
+        ] {
+            assert_eq!(u64_value(&bad), None, "{bad}");
+        }
+        assert_eq!(i64_value(&json!(5.0)), Some(5));
+        assert_eq!(i64_value(&json!(-5.0)), Some(-5));
+        assert_eq!(
+            i64_value(&json!(-9_007_199_254_740_992.0_f64)),
+            Some(-(1 << 53))
+        );
+        for bad in [json!(5.5), json!(1e300), json!(9.1e15_f64 * 2.0)] {
+            assert_eq!(i64_value(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn enums_read_names_numbers_and_numeric_strings() {
+        const NAMES: &[(&str, i32)] = &[("SPAN_KIND_SERVER", 2)];
+        let field = |value: Json| {
+            enum_field(
+                json!({"kind": value}).as_object().unwrap(),
+                "kind",
+                "kind",
+                NAMES,
+            )
+        };
+        assert_eq!(field(json!("SPAN_KIND_SERVER")).unwrap(), 2);
+        assert_eq!(field(json!(4)).unwrap(), 4);
+        assert_eq!(field(json!("4")).unwrap(), 4);
+        // An unknown name reads as the default.
+        assert_eq!(field(json!("SPAN_KIND_OTHER")).unwrap(), 0);
+        assert!(field(json!(1_i64 << 40)).is_err());
+    }
+
+    #[test]
+    fn ids_of_the_exact_hex_length_are_hex_and_others_base64() {
+        // Eight characters is hex only for a four-byte id.
+        assert_eq!(id("abcd1234", 4), Some(vec![0xab, 0xcd, 0x12, 0x34]));
+        assert_eq!(id("abcd1234", 8), base64("abcd1234"));
+        // The right length but not hex is not hex.
+        assert_eq!(id("zzzzzzzz", 4), base64("zzzzzzzz"));
+        assert_eq!(id("", 8), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_rejected_group_without_spans_is_not_reported() {
+        let decoded = decode_value(&json!({"resourceSpans": [{
+            "resource": "not an object",
+        }]}));
+        assert!(decoded.rejected.is_empty(), "{:?}", decoded.rejected.len());
+    }
 }

@@ -1141,4 +1141,123 @@ mod tests {
             assert!(task.await.unwrap().is_err());
         }
     }
+
+    #[tokio::test]
+    async fn a_writer_debugs_as_its_budget() {
+        let writer = ArchiveWriter::start(
+            BlobStore::in_memory(),
+            ArchiveConfig {
+                buffer_bytes: 10 * PERMIT_BYTES + 1,
+                ..config("node-debug")
+            },
+        );
+        assert_eq!(
+            format!("{writer:?}"),
+            "ArchiveWriter { budget_permits: 11, .. }"
+        );
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_record_takes_its_envelope_body_and_overhead_from_the_buffer() {
+        let writer = ArchiveWriter::start(
+            BlobStore::in_memory(),
+            ArchiveConfig {
+                buffer_bytes: PERMIT_BYTES,
+                ..config("node-overhead")
+            },
+        );
+        let workspace = WorkspaceId::new_v7();
+        let at = Timestamp::parse("2026-10-27T17:00:00Z").unwrap();
+        let envelope = record(workspace, at, b"").envelope.to_json().unwrap().len();
+        // Envelope, body and the 64 bytes of overhead fill the buffer...
+        let fits = record(workspace, at, &vec![b'x'; PERMIT_BYTES - 64 - envelope]);
+        writer.try_append(fits).await.unwrap();
+        // ...and one byte more does not fit at all.
+        let over = record(workspace, at, &vec![b'x'; PERMIT_BYTES - 63 - envelope]);
+        assert!(matches!(
+            writer.try_append(over).await,
+            Err(BlobError::TooLarge { limit }) if limit == 1_024
+        ));
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_group_closes_at_either_limit_without_its_interval() {
+        let at = Timestamp::parse("2026-10-27T17:00:00Z").unwrap();
+        let workspace = WorkspaceId::new_v7();
+        let body = [b'x'; 1_000];
+        let envelope = record(workspace, at, &body)
+            .envelope
+            .to_json()
+            .unwrap()
+            .len();
+        let counted = envelope + body.len() + RECORD_OVERHEAD;
+        // The record limit alone, or the byte limit alone, closes a group of
+        // four records long before the interval.
+        for (max_group_bytes, max_group_records) in [(usize::MAX, 4), (4 * counted, usize::MAX)] {
+            let writer = Arc::new(ArchiveWriter::start(
+                BlobStore::in_memory(),
+                ArchiveConfig {
+                    flush_interval: Duration::from_secs(3_600),
+                    max_group_bytes,
+                    max_group_records,
+                    ..config("n")
+                },
+            ));
+            let tasks: Vec<_> = (0..4)
+                .map(|_| {
+                    let writer = Arc::clone(&writer);
+                    let record = record(workspace, at, &body);
+                    tokio::spawn(async move { writer.append(record).await.unwrap() })
+                })
+                .collect();
+            let mut keys = BTreeSet::new();
+            for task in tasks {
+                let archived = tokio::time::timeout(Duration::from_secs(10), task)
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("no flush at {max_group_bytes} bytes or {max_group_records} records")
+                    })
+                    .unwrap();
+                keys.insert(archived.segment_key);
+            }
+            assert_eq!(keys.len(), 1);
+            writer.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_urgent_record_closes_a_group_a_plain_record_opened() {
+        let store = BlobStore::in_memory();
+        let writer = Arc::new(ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                // Far beyond the test's run time: only urgency triggers.
+                flush_interval: Duration::from_secs(3_600),
+                ..config("n")
+            },
+        ));
+        let workspace = WorkspaceId::new_v7();
+        let plain = {
+            let writer = Arc::clone(&writer);
+            let record = record(workspace, Timestamp::now(), b"plain");
+            tokio::spawn(async move { writer.append(record).await.unwrap() })
+        };
+        // The plain record reaches the collector first and opens the group.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let urgent = tokio::time::timeout(
+            Duration::from_secs(10),
+            writer.append_urgent(record(workspace, Timestamp::now(), b"urgent")),
+        )
+        .await
+        .expect("an urgent record closes the group it joins")
+        .unwrap();
+        let plain = tokio::time::timeout(Duration::from_secs(10), plain)
+            .await
+            .expect("the plain record is written with the group")
+            .unwrap();
+        assert_eq!(plain.segment_key, urgent.segment_key);
+        writer.shutdown().await;
+    }
 }

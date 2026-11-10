@@ -161,3 +161,16 @@ pub async fn delete(
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_feedback_key_needs_text_of_at_most_256_bytes() {
+        assert!(key("correctness").is_ok());
+        assert!(key(&"k".repeat(256)).is_ok());
+        assert!(key("").is_err());
+        assert!(key(&"k".repeat(257)).is_err());
+    }
+}

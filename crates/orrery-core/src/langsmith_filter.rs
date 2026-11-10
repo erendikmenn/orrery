@@ -789,6 +789,126 @@ mod tests {
         assert!(parse(&deep).is_err());
     }
 
+    #[test]
+    fn text_may_fill_the_length_limit_exactly() {
+        let head = r#"eq(name, "x")"#;
+        let exact = format!("{head}{}", " ".repeat(16_384 - head.len()));
+        assert_eq!(
+            parse(&exact).unwrap(),
+            ast(json!({"op": "eq", "field": "name", "value": "x"}))
+        );
+        let over = format!("{exact} ");
+        let refused = parse(&over).unwrap_err();
+        assert_eq!(refused.field, "filter");
+        assert_eq!(refused.message, "must be at most 16384 bytes");
+    }
+
+    #[test]
+    fn numbers_take_a_sign_and_an_exponent() {
+        for (text, number) in [
+            ("gt(total_cost, -1)", -1.0),
+            ("gt(total_cost, +1)", 1.0),
+            ("gt(total_cost, 2e+3)", 2000.0),
+            ("gt(total_cost, 2E+3)", 2000.0),
+            ("gt(total_cost, 2E-3)", 0.002),
+        ] {
+            assert_eq!(
+                parse(text).unwrap(),
+                ast(json!({"op": "gt", "field": "total_cost", "value": number})),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sign_inside_a_number_starts_another_token() {
+        let refused = parse("eq(latency, 1-2)").unwrap_err();
+        assert_eq!(refused.message, "expected `,` or `)`");
+    }
+
+    #[test]
+    fn a_parenthesized_expression_must_close_with_a_parenthesis() {
+        assert_eq!(
+            parse(r#"(eq(name, "x"))"#).unwrap(),
+            ast(json!({"op": "eq", "field": "name", "value": "x"}))
+        );
+        for bad in [
+            r#"(eq(name, "x")]"#,
+            r#"(eq(name, "x"),"#,
+            r#"(eq(name, "x")"#,
+        ] {
+            let refused = parse(bad).unwrap_err();
+            assert_eq!(refused.message, "expected `)`", "{bad}");
+        }
+    }
+
+    #[test]
+    fn expressions_may_nest_to_the_depth_limit_exactly() {
+        let nest = |levels: usize| {
+            format!(
+                "{}eq(name, \"x\"){}",
+                "not(".repeat(levels),
+                ")".repeat(levels)
+            )
+        };
+        // Thirty-one `not`s put eq's arguments at level 32, the deepest allowed.
+        assert!(parse(&nest(31)).is_ok());
+        let refused = parse(&nest(32)).unwrap_err();
+        assert_eq!(refused.message, "must be at most 32 levels deep");
+    }
+
+    #[test]
+    fn empty_calls_and_lists_are_refused_for_what_they_are() {
+        for name in ["and", "or"] {
+            let refused = parse(&format!("{name}()")).unwrap_err();
+            assert_eq!(refused.message, format!("`{name}` needs an argument"));
+        }
+        let refused = parse("in(name, [])").unwrap_err();
+        assert_eq!(refused.field, "filter.values");
+        assert_eq!(refused.message, "must not be empty");
+    }
+
+    #[test]
+    fn lists_and_parentheses_count_towards_the_depth_limit() {
+        let deep_lists = format!("eq(name, {})", "[".repeat(40));
+        let deep_parentheses = "(".repeat(40);
+        for text in [deep_lists, deep_parentheses] {
+            assert_eq!(
+                parse(&text).unwrap_err().message,
+                "must be at most 32 levels deep",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_plain_field_compares_under_its_own_name() {
+        let time = "2023-07-15T12:34:56Z";
+        let id = "01a17e76-9c64-738e-9cc4-e33934b7a2de";
+        for (field, text, value) in [
+            ("end_time", format!("\"{time}\""), json!(time)),
+            ("first_token_time", format!("\"{time}\""), json!(time)),
+            ("prompt_tokens", "1".to_owned(), json!(1.0)),
+            ("completion_tokens", "1".to_owned(), json!(1.0)),
+            ("total_tokens", "1".to_owned(), json!(1.0)),
+            ("prompt_cost", "0.5".to_owned(), json!(0.5)),
+            ("completion_cost", "0.5".to_owned(), json!(0.5)),
+            ("trace_id", format!("\"{id}\""), json!(id)),
+            ("parent_run_id", format!("\"{id}\""), json!(id)),
+            ("reference_example_id", format!("\"{id}\""), json!(id)),
+        ] {
+            assert_eq!(
+                parse(&format!("eq({field}, {text})")).unwrap(),
+                ast(json!({"op": "eq", "field": field, "value": value})),
+                "{field}"
+            );
+        }
+        assert_eq!(
+            parse("lte(total_cost, 1)").unwrap(),
+            ast(json!({"op": "lte", "field": "total_cost", "value": 1.0}))
+        );
+    }
+
     proptest! {
         #[test]
         fn arbitrary_text_never_panics(text in "[a-z_(),\\[\\] \"'0-9.eE+-]{0,200}") {

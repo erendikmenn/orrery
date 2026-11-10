@@ -417,6 +417,15 @@ mod tests {
     }
 
     #[test]
+    fn an_update_keeps_the_metadata_it_names() {
+        let id = ExampleId::new_v7();
+        let (_, update) = update_of(id, &map(&json!({"metadata": {"m": 1}}))).unwrap();
+        assert_eq!(update.metadata, Some(map(&json!({"m": 1}))));
+        let (_, update) = update_of(id, &map(&json!({}))).unwrap();
+        assert_eq!(update.metadata, None);
+    }
+
+    #[test]
     fn python_bodies_become_drafts() {
         let dataset = DatasetId::new_v7();
         let id = ExampleId::new_v7();

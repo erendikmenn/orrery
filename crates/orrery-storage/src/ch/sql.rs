@@ -515,9 +515,35 @@ mod tests {
     }
 
     #[test]
+    fn a_boolean_membership_binds_its_flags_as_numbers() {
+        let (sql, values) = compile(json!(
+            {"op": "in", "field": "is_root", "values": [true, false]}
+        ));
+        assert_eq!(sql, "ifNull(has({p0:Array(UInt8)}, is_root), 0)");
+        assert_eq!(values, vec![("p0".to_owned(), Value::UIntList(vec![1, 0]))]);
+    }
+
+    #[test]
     fn search_needs_a_scope() {
         let filter: RunFilter =
             serde_json::from_value(json!({"op": "search", "query": "x"})).unwrap();
         assert!(compile_filter(&mut Params::default(), &filter, None).is_err());
+    }
+
+    #[test]
+    fn time_lists_bind_their_microseconds() {
+        let time = "2026-10-27T00:00:00Z";
+        let (sql, values) = compile(json!({"op": "in", "field": "end_time", "values": [time]}));
+        assert_eq!(
+            sql,
+            "ifNull(has({p0:Array(Int64)}, toUnixTimestamp64Micro(end_time)), 0)"
+        );
+        assert_eq!(
+            values,
+            [(
+                "p0".to_owned(),
+                Value::IntList(vec![Timestamp::parse(time).unwrap().as_micros()])
+            )]
+        );
     }
 }

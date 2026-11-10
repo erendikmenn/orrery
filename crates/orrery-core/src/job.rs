@@ -839,4 +839,85 @@ mod tests {
         assert_eq!(RateUnit::parse("tokens"), Some(RateUnit::Tokens));
         assert_eq!(RateUnit::parse("x"), None);
     }
+
+    #[test]
+    fn kinds_classes_and_units_name_themselves() {
+        let kind = JobKind::new("judge").unwrap();
+        assert_eq!(format!("{kind:?}"), "JobKind(judge)");
+        assert_eq!(kind.to_string(), "judge");
+        assert_eq!(String::from(kind), "judge");
+        assert_eq!(Priority::Interactive.as_str(), "interactive");
+        assert_eq!(Priority::Experiment.as_str(), "experiment");
+        assert_eq!(Priority::Backfill.as_str(), "backfill");
+        assert_eq!(RateUnit::Requests.as_str(), "requests");
+        assert_eq!(RateUnit::Tokens.as_str(), "tokens");
+        assert_eq!(RateUnit::parse("requests"), Some(RateUnit::Requests));
+        assert_eq!(RateUnit::parse("tokens"), Some(RateUnit::Tokens));
+        assert_eq!(RateUnit::parse("other"), None);
+    }
+
+    #[test]
+    fn grants_cover_only_the_runs_and_traces_they_name() {
+        let run = RunId::new_v7();
+        let trace = TraceId::new_v7();
+        let grants = JobGrants {
+            traces: vec![trace],
+            feedback_runs: vec![run],
+            ..JobGrants::default()
+        };
+        assert!(grants.allows_trace(trace));
+        assert!(!grants.allows_trace(TraceId::new_v7()));
+        assert!(grants.allows_feedback_on(run));
+        assert!(!grants.allows_feedback_on(RunId::new_v7()));
+    }
+
+    #[test]
+    fn backoff_stops_at_fifteen_minutes() {
+        // A high attempt reaches the cap; jitter 0 is half of it.
+        assert_eq!(retry_delay(40, None, 0.0), Duration::from_secs(450));
+    }
+
+    #[test]
+    fn jitter_varies() {
+        assert!((0..64).any(|_| random_jitter() > 0.0));
+    }
+
+    #[test]
+    fn keys_tell_their_tag_and_take_the_largest_attempt() {
+        assert!(!JobKey::is_tagged("orr_key"));
+        let job = JobId::new_v7();
+        let text = format!(
+            "orrj_{}_{}_{}",
+            job.as_uuid().simple(),
+            u32::MAX,
+            "A".repeat(43)
+        );
+        assert_eq!(JobKey::parse_str(&text).unwrap().attempt(), u32::MAX);
+        let key = JobKey::generate(job, 1).unwrap();
+        assert!(format!("{key:?}").starts_with("JobKey {"));
+    }
+
+    #[test]
+    fn rate_limits_and_buckets_compute_their_numbers() {
+        let limit = RateLimit {
+            key: "k".to_owned(),
+            unit: RateUnit::Requests,
+            per_minute: 120,
+        };
+        assert!((limit.capacity() - 120.0).abs() < 1e-9);
+        let start = Timestamp::from_micros(1_000_000_000_000);
+        let mut bucket = TokenBucket {
+            capacity: 1_000.0,
+            refill_per_second: 2.0,
+            tokens: 0.0,
+            updated_at: start,
+        };
+        let later = Timestamp::from_micros(start.as_micros() + 3_000_000);
+        assert!((bucket.level(later) - 6.0).abs() < 1e-6);
+        // 20 needed, 6 held at `later`: 14 missing at 2 per second.
+        assert_eq!(
+            bucket.take(20.0, later).unwrap_err(),
+            Duration::from_secs(7)
+        );
+    }
 }

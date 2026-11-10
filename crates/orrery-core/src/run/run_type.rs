@@ -345,4 +345,45 @@ mod tests {
         assert!(!RunType::chain().counts_toward_totals());
         assert_eq!(RunType::from("tool").to_string(), "tool");
     }
+
+    #[test]
+    fn the_debug_form_names_the_type() {
+        assert_eq!(
+            format!("{:?}", RunType::from("custom")),
+            "RunType(\"custom\")"
+        );
+    }
+
+    #[test]
+    fn vercel_ai_operations_name_their_runs() {
+        for (operation, expected) in [
+            ("ai.generateText.doGenerate", "llm"),
+            ("ai.streamText.doStream", "llm"),
+            ("ai.generateObject.doGenerate", "llm"),
+            ("ai.streamObject.doStream", "llm"),
+            ("ai.embed.doEmbed", "embedding"),
+            ("ai.embedMany.doEmbed", "embedding"),
+            ("ai.toolCall", "tool"),
+            ("ai.unknown", "chain"),
+        ] {
+            assert_eq!(
+                infer_type(&[("ai.operationId", operation)]),
+                expected,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn chain_operations_win_over_a_later_attribute() {
+        for operation in ["create_agent", "invoke_workflow", "plan"] {
+            assert_eq!(
+                infer_type(&[
+                    ("gen_ai.operation.name", operation),
+                    ("ai.operationId", "ai.toolCall")
+                ]),
+                "chain"
+            );
+        }
+    }
 }

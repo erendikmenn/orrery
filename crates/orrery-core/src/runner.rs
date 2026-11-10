@@ -596,4 +596,87 @@ mod tests {
             assert_eq!(RunnerState::parse(state.as_str()), Some(state));
         }
     }
+
+    fn chat_with(change: impl FnOnce(&mut ChatTarget)) -> Result<(), ValidationError> {
+        let ExperimentTarget::ChatCompletion(mut chat) =
+            target(&json!([{"role": "user", "content": "q"}])).unwrap();
+        change(&mut chat);
+        ExperimentTarget::ChatCompletion(chat).validate()
+    }
+
+    #[test]
+    fn a_chat_target_accepts_each_limit_exactly() {
+        let allowed: [(&str, Change); 10] = [
+            ("model", |t| t.model = "m".repeat(MAX_MODEL_LEN)),
+            ("messages", |t| {
+                let message = t.messages[0].clone();
+                t.messages = vec![message; MAX_MESSAGES];
+            }),
+            ("bytes", |t| {
+                t.messages[0].content = "x".repeat(MAX_TEMPLATE_BYTES);
+            }),
+            ("top_p one", |t| t.top_p = Some(1.0)),
+            ("top_p fraction", |t| t.top_p = Some(0.5)),
+            ("temperature", |t| t.temperature = Some(2.0)),
+            ("stop one", |t| t.stop = Some(vec!["s".to_owned()])),
+            ("stop most", |t| {
+                t.stop = Some(vec!["s".to_owned(); MAX_STOP_SEQUENCES]);
+            }),
+            ("stop bytes", |t| {
+                t.stop = Some(vec!["s".repeat(MAX_STOP_BYTES)]);
+            }),
+            ("max_tokens", |t| t.max_tokens = Some(MAX_COMPLETION_TOKENS)),
+        ];
+        for (case, change) in allowed {
+            assert!(chat_with(change).is_ok(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_chat_target_refuses_one_past_each_limit() {
+        let refused: [(Change, &str); 7] = [
+            (|t| t.model = "m".repeat(MAX_MODEL_LEN + 1), "target.model"),
+            (
+                |t| {
+                    let message = t.messages[0].clone();
+                    t.messages = vec![message; MAX_MESSAGES + 1];
+                },
+                "target.messages",
+            ),
+            (
+                |t| t.messages[0].content = "x".repeat(MAX_TEMPLATE_BYTES + 1),
+                "target.messages",
+            ),
+            (|t| t.top_p = Some(1.5), "target.top_p"),
+            (
+                |t| t.stop = Some(vec!["s".to_owned(); MAX_STOP_SEQUENCES + 1]),
+                "target.stop",
+            ),
+            (
+                |t| t.stop = Some(vec!["s".repeat(MAX_STOP_BYTES + 1)]),
+                "target.stop",
+            ),
+            (|t| t.stop = Some(vec!["a\0b".to_owned()]), "target.stop"),
+        ];
+        for (change, field) in refused {
+            assert_eq!(chat_with(change).unwrap_err().field, field);
+        }
+    }
+
+    #[test]
+    fn evaluator_lists_names_and_estimates_hold_at_their_edges() {
+        let ids: Vec<EvaluatorId> = (0..MAX_EVALUATORS).map(|_| EvaluatorId::new_v7()).collect();
+        assert!(validate_evaluators(&ids).is_ok());
+        assert!(validate_name(&"n".repeat(MAX_NAME_LEN)).is_ok());
+        assert!(validate_name(&"n".repeat(MAX_NAME_LEN + 1)).is_err());
+        assert!(validate_name("a\0b").is_err());
+        assert!(validate_name(" ").is_err());
+        let ExperimentTarget::ChatCompletion(mut chat) =
+            target(&json!([{"role": "user", "content": "q"}])).unwrap();
+        chat.max_tokens = Some(100);
+        assert_eq!(
+            ExperimentTarget::ChatCompletion(chat).estimated_tokens(),
+            1_124
+        );
+    }
 }

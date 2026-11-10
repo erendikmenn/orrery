@@ -337,4 +337,50 @@ mod tests {
         query.project_ids = vec![project; MAX_CHANGED_PROJECTS + 1];
         assert!(query.validate().is_err());
     }
+
+    #[test]
+    fn query_project_lists_may_fill_their_limits() {
+        let project = ProjectId::from_uuid(Uuid::from_u128(1));
+        let mut runs = RunQuery::new(vec![project; MAX_QUERY_PROJECTS], range());
+        assert!(runs.validate().is_ok());
+        runs.project_ids.push(project);
+        assert_eq!(runs.validate().unwrap_err().field, "project_ids");
+        let changed = ChangedRunsQuery::of_projects(
+            vec![project; MAX_CHANGED_PROJECTS],
+            Timestamp::from_micros(5),
+            1,
+        );
+        assert!(changed.validate().is_ok());
+    }
+
+    fn run_received_at(last_received_at: Option<&str>) -> RunSummary {
+        serde_json::from_value(json!({
+            "id": Uuid::from_u128(1),
+            "trace_id": Uuid::from_u128(2),
+            "project_id": Uuid::from_u128(3),
+            "is_root": true,
+            "status": "success",
+            "start_time": "2026-10-27T00:00:00Z",
+            "tags": [],
+            "metadata": {},
+            "event_count": 1,
+            "last_received_at": last_received_at,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_changed_runs_cursor_follows_a_received_run() {
+        assert_eq!(ChangedRunsCursor::after(&run_received_at(None)), None);
+        let received = "2026-10-27T01:00:00Z";
+        let run = run_received_at(Some(received));
+        assert_eq!(
+            ChangedRunsCursor::after(&run),
+            Some(ChangedRunsCursor {
+                last_received_at: Timestamp::parse(received).unwrap(),
+                start_time: run.start_time,
+                run_id: run.id,
+            })
+        );
+    }
 }

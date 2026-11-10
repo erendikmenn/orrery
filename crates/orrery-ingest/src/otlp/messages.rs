@@ -739,4 +739,47 @@ mod tests {
         );
         assert_eq!(inputs(&none, &[], false), None);
     }
+
+    #[test]
+    fn assistant_and_tool_message_events_keep_their_roles() {
+        let assistant = attributes(&[("content", json!("calling"))]);
+        let tool = attributes(&[("content", json!("done")), ("id", json!("call-1"))]);
+        let events = [
+            EventView {
+                name: "gen_ai.assistant.message",
+                attributes: &assistant,
+            },
+            EventView {
+                name: "gen_ai.tool.message",
+                attributes: &tool,
+            },
+        ];
+        assert_eq!(
+            inputs(&Attributes::default(), &events, false),
+            Some(json!({"messages": [
+                {"role": "assistant", "content": "calling"},
+                {"role": "tool", "content": "done", "id": "call-1"},
+            ]}))
+        );
+    }
+
+    #[test]
+    fn unwrapped_openinference_messages_stay_as_sent() {
+        let attrs = attributes(&[
+            ("llm.input_messages.0.role", json!("user")),
+            ("llm.input_messages.0.message", json!("not a wrapper")),
+            (
+                "llm.input_messages.0.tool_calls.0.function.name",
+                json!("f"),
+            ),
+        ]);
+        assert_eq!(
+            inputs(&attrs, &[], false),
+            Some(json!({"messages": [{
+                "role": "user",
+                "message": "not a wrapper",
+                "tool_calls": [{"function": {"name": "f"}}],
+            }]}))
+        );
+    }
 }

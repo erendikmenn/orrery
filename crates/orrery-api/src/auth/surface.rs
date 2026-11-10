@@ -331,9 +331,37 @@ mod tests {
     }
 
     #[test]
+    fn otlp_takes_the_same_key_in_both_headers() {
+        assert_eq!(
+            otlp(&[("x-api-key", "orr_k"), ("authorization", "Bearer orr_k")]),
+            Ok(Some("orr_k".into()))
+        );
+    }
+
+    #[test]
+    fn both_otlp_surfaces_read_credentials_and_answer_as_otlp() {
+        let pairs = headers(&[("x-api-key", "orr_k")]);
+        let read = [
+            OtlpApi::credential(&pairs),
+            LangSmithOtlpApi::credential(&pairs),
+        ];
+        for credential in read {
+            assert_eq!(credential.unwrap().unwrap().0, "orr_k");
+        }
+        let answers = [
+            OtlpApi::reject(&AuthError::InvalidKey),
+            LangSmithOtlpApi::reject(&AuthError::InvalidKey),
+        ];
+        for answer in answers {
+            assert_eq!(answer.status(), 401);
+            assert_eq!(answer.headers()["content-type"], "application/x-protobuf");
+        }
+    }
+
+    #[test]
     fn presented_keys_never_print() {
         let key = PresentedKey("orr_secret".to_owned());
-        assert!(!format!("{key:?}").contains("secret"));
+        assert_eq!(format!("{key:?}"), "PresentedKey([redacted])");
         assert_eq!(key.expose(), "orr_secret");
     }
 }

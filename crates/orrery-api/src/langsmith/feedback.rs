@@ -277,7 +277,22 @@ pub async fn list(
 
 #[cfg(test)]
 mod tests {
+    use orrery_storage::StorageError;
+
     use super::*;
+
+    #[test]
+    fn a_failed_read_hides_a_stores_error_behind_its_status() {
+        let answer = store_failed(&StorageError::Corrupt("private detail".to_owned()));
+        assert_eq!(answer.code, ErrorCode::Internal);
+        assert_eq!(answer.detail, "internal error");
+        let answer = store_failed(&StorageError::ShuttingDown);
+        assert_eq!(answer.code, ErrorCode::Unavailable);
+        assert_eq!(answer.detail, "a store is unavailable; retry later");
+        let answer = store_failed(&StorageError::Overloaded);
+        assert_eq!(answer.code, ErrorCode::Overloaded);
+        assert_eq!(answer.detail, StorageError::Overloaded.to_string());
+    }
 
     #[test]
     fn list_queries_follow_the_sdks() {

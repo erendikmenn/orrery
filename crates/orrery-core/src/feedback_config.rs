@@ -447,4 +447,34 @@ mod tests {
                 .is_ok()
         );
     }
+
+    #[test]
+    fn zero_is_one_category_whatever_its_sign() {
+        let negative_stored = parse(&json!({"type": "categorical", "categories": [
+            {"value": -0.0, "label": "zero"}, {"value": 1, "label": "one"}]}))
+        .unwrap();
+        assert!(
+            negative_stored
+                .check(Some(Score::Number(0.0)), None)
+                .is_ok()
+        );
+        let positive_stored = parse(&json!({"type": "categorical", "categories": [
+            {"value": 0, "label": "zero"}, {"value": 1, "label": "one"}]}))
+        .unwrap();
+        assert!(
+            positive_stored
+                .check(Some(Score::Number(-0.0)), None)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn category_counts_and_score_edges_are_exact() {
+        let categories: Vec<Value> = (0..MAX_CATEGORIES)
+            .map(|i| json!({"value": i, "label": format!("c{i}")}))
+            .collect();
+        assert!(parse(&json!({"type": "categorical", "categories": categories})).is_ok());
+        let continuous = parse(&json!({"type": "continuous", "min": 0, "max": 1})).unwrap();
+        assert!(continuous.check(Some(Score::Number(0.0)), None).is_ok());
+    }
 }

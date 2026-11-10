@@ -34,6 +34,7 @@ fn response_body(size: usize) -> String {
     encoded
 }
 
+/// Starts the provider on a free port and returns the port with its server.
 async fn provider(captured: Captured) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await

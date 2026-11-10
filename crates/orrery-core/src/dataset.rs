@@ -275,4 +275,20 @@ mod tests {
         assert_eq!(parse_time("2026-10-28 x"), None);
         assert_eq!(parse_time("é"), None);
     }
+
+    #[test]
+    fn splits_names_and_tags_stop_exactly_at_their_limits() {
+        assert_eq!(
+            normalize_splits("split", vec!["s".repeat(MAX_SPLIT_BYTES)])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(normalize_splits("split", vec!["s".repeat(MAX_SPLIT_BYTES + 1)]).is_err());
+        assert!(check_attachment_name("name", &"a".repeat(MAX_ATTACHMENT_NAME_BYTES)).is_ok());
+        assert!(check_attachment_name("name", &"a".repeat(MAX_ATTACHMENT_NAME_BYTES + 1)).is_err());
+        assert!(check_tag("tag", &"t".repeat(MAX_TAG_BYTES)).is_ok());
+        assert!(check_tag("tag", &"t".repeat(MAX_TAG_BYTES + 1)).is_err());
+        assert_eq!(DataType::Llm.to_string(), DataType::Llm.as_str());
+    }
 }

@@ -340,3 +340,22 @@ pub async fn delete_tag(
         .ok_or_else(|| ApiError::not_found("dataset"))?;
     Err(ApiError::not_found("tag"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schema_patch_keeps_what_it_sets() {
+        let mut map = Map::new();
+        map.insert("type".to_owned(), Value::String("object".to_owned()));
+        assert_eq!(
+            schema_patch(Patch::Set(map.clone())),
+            Patch::Set(Value::Object(map))
+        );
+        assert_eq!(
+            schema_patch(Patch::<Map<String, Value>>::Clear),
+            Patch::<Value>::Clear
+        );
+    }
+}

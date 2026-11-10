@@ -806,7 +806,8 @@ mod tests {
 
     use super::*;
     use crate::otlp::proto::{
-        AnyValue, Event, KeyValue, Link, ResourceSpans, ScopeSpans, Status, Value,
+        AnyValue, ArrayValue, Event, KeyValue, KeyValueList, Link, ResourceSpans, ScopeSpans,
+        Status, Value,
     };
 
     const TRACE: [u8; 16] = [0xa1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
@@ -1224,5 +1225,142 @@ mod tests {
         );
         assert_eq!(normalized.fields.tags, None);
         assert_eq!(normalized.fields.inputs, None);
+    }
+
+    #[test]
+    fn nested_long_values_are_cut_and_named() {
+        let long = || AnyValue {
+            value: Some(Value::StringValue(Bytes::from(
+                "x".repeat(MAX_RAW_TEXT_BYTES + 10),
+            ))),
+        };
+        let mut traced = span(&[("exact", json!("y".repeat(MAX_RAW_TEXT_BYTES)))]);
+        traced.attributes.push(KeyValue {
+            key: Bytes::from_static(b"list"),
+            value: Some(AnyValue {
+                value: Some(Value::ArrayValue(ArrayValue {
+                    values: vec![long(), long()],
+                })),
+            }),
+        });
+        traced.attributes.push(KeyValue {
+            key: Bytes::from_static(b"map"),
+            value: Some(AnyValue {
+                value: Some(Value::KvlistValue(KeyValueList {
+                    values: vec![
+                        KeyValue {
+                            key: Bytes::from_static(b"a"),
+                            value: Some(long()),
+                        },
+                        KeyValue {
+                            key: Bytes::from_static(b"b"),
+                            value: Some(long()),
+                        },
+                    ],
+                })),
+            }),
+        });
+        let raw: Json =
+            serde_json::from_str(one(traced).unwrap().fields.attributes.as_ref().unwrap()).unwrap();
+        for cut in [
+            &raw["span"]["list"][0],
+            &raw["span"]["list"][1],
+            &raw["span"]["map"]["a"],
+            &raw["span"]["map"]["b"],
+        ] {
+            assert_eq!(cut.as_str().unwrap().len(), MAX_RAW_TEXT_BYTES);
+        }
+        // A value of exactly the limit is kept whole and not named.
+        assert_eq!(
+            raw["span"]["exact"].as_str().unwrap().len(),
+            MAX_RAW_TEXT_BYTES
+        );
+        assert_eq!(raw["truncated"], json!({"span": ["list", "map"]}));
+    }
+
+    #[test]
+    fn a_project_name_may_fill_its_limit_and_a_blank_session_id_is_none() {
+        let name = "p".repeat(MAX_PROJECT_NAME_BYTES);
+        let project = one(span(&[
+            ("langsmith.trace.session_name", json!(name)),
+            ("langsmith.trace.session_id", json!("  ")),
+        ]))
+        .unwrap()
+        .project;
+        assert_eq!(project.session_name, Some(name));
+        assert_eq!(project.session_id, None);
+    }
+
+    #[test]
+    fn a_first_chunk_delay_must_be_finite_nonnegative_and_short_enough() {
+        let start = Timestamp::parse("2026-10-27T10:00:00Z").unwrap();
+        let delay = |pairs: &[(&str, Json)]| {
+            let traced = span(pairs);
+            first_token_time(&Attributes::new(&traced.attributes), start)
+        };
+        assert_eq!(
+            delay(&[("gen_ai.response.time_to_first_chunk", json!(1.5))]),
+            Some(start.saturating_add_micros(1_500_000))
+        );
+        // The Vercel AI SDK reports milliseconds.
+        assert_eq!(
+            delay(&[("ai.response.msToFirstChunk", json!(1500))]),
+            Some(start.saturating_add_micros(1_500_000))
+        );
+        for bad in [json!(-1.0), json!(1e9), json!(2e9)] {
+            assert_eq!(
+                delay(&[("gen_ai.response.time_to_first_chunk", bad.clone())]),
+                None,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_is_recorded_when_it_says_something() {
+        let raw = |status: Status| {
+            let mut traced = span(&[]);
+            traced.status = Some(status);
+            serde_json::from_str::<Json>(one(traced).unwrap().fields.attributes.as_ref().unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            raw(Status {
+                code: 0,
+                message: Bytes::from_static(b"still unset"),
+            })["status"],
+            json!({"code": "unset", "message": "still unset"})
+        );
+        assert_eq!(
+            raw(Status {
+                code: 0,
+                message: Bytes::new(),
+            })
+            .get("status"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_an_ai_sdk_embedding_reads_its_tokens_as_input() {
+        let tokens = |pairs: &[(&str, Json)]| one(span(pairs)).unwrap().fields.tokens.prompt_tokens;
+        let total = ("ai.usage.tokens", json!(7));
+        assert_eq!(
+            tokens(&[("ai.operationId", json!("ai.embed.doEmbed")), total.clone()]),
+            Some(7)
+        );
+        // A model call of the AI SDK is not an embedding.
+        assert_eq!(
+            tokens(&[
+                ("ai.operationId", json!("ai.generateText.doGenerate")),
+                total.clone()
+            ]),
+            None
+        );
+        // An embedding from anywhere else has no AI SDK attribute to read.
+        assert_eq!(
+            tokens(&[("gen_ai.operation.name", json!("embeddings")), total]),
+            None
+        );
     }
 }

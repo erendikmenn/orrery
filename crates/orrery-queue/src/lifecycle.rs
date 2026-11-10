@@ -641,6 +641,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lease_is_no_longer_held_at_the_instant_it_ends() {
+        let end = Timestamp::from_micros(1_000_000);
+        let lock = JobLock {
+            status: "leased".to_owned(),
+            attempts: 1,
+            max_attempts: 3,
+            locked_by: Some("token/w".to_owned()),
+            locked_until: Some(end.to_datetime()),
+            lease_reserved: true,
+            rate_limit_keys: Vec::new(),
+            estimated_units: 1,
+        };
+        let fence = Fence {
+            job_id: JobId::new_v7(),
+            holder: crate::model::Holder::new("token", "w").unwrap(),
+            attempt: 1,
+        };
+        assert!(lock.holds(&fence, Timestamp::from_micros(999_999)));
+        assert!(!lock.holds(&fence, end));
+    }
+
+    #[test]
     fn errors_are_cut_on_a_character_boundary() {
         assert_eq!(cut("short"), "short");
         let long = "é".repeat(MAX_ERROR_LEN);
@@ -648,5 +670,21 @@ mod tests {
         assert!(kept.len() <= MAX_ERROR_LEN);
         assert!(kept.chars().all(|c| c == 'é'));
         assert_eq!(cut("a\0b"), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn errors_past_the_limit_end_on_the_last_whole_character() {
+        // One byte, then two-byte characters: the limit falls inside one.
+        let long = format!("a{}", "é".repeat(MAX_ERROR_LEN));
+        let (kept, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = kept.send(cut(&long));
+        });
+        let kept = received
+            .recv_timeout(Duration::from_secs(30))
+            .expect("cutting an error ends");
+        assert_eq!(kept.len(), MAX_ERROR_LEN - 1);
+        assert!(kept.starts_with('a'));
+        assert!(kept.chars().skip(1).all(|c| c == 'é'));
     }
 }

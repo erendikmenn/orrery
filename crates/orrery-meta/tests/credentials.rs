@@ -19,6 +19,7 @@ use orrery_core::crypto::{CryptoError, LocalKeyWrapper, MasterKey};
 use orrery_core::ids::CredentialId;
 use orrery_core::patch::Patch;
 use orrery_core::secret::SecretString;
+use orrery_core::time::Timestamp;
 use orrery_meta::{
     CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT, CredentialUpdate, MetaError,
     NewCredential,
@@ -449,4 +450,78 @@ async fn decrypt_reads_routing_and_secret_from_one_snapshot() {
         consistent,
         "a call must never combine routing and a secret from different versions"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_credential_is_read_by_id_only_in_its_workspace() {
+    let db = TestDb::new().await;
+    let (scope, other) = (db.scope().await, db.scope().await);
+    let credentials = db.meta.provider_credentials();
+    let keys = wrapper(1, &[]);
+    let stored = credentials
+        .create(&scope, new("openrouter", SECRET), &keys)
+        .await
+        .unwrap();
+    credentials
+        .create(&scope, new("other", "sk-second"), &keys)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        credentials.get(&scope, stored.id).await.unwrap(),
+        Some(stored.clone())
+    );
+    assert_eq!(credentials.get(&other, stored.id).await.unwrap(), None);
+    assert_eq!(
+        credentials
+            .get(&scope, CredentialId::new_v7())
+            .await
+            .unwrap(),
+        None
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_use_moves_last_used_forward_for_that_credential_only() {
+    let db = TestDb::new().await;
+    let (scope, other) = (db.scope().await, db.scope().await);
+    let credentials = db.meta.provider_credentials();
+    let keys = wrapper(1, &[]);
+    let used = credentials
+        .create(&scope, new("used", SECRET), &keys)
+        .await
+        .unwrap();
+    let idle = credentials
+        .create(&scope, new("idle", "sk-second"), &keys)
+        .await
+        .unwrap();
+    assert_eq!(used.last_used_at, None);
+    let last_used = async || {
+        let read = credentials.get(&scope, used.id).await.unwrap().unwrap();
+        read.last_used_at
+    };
+    let first = Timestamp::from_micros(1_800_000_000_000_000);
+    let later = first.saturating_add_micros(1);
+
+    credentials.touch(&scope, used.id, first).await.unwrap();
+    assert_eq!(last_used().await, Some(first));
+    credentials.touch(&scope, used.id, later).await.unwrap();
+    assert_eq!(last_used().await, Some(later));
+    // Uses are recorded in the background, so a late one can arrive last.
+    credentials.touch(&scope, used.id, first).await.unwrap();
+    assert_eq!(last_used().await, Some(later));
+    // Another workspace cannot touch it, whatever the time.
+    let latest = later.saturating_add_micros(1);
+    credentials.touch(&other, used.id, latest).await.unwrap();
+    assert_eq!(last_used().await, Some(later));
+
+    // A use is not a change, and it does not reach the workspace's others.
+    let read = credentials.get(&scope, used.id).await.unwrap().unwrap();
+    assert_eq!(read.updated_at, used.updated_at);
+    let untouched = credentials.get(&scope, idle.id).await.unwrap();
+    assert_eq!(untouched, Some(idle));
+    db.drop().await;
 }

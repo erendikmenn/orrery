@@ -425,6 +425,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn token_details_keep_integers_of_either_sign() {
+        let details = json!({"input": {"a": 1, "b": -2, "c": 1.5, "d": "x"}});
+        assert_eq!(
+            token_details(Some(&details), "input"),
+            json!({"a": 1, "b": -2})
+        );
+    }
+
+    #[test]
     fn the_request_base_is_the_host_reached() {
         let origin_form = Uri::from_static("/langsmith/runs/x");
         let mut headers = HeaderMap::new();

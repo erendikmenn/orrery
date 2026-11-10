@@ -1,0 +1,224 @@
+# The mutation groups of `just mutants`, from section 8.2 of the robustness
+# plan. python/tools/mutants.py reads this file; `just lint` validates it.
+#
+# Per group:
+#   mutation_score  minimum score in percent; left out, the group is reported
+#                   and never gated
+#   line_coverage   the coverage target of the same plan row, recorded here;
+#                   no tool reads it yet, so a run's `passed` covers mutation only
+#   branch_coverage the plan's branch target, where the row has one (Python
+#                   worker only); like line_coverage, recorded and not read
+#   needs_stack     the run brings up ClickHouse, Postgres and S3 and includes
+#                   the ignored tests. Must be true when a package of the group
+#                   has tests marked `needs containers`.
+#   tool            cargo-mutants (default) or mutmut
+#
+# [[group.scope]] holds files with their own minimum. The rest of the group is
+# scored on its own against mutation_score, so a strict file cannot be averaged
+# away by the others.
+
+[tools]
+cargo_mutants = "27.1.0"
+cargo_nextest = "0.9.148"
+
+# One mutant of this group stays a timeout, not a kill: "replace -= with /= in
+# truncate_utf8" (payload.rs) never moves the walk back to a character boundary,
+# so every test that cuts inside a character spins until cargo-mutants stops it.
+# It is a real hang, not an equivalent mutant, so it is kept out of exclude_re
+# and counted in the denominator.
+[[group]]
+id = "merge"
+name = "Merge"
+needs_stack = false
+line_coverage = 95.0
+mutation_score = 95.0
+files = [
+  "crates/orrery-core/src/run/merge.rs",
+  "crates/orrery-core/src/run/event.rs",
+  "crates/orrery-core/src/run/payload.rs",
+  "crates/orrery-core/src/run/view.rs",
+]
+
+[[group]]
+id = "time-ids"
+name = "Time, ids, ordering"
+needs_stack = false
+line_coverage = 95.0
+mutation_score = 90.0
+files = [
+  "crates/orrery-core/src/time.rs",
+  "crates/orrery-core/src/seq.rs",
+  "crates/orrery-core/src/ids.rs",
+  "crates/orrery-core/src/dotted_order.rs",
+  "crates/orrery-core/src/trace.rs",
+  "crates/orrery-core/src/thread.rs",
+]
+
+[[group]]
+id = "pricing"
+name = "Pricing and rollups"
+needs_stack = true
+line_coverage = 95.0
+mutation_score = 90.0
+files = [
+  "crates/orrery-core/src/pricing.rs",
+  "crates/orrery-core/src/usage.rs",
+  # Split out of usage.rs after the plan was written.
+  "crates/orrery-core/src/usage/count.rs",
+  "crates/orrery-core/src/rollup.rs",
+  "crates/orrery-core/src/stats.rs",
+  "crates/orrery-ingest/src/prices.rs",
+  "crates/orrery-storage/src/ch/rollup.rs",
+]
+
+[[group]]
+id = "auth"
+name = "Auth and tokens"
+needs_stack = true
+line_coverage = 95.0
+mutation_score = 100.0
+files = [
+  "crates/orrery-api/src/auth/mod.rs",
+  "crates/orrery-api/src/auth/surface.rs",
+  "crates/orrery-api/src/auth/cache.rs",
+  "crates/orrery-core/src/api_key.rs",
+  "crates/orrery-core/src/worker_token.rs",
+  "crates/orrery-core/src/prefixed.rs",
+  "crates/orrery-core/src/secret.rs",
+  "crates/orrery-meta/src/api_keys.rs",
+  "crates/orrery-meta/src/worker_tokens.rs",
+  "crates/orrery-queue/src/keys.rs",
+  "crates/orrery-blob/src/signed_url.rs",
+]
+
+[[group]]
+id = "crypto"
+name = "Crypto and BYOK"
+needs_stack = true
+line_coverage = 98.0
+mutation_score = 100.0
+files = [
+  "crates/orrery-core/src/crypto.rs",
+  "crates/orrery-meta/src/credentials.rs",
+]
+
+[[group]]
+id = "egress"
+name = "Egress"
+needs_stack = false
+line_coverage = 95.0
+mutation_score = 90.0
+files = [
+  "crates/orrery-llm/src/policy.rs",
+  "crates/orrery-llm/src/connector.rs",
+  "crates/orrery-llm/src/headers.rs",
+]
+
+[[group.scope]]
+files = ["crates/orrery-llm/src/policy.rs"]
+mutation_score = 100.0
+
+# Two mutants of this group stay timeouts, not kills: "replace || with &&" and
+# "replace >= with <" in lease's loop-ending condition (lease.rs:245) never let a
+# lease return when it found nothing, so every test that expects an empty lease
+# spins until cargo-mutants stops it. They are real hangs, not equivalent mutants,
+# so they are kept out of exclude_re and counted in the denominator.
+[[group]]
+id = "queue"
+name = "Queue"
+needs_stack = true
+line_coverage = 90.0
+mutation_score = 85.0
+files = [
+  "crates/orrery-queue/src/lease.rs",
+  "crates/orrery-queue/src/lifecycle.rs",
+  "crates/orrery-queue/src/buckets.rs",
+  "crates/orrery-queue/src/enqueue.rs",
+  "crates/orrery-queue/src/calls.rs",
+  "crates/orrery-queue/src/rules.rs",
+]
+
+# Three mutants of this group stay timeouts, not kills: "replace Part<'_>::chunk ->
+# ... with Ok(Some(Default::default()))" (parts.rs) gives every reader an endless
+# run of empty chunks, and the two "replace varint -> ... with Some((0,
+# Vec::leak(vec![...])))" mutants (otlp/shape.rs) never consume the input, so the
+# count loop spins. They are real hangs, not equivalent mutants, so they are kept
+# out of exclude_re and counted in the denominator.
+[[group]]
+id = "decoders"
+name = "Decoders and budgets"
+needs_stack = true
+line_coverage = 90.0
+mutation_score = 85.0
+files = [
+  "crates/orrery-ingest/src/body.rs",
+  "crates/orrery-ingest/src/parts.rs",
+  "crates/orrery-ingest/src/json.rs",
+  "crates/orrery-ingest/src/shape.rs",
+  "crates/orrery-ingest/src/budget.rs",
+  "crates/orrery-ingest/src/langsmith/multipart.rs",
+  "crates/orrery-ingest/src/langsmith/batch.rs",
+  "crates/orrery-ingest/src/langsmith/op.rs",
+  "crates/orrery-ingest/src/langsmith/fields.rs",
+  "crates/orrery-ingest/src/langsmith/identity.rs",
+  "crates/orrery-ingest/src/langsmith/feedback.rs",
+  "crates/orrery-ingest/src/otlp/proto.rs",
+  "crates/orrery-ingest/src/otlp/json.rs",
+  "crates/orrery-ingest/src/otlp/normalize.rs",
+  "crates/orrery-ingest/src/otlp/messages.rs",
+  "crates/orrery-ingest/src/otlp/value.rs",
+  "crates/orrery-ingest/src/otlp/shape.rs",
+  "crates/orrery-blob/src/archive/segment.rs",
+  "crates/orrery-blob/src/archive/writer.rs",
+  "crates/orrery-api/src/datasets/multipart.rs",
+]
+
+[[group.scope]]
+files = ["crates/orrery-ingest/src/budget.rs"]
+mutation_score = 90.0
+
+[[group]]
+id = "filters"
+name = "Filters and SQL"
+needs_stack = true
+line_coverage = 90.0
+mutation_score = 85.0
+files = [
+  "crates/orrery-core/src/filter.rs",
+  "crates/orrery-core/src/langsmith_filter.rs",
+  "crates/orrery-core/src/query.rs",
+  "crates/orrery-storage/src/ch/sql.rs",
+  "crates/orrery-storage/src/ch/query.rs",
+  "crates/orrery-storage/src/ch/cursor.rs",
+]
+
+[[group]]
+id = "scheduler"
+name = "Scheduler and eval"
+needs_stack = true
+line_coverage = 90.0
+mutation_score = 85.0
+files = [
+  "crates/orrery-eval/src/scheduler.rs",
+  "crates/orrery-eval/src/jobs.rs",
+  "crates/orrery-core/src/evaluator/*.rs",
+  "crates/orrery-core/src/rule.rs",
+]
+
+[[group]]
+id = "python-worker"
+name = "Python worker"
+tool = "mutmut"
+needs_stack = false
+line_coverage = 90.0
+branch_coverage = 85.0
+mutation_score = 80.0
+files = ["python/worker/src/orrery_worker/**/*.py"]
+
+# Reported, not gated: the plan gives this row coverage only.
+[[group]]
+id = "workspace"
+name = "Workspace overall"
+needs_stack = true
+line_coverage = 85.0
+files = ["crates/*/src/**/*.rs"]

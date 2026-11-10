@@ -1,0 +1,130 @@
+# cargo-mutants settings shared by every group of `just mutants`.
+#
+# cargo-mutants rejects any key it does not know, so the groups and their
+# thresholds live next to this file, in mutant-groups.toml.
+
+test_tool = "nextest"
+
+# A mutant that only trips a denied lint still compiles to a real program.
+# Without this it would count as unviable and drop out of the denominator.
+cap_lints = true
+
+# The box is shared: a slow test under load must not count as a hang.
+minimum_test_timeout = 120.0
+
+# Virtual environments and node_modules are 1.3 GiB per copy, each job has a
+# copy, and no Rust test reads them.
+gitignore = true
+
+# Test support, not product code.
+exclude_globs = [
+  "crates/*/src/testing.rs",
+  "crates/*/src/testing/**",
+  "crates/orrery-ingest/src/otlp/fixtures.rs",
+]
+
+# Accepted survivors: equivalent mutants that no test can kill. Each entry is
+# a regex over the names `cargo mutants --list` prints, directly below a
+# comment starting with `# equivalent:` that says why it is equivalent.
+# `just lint` rejects an entry with no such comment.
+exclude_re = [
+  # equivalent: high << 4 leaves the low nibble zero and low is below 16, so the bits never overlap and | and ^ give the same byte for every input.
+  'crates/orrery-core/src/ids\.rs:431:29: replace \| with \^ in decode_hex',
+  # equivalent: a rank tie means the same full identity, and storage returns one row per run id (LIMIT 1 BY run_id) merged before selection, so first and last are one row; only rows of one identity with different fields could differ, which data-model 5.5 rules out and gives no winner for.
+  'crates/orrery-core/src/trace\.rs:210:27: replace > with >= in selected_rows',
+  # equivalent: equal claims name the same id, start, project and parent, so the placeholder written on a tie is the one already held and < and <= leave the same node.
+  'crates/orrery-core/src/trace\.rs:247:95: replace < with <= in add_stored_ancestors',
+  # equivalent: when the tuples are equal the assignment writes the values the node already holds, so < and <= leave the same placeholder.
+  'crates/orrery-core/src/trace\.rs:332:45: replace < with <= in build_trace_tree',
+  # equivalent: flatten is private and called only from build_trace_tree, where placeholders have made every parent a node and break_cycles has cut every self-parent, so both sides of && are always true and || gives the same result.
+  'crates/orrery-core/src/trace\.rs:397:57: replace && with \|\| in flatten',
+  # equivalent: without full_paths nothing is inserted into paths, so the lookup in this arm is always None and yields own, the same value as the arm the guard skips to.
+  'crates/orrery-core/src/trace\.rs:447:21: replace match guard full_paths with true in flatten',
+  # equivalent: the comparison only picks the bound for a sum that does not fit an i64, and zero always fits, so nanos is never 0 where the answer is used and < and <= pick the same bound.
+  'crates/orrery-storage/src/ch/rollup\.rs:189:61: replace < with <= in usd',
+  # equivalent: the body is Poll::Ready(Ok(())), and Poll::from is std's From<T> for Poll<T>, which is defined as Poll::Ready(t), so the mutant builds the very same value.
+  'crates/orrery-llm/src/connector\.rs:143:9: replace <impl tower_service::Service<Uri> for SafeConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)',
+  # cargo-mutants 27.1.0 does not apply exclude_re to delete-field mutants, so these two keep running and are reported as missed; they are listed for their reason.
+  # equivalent: BodyLimits::default() sets max_body_bytes to 64 MiB, the same value as MAX_BODY_BYTES, so the limits decoded() builds are equal with the field or without it.
+  'crates/orrery-api/src/datasets/multipart\.rs:131:9: delete field max_body_bytes from struct BodyLimits expression in decoded',
+  # equivalent: BodyLimits::default() sets max_decoded_bytes to 256 MiB, the same value as MAX_DECODED_BYTES, so the limits decoded() builds are equal with the field or without it.
+  'crates/orrery-api/src/datasets/multipart\.rs:132:9: delete field max_decoded_bytes from struct BodyLimits expression in decoded',
+  # equivalent: An accepted part fills a main, inputs, outputs, operations or attachment slot of at most 20,000 examples and 1,000 attachments, at most 81,000 parts in all, and the first other part ends the request, so count never reaches MAX_PARTS (200,000) and the check is never taken whether count grows or not.
+  'crates/orrery-api/src/datasets/multipart\.rs:409:15: replace \+= with \*= in read_parts',
+  # equivalent: An accepted part fills a main, inputs, outputs, operations or attachment slot of at most 20,000 examples and 1,000 attachments, at most 81,000 parts in all, so count never reaches MAX_PARTS (200,000) and neither form of the check is taken.
+  'crates/orrery-api/src/datasets/multipart\.rs:410:18: replace > with == in read_parts',
+  # equivalent: An accepted part fills a main, inputs, outputs, operations or attachment slot of at most 20,000 examples and 1,000 attachments, at most 81,000 parts in all, so count never reaches MAX_PARTS (200,000) and neither form of the check is taken.
+  'crates/orrery-api/src/datasets/multipart\.rs:410:18: replace > with >= in read_parts',
+  # equivalent: raw is only the capacity hint of the encoder buffer (Vec::with_capacity(raw / 4 + 64)); a different starting capacity changes no byte written to the segment.
+  'crates/orrery-blob/src/archive/segment\.rs:255:53: replace \+ with \* in encode',
+  # equivalent: multer reads the rest of an unfinished field itself on the next next_part, with the same field size limit and the same read errors, which read_multipart maps through the same multipart_error, so a part left undrained ends the same way as one drained.
+  'crates/orrery-ingest/src/langsmith/multipart\.rs:213:5: replace drain -> Result<\(\), IngestError> with Ok\(\(\)\)',
+  # equivalent: Every value this guard refuses is outside the years 1900 to 2299 (at most about 1e16 microseconds, far inside 4e18), so with the guard weakened the value reaches Timestamp::from_micros, whose cast saturates a non-finite value, and is_storable then refuses it: the result is None either way.
+  'crates/orrery-ingest/src/langsmith/op\.rs:200:40: replace \|\| with && in timestamp',
+  # equivalent: Every value this guard refuses is outside the years 1900 to 2299 (at most about 1e16 microseconds, far inside 4e18), so with the guard weakened the value reaches Timestamp::from_micros, whose cast saturates a non-finite value, and is_storable then refuses it: the result is None either way.
+  'crates/orrery-ingest/src/langsmith/op\.rs:200:56: replace > with == in timestamp',
+  # equivalent: Every value this guard refuses is outside the years 1900 to 2299 (at most about 1e16 microseconds, far inside 4e18), so with the guard weakened the value reaches Timestamp::from_micros, whose cast saturates a non-finite value, and is_storable then refuses it: the result is None either way.
+  'crates/orrery-ingest/src/langsmith/op\.rs:200:56: replace > with >= in timestamp',
+  # equivalent: finish only sees branches built by insert, which adds a child whenever it receives a path of at least one segment, and indexed skips empty segments, so a branch is never empty and the guard is always true.
+  'crates/orrery-ingest/src/otlp/messages\.rs:309:26: replace match guard !branch\.is_empty\(\) with true in finish',
+  # equivalent: Only values Number::from_f64 refuses reach this expression, and NaN is taken first, so double is an infinity here; 0.0 cannot occur and > and >= agree.
+  'crates/orrery-ingest/src/otlp/value\.rs:43:34: replace > with >= in double_json',
+  # equivalent: expecting only writes the text of a serde error, and json_array_elements discards the error (let _ =) and returns only the count, so what it writes cannot be seen.
+  'crates/orrery-ingest/src/shape\.rs:163:9: replace <impl Visitor<.de> for Level<._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: expecting only writes the text of a serde error, and json_array_elements discards the error (let _ =) and returns only the count, so what it writes cannot be seen.
+  'crates/orrery-ingest/src/shape\.rs:211:9: replace <impl Visitor<.de> for Elements<._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: expecting only writes the text of a serde error, and json_array_elements discards the error (let _ =) and returns only the count, so what it writes cannot be seen.
+  'crates/orrery-ingest/src/shape\.rs:267:9: replace <impl Visitor<.de> for ObjectLevel<._, ._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: Level sees only the top-level value, which a counted path never names when it is an array: consuming it or not only decides whether serde reports a trailing-characters error, which json_array_elements ignores, and nothing is counted either way.
+  'crates/orrery-ingest/src/shape\.rs:169:9: replace <impl Visitor<.de> for Level<._, ._>>::visit_seq -> Result<\(\), A::Error> with Ok\(\(\)\)',
+  # equivalent: the divisor is 2^32 or, mutated, 2^32 - 2 or 2^32 - 1; a test cannot control the random draw, and only the draws 2^32 - 2 and 2^32 - 1 leave the range [0, 1), with probability below 1e-9.
+  'crates/orrery-core/src/job\.rs:370:65: replace \+ with [-*] in random_jitter',
+  # equivalent: an empty attempt also fails the u32 parse that follows, with the same InvalidJobKey, so weakening this check changes nothing: only digits reach the parse and more than 10 of them overflow it.
+  'crates/orrery-core/src/job\.rs:430:13: replace \|\| with && in JobKey::parse_str',
+  # equivalent: when the bucket refills nothing and tokens are missing, >= makes the else arm's division missing / 0.0 = +inf, and the clamp maps it to MAX_RETRY_AFTER, the value the other arm gives.
+  'crates/orrery-core/src/job\.rs:609:49: replace > with >= in TokenBucket::take',
+  # equivalent: the result is a BTreeMap, which orders keys itself; at exactly MAX_STATS_KEYS keys the sort and the no-op truncate leave the same map as skipping them.
+  'crates/orrery-core/src/feedback\.rs:575:23: replace > with >= in StatsAccumulator::finish',
+  # equivalent: expecting only writes the text of a serde error, and the only caller discards that error with map_err(|_| self.error()), so what it writes cannot be seen.
+  'crates/orrery-core/src/json/parser\.rs:228:9: replace <impl serde::de::Visitor<.\_> for LegacyNumber>::expecting -> std::fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: the body is Poll::Ready(Ok(())), and Poll::from is std's From<T> for Poll<T>, which is defined as Poll::Ready(t), so the mutant builds the very same value.
+  'crates/orrery-api/src/otlp/grpc\.rs:196:9: replace <impl tower::Service<http::Request<Body>> for TraceService>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)',
+]
+
+# The python-worker group (mutmut 3.8.1, `just mutants python-worker`) has no
+# exclude_re: mutmut has no such list, so these mutants keep running and are
+# counted as survived. Each is recorded here with why no test can tell it from
+# the original (names from `mutmut show` of the run at b8ad671d; numbers shift
+# when the mutated function changes, so the change is named too).
+#
+# equivalent: orrery_worker.client.x__retry_after__mutmut_4, orrery_worker.job_api.x__retry_after__mutmut_4, orrery_worker.llm.x__retry_after__mutmut_4 (headers.get("RETRY-AFTER")): httpx header lookup is case-insensitive.
+# equivalent: orrery_worker.client.x_raise_for__mutmut_15, _16, _17 (502, 503 or 504 changed in the status tuple): `or status >= 500` covers all of them, so the tuple's 5xx members are dead and only 429 matters.
+# equivalent: orrery_worker.client.xǁWorkerClientǁ__init____mutmut_7, _11 (timeout=None, or no timeout, on the AsyncClient): every request passes its own timeout through _post, the only sender, so the client-level default is never used.
+# equivalent: orrery_worker.client.xǁWorkerClientǁ__init____mutmut_14, _15 (header name "authorization"/"AUTHORIZATION") and orrery_worker.runtime.xǁWorkerǁ_run_job__mutmut_25 ("X-API-KEY"): httpx sends the same header whatever the case of its name.
+# equivalent: orrery_worker.evaluators.judge.x__instructions__mutmut_6, orrery_worker.evaluators.results.xǁFeedbackResultǁpreview__mutmut_5, orrery_worker.evaluators.sandbox.x_run_code__mutmut_3, orrery_worker.evaluators.templates.x_text_of__mutmut_2 (ensure_ascii=None): json.dumps treats None like False.
+# equivalent: orrery_worker.evaluators.judge.x__strip_fence__mutmut_20 (newline != +1): the branch skipped at newline == 1 has a first line of one character, and only a whitespace character passes the check, which the final strip() removes anyway; with no newline `inner[0:]` is inner.
+# equivalent: orrery_worker.evaluators.judge.x__strip_fence__mutmut_21 (newline != -2): find returns -1 or an index, so the test is always true, and with no newline `inner[-1 + 1 :]` is inner.
+# equivalent: orrery_worker.evaluators.judge.x__strip_fence__mutmut_24 ("XXXX" for ""): a blank first line is removed by the final strip() of inner either way.
+# equivalent: orrery_worker.evaluators.judge.x_parse_answer__mutmut_88 (`or True`): with no comment field, answer.get(None) is None, because the keys of a JSON object are strings; the same value as the else branch.
+# equivalent: orrery_worker.evaluators.sandbox.x_run_code__mutmut_157 (answer = ""): only isinstance(answer, dict) reads it, and neither None nor "" is a dict.
+# equivalent: orrery_worker.evaluators.templates.x__lookup__mutmut_12 (lstrip("XX0XX")): the key is ASCII digits, so X never occurs and the same characters are stripped.
+# equivalent: orrery_worker.evaluators.templates.x__lookup__mutmut_14, _15 (>= 20, > 21): an index of 20 or more digits is at least 10**19, past the end of any list, so it is missing whether the guard or the bounds check says so, and int() of 21 digits stays far below Python's digit limit.
+# equivalent: orrery_worker.job_api.xǁJobApiǁ_payload__mutmut_16 (or 1): the size is only compared with > 16 MiB, and 0 and 1 are both below it.
+# equivalent: orrery_worker.job_api.xǁJobApiǁremove_feedback__mutmut_4 (upper-case UUID literal): uuid.UUID reads hex in either case, so the namespace is the same and uuid5 gives the same id.
+# equivalent: orrery_worker.kinds.evaluate_run.x__evaluate_run__mutmut_109 (results = None): results is only read after an assignment, except on a transient failure, whose path neither writes nor previews results.
+# equivalent: orrery_worker.kinds.evaluate_run.x__evaluate_run__mutmut_171 (transient = None on the last attempt): error is set in the same branch, and every read of transient is guarded by error is None or follows the error branch.
+# equivalent: orrery_worker.kinds.evaluate_run.x__evaluate_run__mutmut_191 (ids = None): ids is only read after write_results assigned it (an error path also writes, a dry run returns earlier).
+# equivalent: orrery_worker.kinds.evaluate_run.x__evaluate_run__mutmut_49 (astimezone(None)): started is only read by _iso and _segment, which convert to UTC themselves, so the instant written is the same.
+# equivalent: orrery_worker.kinds.evaluate_run.x__evaluate_run__mutmut_88 (`or True` on the model): the model only names LLM calls, and a code evaluator makes none.
+# equivalent: orrery_worker.kinds.run_experiment_target.x_run_experiment_target__mutmut_41, _61 (project None or "XXXX"): the job always carries experiment_id as the project id, so session_id is used and the project name is never read.
+# equivalent: orrery_worker.llm.x__code__mutmut_3, _5 (get("error", None) or no default): a missing error is then None, not a dict, and "unknown" comes out as with the {} default.
+# equivalent: orrery_worker.llm.xǁProxyProviderǁ__init____mutmut_5, _6 (header name "authorization"/"AUTHORIZATION"): httpx sends the same header whatever the case of its name.
+# equivalent: orrery_worker.logs.x_configure__mutmut_2 (StreamHandler(None)): a StreamHandler with no stream writes to sys.stderr.
+# equivalent: orrery_worker.runtime.xǁWorkerǁ__init____mutmut_24 (self._stopping = None): the flag is only read as `not self._stopping`, and None and False read the same there.
+# equivalent: orrery_worker.runtime.xǁWorkerǁrun__mutmut_44 (return for break): nothing follows the loop except the finally block, which both take.
+# equivalent: orrery_worker.runtime.xǁWorkerǁrun__mutmut_84 (self._running[task] = None): only the keys of _running are read; its values are dead data.
+# equivalent: orrery_worker.settings.x__default_worker_id__mutmut_8 ("XX._-XX") and orrery_worker.settings.xǁSettingsǁfrom_env__mutmut_53 ("XX._:@/-XX"): X is alphanumeric, so isalnum() already keeps it and the set changes nothing.
+# equivalent: orrery_worker.settings.xǁSettingsǁfrom_env__mutmut_28 ("XXXX" for ""): a missing token is refused for lacking orrw_ either way, with the same message.
+# equivalent: orrery_worker.tracing.x_uuid7__mutmut_8, _9 (mask of 75 bits): the extra random bit 74 lands on bit 76 of the value, which the version field 0b0111 has already set.
+#
+# Timeouts of this group, kept in the denominator: orrery_worker.evaluators.results.x_previews__mutmut_11 (limit = 2) loops forever, a real hang, not a slow test; orrery_worker.evaluators.sandbox.x_run_code__mutmut_95 (timeout=None) leaves the test's evaluator sleeping past mutmut's per-mutant time limit.

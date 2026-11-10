@@ -775,6 +775,10 @@ An explicit rule filter reaches any ended run, as before.
   in latency/billing observations. The real parent replaces the placeholder.
   LangSmith-compatible reads never return it, `name` or
   `run_type` as `null` ([langsmith-compat.md 9](langsmith-compat.md#9-reading-runs-p1)).
+- A missing ancestor that a stored `dotted_order` names is a placeholder with
+  that segment's start. Stored orders that disagree on it choose the smallest
+  `(start_time, project UUID, parent run id)`, so every read renders the same
+  forest; a run that did arrive is never changed by them.
 - Run order everywhere: `(start_time, run_id)`, for the siblings of a trace
   and for every tie of a read that orders runs. `run_id` compares as its 16
   bytes in RFC 9562 order, the order of the canonical string and of `RunId`.

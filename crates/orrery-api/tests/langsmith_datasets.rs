@@ -1034,6 +1034,35 @@ async fn malformed_bodies_and_runs_as_sources() {
         "{}",
         many.body
     );
+    // A write uploads at most 1,000 attachments: the 1,001st fails the whole
+    // request, even though no example holds more than its own 100.
+    let per_write = orrery_core::dataset::MAX_ATTACHMENTS_PER_WRITE;
+    let per_example = orrery_core::dataset::MAX_ATTACHMENTS_PER_EXAMPLE;
+    let mut many = Body64::new();
+    let mut written = 0;
+    while written <= per_write {
+        let example = uuid::Uuid::now_v7().to_string();
+        many = many.json(&example, &json!({}));
+        for i in 0..per_example.min(per_write + 1 - written) {
+            many = many.part(
+                &format!("{example}.attachment.a{i}"),
+                "text/plain",
+                b"x",
+                false,
+            );
+            written += 1;
+        }
+    }
+    let many = c.examples(Method::POST, &dataset, many).await;
+    assert_eq!(many.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", many.body);
+    assert!(
+        many.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("uploads at most 1000 attachments"),
+        "{}",
+        many.body
+    );
     // An attachment's content type travels in its signed URLs: at most
     // 255 bytes.
     let long_type = c
@@ -1411,5 +1440,165 @@ async fn nul_in_text_fields_and_query_values_is_never_a_server_error() {
     )
     .await;
     assert_eq!(tag.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn names_pages_lookups_and_tags_hold_their_limits() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let c = Client {
+        router: &router,
+        key: &f.key,
+    };
+
+    // A name may reach 1024 bytes; one more is 422.
+    let longest = "n".repeat(1024);
+    let created = c
+        .ok(
+            Method::POST,
+            "/datasets",
+            Some(&json!({
+                "name": longest,
+                "transformations": [{"path": ["a"], "transformation_type": "remove_system_messages"}],
+            })),
+        )
+        .await;
+    assert_eq!(created["name"], longest);
+    assert_eq!(
+        created["transformations"],
+        json!([{"path": ["a"], "transformation_type": "remove_system_messages"}])
+    );
+    let too_long = c
+        .call(
+            Method::POST,
+            "/datasets",
+            Some(&json!({"name": "n".repeat(1025)})),
+        )
+        .await;
+    assert_eq!(too_long.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // An offset may reach one million.
+    let last = c
+        .ok(Method::GET, "/datasets?limit=1&offset=1000000", None)
+        .await;
+    assert_eq!(last, json!([]));
+    let beyond = c
+        .call(Method::GET, "/datasets?limit=1&offset=1000001", None)
+        .await;
+    assert_eq!(beyond.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // An unknown tag says so.
+    let id = created["id"].as_str().unwrap();
+    let tag = c
+        .call(
+            Method::GET,
+            &format!("/examples?dataset={id}&as_of=never-tagged"),
+            None,
+        )
+        .await;
+    assert_eq!(tag.status, StatusCode::NOT_FOUND);
+    assert_eq!(tag.body["detail"], "Dataset tag not found");
+
+    // A delete names 1 to 1000 examples: unknown ids reach the store and are
+    // 404, a request outside the range never does.
+    let query = |count: usize| {
+        (0..count)
+            .map(|_| format!("example_ids={}", ExampleId::new_v7()))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let none = c.call(Method::DELETE, "/examples", None).await;
+    assert_eq!(none.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let most = c
+        .call(Method::DELETE, &format!("/examples?{}", query(1000)), None)
+        .await;
+    assert_eq!(most.status, StatusCode::NOT_FOUND, "{}", most.body);
+    let beyond = c
+        .call(Method::DELETE, &format!("/examples?{}", query(1001)), None)
+        .await;
+    assert_eq!(beyond.status, StatusCode::UNPROCESSABLE_ENTITY);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn bulk_writes_config_lists_and_run_queries_hold_their_limits() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let c = Client {
+        router: &router,
+        key: &f.key,
+    };
+
+    // Up to 100 feedback keys, and one more is 422.
+    let keys = |count: usize| {
+        (0..count)
+            .map(|index| format!("key=k{index}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let most = c
+        .call(
+            Method::GET,
+            &format!("/feedback-configs?{}", keys(100)),
+            None,
+        )
+        .await;
+    assert_eq!(most.status, StatusCode::OK, "{}", most.body);
+    let beyond = c
+        .call(
+            Method::GET,
+            &format!("/feedback-configs?{}", keys(101)),
+            None,
+        )
+        .await;
+    assert_eq!(beyond.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A bulk write takes 20,000 items, whose invalid contents are then 422;
+    // one more is 413 before any item is read.
+    let items = |count: usize| Value::Array(vec![json!({}); count]);
+    for method in [Method::POST, Method::PATCH] {
+        let most = c
+            .call(method.clone(), "/examples/bulk", Some(&items(20_000)))
+            .await;
+        assert_eq!(
+            most.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{method}: {}",
+            most.body
+        );
+        let beyond = c
+            .call(method.clone(), "/examples/bulk", Some(&items(20_001)))
+            .await;
+        assert_eq!(beyond.status, StatusCode::PAYLOAD_TOO_LARGE, "{method}");
+    }
+
+    // A query names at most 50 sessions.
+    let sessions = |count: usize| {
+        Value::Array(
+            (0..count)
+                .map(|_| Value::String(uuid::Uuid::new_v4().to_string()))
+                .collect(),
+        )
+    };
+    let most = c
+        .call(
+            Method::POST,
+            "/runs/query",
+            Some(&json!({"session": sessions(50)})),
+        )
+        .await;
+    assert_eq!(most.status, StatusCode::OK, "{}", most.body);
+    let beyond = c
+        .call(
+            Method::POST,
+            "/runs/query",
+            Some(&json!({"session": sessions(51)})),
+        )
+        .await;
+    assert_eq!(beyond.status, StatusCode::BAD_REQUEST);
+    assert_eq!(beyond.body["detail"], "session: at most 50 projects");
     f.drop().await;
 }

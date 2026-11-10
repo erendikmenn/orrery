@@ -376,4 +376,12 @@ mod tests {
             assert_eq!(workspace_of(&key), None, "{key}");
         }
     }
+
+    #[test]
+    fn only_the_two_attachment_layouts_count() {
+        assert!(is_attachment("examples/w/datasets/d/e/attachments/u"));
+        assert!(!is_attachment("examples/w/datasets/d/e/other/u"));
+        assert!(!is_attachment("examples/w/datasets/d/e/attachments"));
+        assert!(is_attachment("attachments/w/2026/03/04/r/e/3"));
+    }
 }

@@ -250,6 +250,32 @@ async fn heartbeats_and_completions_are_fenced_by_holder_and_attempt() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_job_key_needs_the_secret_and_the_attempt_of_a_live_lease() {
+    let db = TestDatabase::create().await;
+    let q = queue(&db);
+    let ws = workspace(&db.meta).await;
+    q.enqueue(&ws, &[job("k")]).await.unwrap();
+    let leased = q.lease(&lease("w", 1)).await.unwrap().pop().unwrap();
+
+    // Another secret for the lease that is current right now.
+    let wrong_secret = JobKey::generate(leased.job.id, leased.job.attempts).unwrap();
+    let wrong_secret = q.job_access(&wrong_secret, Some("token")).await.unwrap();
+    // The right secret with an attempt no job can reach: the column holds an
+    // i32, and a number past it must not stand for some attempt that exists.
+    let text = leased.key.to_key_string();
+    let huge = format!("_{}_", u32::MAX);
+    let huge = JobKey::parse_str(&text.expose().replacen("_1_", &huge, 1)).unwrap();
+    let wrong_attempt = q.job_access(&huge, Some("token")).await.unwrap();
+    // The key itself still works, so the refusals above were not the lease's.
+    let current = q.job_access(&leased.key, Some("token")).await.unwrap();
+    db.drop().await;
+    assert!(wrong_secret.is_none());
+    assert!(wrong_attempt.is_none());
+    assert!(current.is_some());
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn failures_back_off_honor_retry_after_and_run_out() {
     let db = TestDatabase::create().await;
     let q = queue(&db);
@@ -904,6 +930,27 @@ async fn a_job_keeps_its_first_lease_and_a_rule_sees_its_jobs() {
     tx.commit().await.unwrap();
     let stats = q.rule_stats(&ws, rule.id).await.unwrap();
     assert_eq!((stats.queued, stats.cancelled, stats.failed), (0, 2, 1));
+
+    // Leased and succeeded jobs count too, once each.
+    q.enqueue(
+        &ws,
+        &[
+            ruled("leased", Priority::Interactive),
+            ruled("succeeded", Priority::Interactive),
+        ],
+    )
+    .await
+    .unwrap();
+    let running = q.lease(&lease("w", 2)).await.unwrap();
+    let done = running
+        .iter()
+        .find(|l| l.job.idempotency_key == "succeeded")
+        .unwrap();
+    q.complete(&fence("w", &done.job), &json!({}))
+        .await
+        .unwrap();
+    let stats = q.rule_stats(&ws, rule.id).await.unwrap();
+    assert_eq!((stats.leased, stats.succeeded), (1, 1));
     db.drop().await;
 }
 

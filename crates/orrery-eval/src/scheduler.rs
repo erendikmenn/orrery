@@ -687,3 +687,18 @@ impl Scheduler {
         Ok(totals)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_system_clock_measures_time_from_its_origin() {
+        let clock = SystemSchedulerClock {
+            origin: Instant::now(),
+        };
+        let before = clock.monotonic();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(clock.monotonic().saturating_sub(before) >= Duration::from_millis(20));
+    }
+}

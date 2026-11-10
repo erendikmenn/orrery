@@ -319,4 +319,42 @@ mod tests {
         assert_eq!(after.last_received_at, at);
         assert_eq!(after.run_id, run);
     }
+
+    #[test]
+    fn a_target_names_its_dataset() {
+        let dataset = DatasetId::new_v7();
+        assert_eq!(RuleTarget::Dataset(dataset).dataset_id(), Some(dataset));
+        assert_eq!(RuleTarget::Project(ProjectId::new_v7()).dataset_id(), None);
+        assert_eq!(
+            RuleTarget::Experiment(ProjectId::new_v7()).dataset_id(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_cursor_after_a_run_is_its_receive_time_and_position() {
+        let received = "2026-10-27T01:00:00Z";
+        let mut run: RunSummary = serde_json::from_value(serde_json::json!({
+            "id": RunId::new_v7(),
+            "trace_id": crate::ids::TraceId::new_v7(),
+            "project_id": ProjectId::new_v7(),
+            "is_root": true,
+            "status": "success",
+            "start_time": "2026-10-27T00:00:00Z",
+            "tags": [],
+            "metadata": {},
+            "event_count": 1,
+            "last_received_at": received,
+        }))
+        .unwrap();
+        assert_eq!(
+            RuleCursor::after_run(&run),
+            Some(RuleCursor {
+                received_at: Timestamp::parse(received).unwrap(),
+                last: Some((run.start_time, run.id)),
+            })
+        );
+        run.last_received_at = None;
+        assert_eq!(RuleCursor::after_run(&run), None);
+    }
 }

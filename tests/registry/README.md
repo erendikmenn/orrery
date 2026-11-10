@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **7,811** runner-discovered cases in
-the root test suites: 1,360 Rust, 4,421 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,592** runner-discovered cases in
+the root test suites: 1,583 Rust, 4,979 pytest (including 2,509 in
 `python/security` and 841 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,842 tests and retains 3,969 with empty mappings. The UI's browser
+body review maps 3,865 tests and retains 4,727 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -221,6 +221,22 @@ MRG-041 to MRG-047 and its row to BHV-1375, since both sides had allocated those
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.
+The mutation tooling adds 25 unmapped unit cases, under the same terms.
+The survivors of the `time-ids` mutation group add 8 more, and the placeholder
+fix they led to adds one case mapped to MRG-031.
+The survivors of the `pricing` mutation group add 22 more.
+The `auth` mutation group adds 22 more.
+The `crypto` mutation group adds 4 more: two mapped to BYK-017, one to BYK-021,
+one unmapped.
+The `egress` mutation group adds 5 more: one mapped to BYK-010, two to BYK-009,
+one to LLM-012, one unmapped.
+The `merge` mutation group adds 4 more: one mapped to OFF-002, three unmapped.
+The `queue` mutation group adds 12 more, unmapped.
+The `decoders` mutation group adds 46 more.
+The `filters` mutation group adds 22 more.
+The `scheduler` mutation group adds 20 more.
+The `python-worker` mutation group adds 522 more, unmapped.
+The `workspace` mutation group adds 57 more, unmapped.
 The lab adds twenty usage/cap/gateway cases, twelve reconciliation/egress cases,
 twelve token-audit/configuration cases, nineteen block-observer cases and six
 scoped-license cases. D16 adds eleven provider-policy cases and removes the
@@ -304,7 +320,7 @@ runner identity audit make later changes require review.
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | P0 | 415 | 395 | 366 | 46 | 17 | 349 | 3 |
-| P1 | 304 | 196 | 110 | 109 | 23 | 87 | 85 |
+| P1 | 304 | 197 | 112 | 109 | 24 | 88 | 83 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the

@@ -91,6 +91,11 @@ robustness *args:
 fuzz *args:
     scripts/fuzz.sh {{ args }}
 
+# Run a mutation group against its threshold (no args: list the groups; `count`: count mutants)
+[positional-arguments]
+mutants *args:
+    scripts/mutants.sh "$@"
+
 # Run a timed framework lab block with its observers (needs deploy/.env for orrery-w6; args go to the runner)
 lab *args:
     scripts/lab.sh {{ args }}

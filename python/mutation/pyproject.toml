@@ -1,0 +1,20 @@
+# mutmut's own environment, kept out of python/uv.lock. libcst, which mutmut
+# needs, carries PSF-2.0 files, so it may only sit in a `test` group (ADR 0020).
+[project]
+name = "orrery-mutation"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+orrery-worker = { path = "../worker", editable = true }
+
+[dependency-groups]
+test = [
+  "mutmut==3.8.1",
+  "orrery-worker",
+  "pytest==9.2.0",
+]

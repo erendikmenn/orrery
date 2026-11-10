@@ -230,4 +230,14 @@ mod tests {
         assert!(parse(&many).is_err());
         assert!(parse(&"{{inputs}}".repeat(MAX_VARIABLES)).is_ok());
     }
+
+    #[test]
+    fn keys_and_paths_end_at_their_limits() {
+        let longest = "k".repeat(MAX_SEGMENT_LEN);
+        assert!(parse(&format!("{{{{inputs.{longest}}}}}")).is_ok());
+        assert!(parse(&format!("{{{{inputs.{longest}k}}}}")).is_err());
+        let deepest = vec!["k"; MAX_PATH_DEPTH].join(".");
+        assert!(parse(&format!("{{{{inputs.{deepest}}}}}")).is_ok());
+        assert!(parse(&format!("{{{{inputs.{deepest}.k}}}}")).is_err());
+    }
 }

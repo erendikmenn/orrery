@@ -132,4 +132,9 @@ mod tests {
         );
         assert!(store.list_archive_workspaces().await.unwrap().is_empty());
     }
+
+    #[test]
+    fn the_segment_read_limit_is_2_gib() {
+        assert_eq!(MAX_SEGMENT_READ_BYTES, 2_147_483_648);
+    }
 }

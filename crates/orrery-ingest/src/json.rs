@@ -390,4 +390,30 @@ mod tests {
             prop_assert_eq!(parse(json.as_bytes()).unwrap(), Value::String(expected));
         }
     }
+
+    #[test]
+    fn a_malformed_escape_does_not_hide_the_next_lone_surrogate() {
+        assert_eq!(repair(br#"[1,"\uZ\ud800"]"#), r#"[1,"\uZ\uFFFD"]"#);
+        assert_eq!(
+            repair(br#"["\u12\udc00\uZZZZ\ud83d"]"#),
+            r#"["\u12\uFFFD\uZZZZ\uFFFD"]"#
+        );
+    }
+
+    #[test]
+    fn recorded_main_parts_take_the_number_rules_of_their_version() {
+        // Parsed under the current rules, as streaming reads a main part.
+        let object = || {
+            let parsed = parse(br#"{"a":1E003}"#).unwrap();
+            parsed.as_object().unwrap().clone()
+        };
+        let text = |rules| {
+            let exact = object();
+            canonical(&Value::Object(
+                with_mapping_rules(rules, || recorded_object(exact)).unwrap(),
+            ))
+        };
+        assert_eq!(text(1), r#"{"a":1000.0}"#);
+        assert_eq!(text(crate::otlp::MAPPING_RULES), r#"{"a":1E003}"#);
+    }
 }

@@ -21,6 +21,7 @@ OSV_LOCKFILES = {
     "python/lab/envs/pydantic-ai/uv.lock": "PyPI",
     "python/oracle/live/uv.lock": "PyPI",
     "fuzz/openapi/uv.lock": "PyPI",
+    "python/mutation/uv.lock": "PyPI",
     "ui/pnpm-lock.yaml": "npm",
     "js/e2e/pnpm-lock.yaml": "npm",
     "js/lab/pnpm-lock.yaml": "npm",

@@ -255,4 +255,96 @@ mod tests {
         assert!(count(&bytes, Message::KeyValue, 0, &mut shape).is_some());
         assert!(shape.values <= 2 * MAX_NESTING + 2, "{shape:?}");
     }
+
+    #[test]
+    fn every_message_field_counts_what_it_holds() {
+        use crate::otlp::proto::{InstrumentationScope, KeyValueList, Resource, Status};
+
+        // Each kind of message holding a key-value pair of a string.
+        let plain = || kv(Some(Value::StringValue(Bytes::from_static(b"v"))));
+        let span = Span {
+            attributes: vec![
+                plain(),
+                kv(Some(Value::KvlistValue(KeyValueList {
+                    values: vec![plain()],
+                }))),
+            ],
+            events: vec![Event {
+                attributes: vec![plain()],
+                ..Event::default()
+            }],
+            links: vec![Link {
+                attributes: vec![plain()],
+                ..Link::default()
+            }],
+            status: Some(Status::default()),
+            ..Span::default()
+        };
+        let request = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![plain()],
+                    ..Resource::default()
+                }),
+                scope_spans: vec![ScopeSpans {
+                    scope: Some(InstrumentationScope {
+                        attributes: vec![plain()],
+                        ..InstrumentationScope::default()
+                    }),
+                    spans: vec![span],
+                }],
+            }],
+        };
+        let shape = proto_shape(&request.encode_to_vec());
+        assert_eq!(shape.operations, 1, "{shape:?}");
+        // Messages, by level: resource spans 1, its resource 1 + a pair 2,
+        // scope spans 1, its scope 1 + a pair 2, the span's plain pair 2, its
+        // list pair 2 + the list 1 + its pair 2, an event 1 + a pair 2, a
+        // link 1 + a pair 2, the status 1.
+        assert_eq!(shape.values, 22, "{shape:?}");
+    }
+
+    #[test]
+    fn scalar_fields_are_stepped_over() {
+        let scalars = Span {
+            kind: 3,
+            start_time_unix_nano: 1,
+            flags: 1,
+            ..Span::default()
+        };
+        let request = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![scalars, Span::default()],
+                    ..ScopeSpans::default()
+                }],
+                ..ResourceSpans::default()
+            }],
+        };
+        let shape = proto_shape(&request.encode_to_vec());
+        // Stepping over the scalars of the first span reaches the second.
+        assert_eq!(shape.operations, 2, "{shape:?}");
+    }
+
+    #[test]
+    fn nesting_is_followed_down_to_the_limit_only() {
+        let mut value = AnyValue { value: None };
+        for _ in 0..5 {
+            value = AnyValue {
+                value: Some(Value::ArrayValue(ArrayValue {
+                    values: vec![value],
+                })),
+            };
+        }
+        let mut shape = Shape::default();
+        count(
+            &value.encode_to_vec(),
+            Message::AnyValue,
+            MAX_NESTING - 1,
+            &mut shape,
+        );
+        // The array at the last followed level counts, what it holds is seen
+        // and counted once, and nothing inside that is followed.
+        assert_eq!(shape.values, 2, "{shape:?}");
+    }
 }

@@ -38,7 +38,8 @@ async def run_until(worker: Worker, done: Any, timeout: float = 5.0) -> None:
         while not done():
             await asyncio.sleep(0.01)
     stop.set()
-    await running
+    async with asyncio.timeout(timeout):
+        await running
 
 
 def registry(handler: Any) -> Registry:
@@ -116,7 +117,8 @@ async def test_shutdown_releases_the_jobs_in_flight() -> None:
         while len(worker._running) < 2:
             await asyncio.sleep(0.01)
     stop.set()
-    await running
+    async with asyncio.timeout(5):
+        await running
     reports = fake.reports()
     assert len(reports) == 2
     for report, body in reports:

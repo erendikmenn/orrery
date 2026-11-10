@@ -174,3 +174,18 @@ push.
 exclusion in any `uv.lock` still fails the gate for want of a row. With no
 `exclude-dependencies` left in the CrewAI environment, the canary skips the gate,
 which has no row to inspect, and still runs the smoke.
+
+## Amendment: the mutation testing environment (2026-11-07)
+
+mutmut 3.8.1 is BSD-3-Clause, but it needs libcst, whose 1.9.0 license text
+puts some files derived from the standard library under PSF-2.0 and one
+taken from dataclasses under Apache-2.0, beside MIT for the rest. Its package
+classifier says only MIT, so `check_licenses.py` sees MIT; the reviewed row in
+`manual_licenses.json` records the full expression and forces a new review on
+any version change.
+
+PSF-2.0 is allowed only for a dependency proven to belong to a `test` group,
+so mutmut lives in `python/mutation`, an isolated project with its own lock
+whose only dependencies sit in a `test` group, and not in `python/uv.lock`.
+The license checker inspects that environment like the lab's. This uses the
+existing permission and adds no license; nothing in this environment ships.

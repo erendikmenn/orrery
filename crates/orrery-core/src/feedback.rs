@@ -935,4 +935,62 @@ mod tests {
         assert_eq!(query.limit, 50);
         assert!(query.validate().is_ok());
     }
+
+    #[test]
+    fn scores_and_sources_read_as_they_are() {
+        assert_eq!(
+            "model".parse::<FeedbackSourceType>().unwrap().to_string(),
+            "model"
+        );
+        assert!(Score::from_stored(1.0, true).is_bool());
+        assert!(!Score::from_stored(1.0, false).is_bool());
+        let mut longest = NewFeedback::new(id(1), "k".repeat(MAX_KEY_LEN));
+        longest.project_id = Some(ProjectId::from_uuid(Uuid::from_u128(2)));
+        assert!(longest.validate().is_ok());
+    }
+
+    #[test]
+    fn stats_count_only_written_comments() {
+        let base = NewFeedback {
+            project_id: Some(ProjectId::from_uuid(Uuid::from_u128(2))),
+            ..NewFeedback::new(id(1), "quality")
+        };
+        let mut acc = StatsAccumulator::new();
+        for comment in ["a", "b", ""] {
+            let row = NewFeedback {
+                comment: Some(comment.to_owned()),
+                ..base.clone()
+            }
+            .into_feedback(Timestamp::from_micros(5), 1)
+            .unwrap();
+            acc.add(&row);
+        }
+        assert!(!acc.is_empty());
+        assert_eq!(acc.finish()["quality"].comments, 2);
+    }
+
+    #[test]
+    fn a_query_may_name_a_trace_and_stops_at_its_limits() {
+        let mut query = FeedbackQuery::for_runs(Vec::new());
+        query.trace_id = Some(TraceId::new_v7());
+        assert!(query.require_target().is_ok());
+        query.trace_id = None;
+        query.offset = MAX_QUERY_OFFSET;
+        assert!(query.validate().is_ok());
+        query.offset = 5;
+        assert!(query.validate().is_ok());
+        query.offset = 0;
+        query.cursor = Some("fb1.e30".to_owned());
+        assert!(query.validate().is_ok());
+        query.cursor = None;
+        query.run_ids = vec![RunId::new_v7(); MAX_QUERY_RUN_IDS];
+        assert!(query.validate().is_ok());
+        query.run_ids = vec![RunId::new_v7(); MAX_QUERY_RUN_IDS + 1];
+        assert_eq!(query.validate().unwrap_err().field, "run_id");
+        query.run_ids = Vec::new();
+        query.keys = vec!["k".to_owned(); MAX_QUERY_KEYS];
+        assert!(query.validate().is_ok());
+        query.keys = vec!["k".to_owned(); MAX_QUERY_KEYS + 1];
+        assert_eq!(query.validate().unwrap_err().field, "key");
+    }
 }

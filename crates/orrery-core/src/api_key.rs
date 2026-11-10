@@ -140,6 +140,16 @@ mod tests {
     }
 
     #[test]
+    fn the_debug_form_names_the_prefix_and_hides_the_secret() {
+        let secret = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let parsed = ApiKey::parse(&key(&format!("orr_abcdefgh2345_{secret}"))).unwrap();
+        assert_eq!(
+            format!("{parsed:?}"),
+            r#"ApiKey { prefix: "orr_abcdefgh2345", secret: [redacted] }"#
+        );
+    }
+
+    #[test]
     fn rejects_everything_else() {
         let secret = URL_SAFE_NO_PAD.encode([7_u8; 32]);
         let short = URL_SAFE_NO_PAD.encode([7_u8; 16]);

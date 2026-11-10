@@ -794,4 +794,28 @@ mod tests {
             assert!(!counts_toward_totals(other), "{other}");
         }
     }
+
+    #[test]
+    fn nanos_read_back_exactly() {
+        for nanos in [0, 7, -7, i64::MAX, i64::MIN] {
+            assert_eq!(Usd::from_nanos(nanos).as_nanos(), nanos);
+        }
+    }
+
+    #[test]
+    fn zero_dollars_are_neither_negative_nor_signed() {
+        assert!(!Usd::ZERO.is_negative());
+        assert_eq!(Usd::ZERO.to_string(), "0");
+        // A free run reports a cost of zero: known, not dropped as invalid.
+        let outputs = json!({"usage_metadata": {"input_cost": 0}});
+        assert_eq!(
+            usage_from_langsmith(Some(&outputs), None).cost.prompt_cost,
+            Some(Usd::ZERO)
+        );
+    }
+
+    #[test]
+    fn debug_shows_the_exact_amount() {
+        assert_eq!(format!("{:?}", Usd::from_nanos(1_500_000_000)), "Usd(1.5)");
+    }
 }

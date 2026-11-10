@@ -225,4 +225,11 @@ mod tests {
         assert!(!attributes.is_empty());
         assert!(Attributes::default().is_empty());
     }
+
+    #[test]
+    fn infinities_keep_their_sign_as_text() {
+        assert_eq!(double_json(f64::INFINITY), json!("Infinity"));
+        assert_eq!(double_json(f64::NEG_INFINITY), json!("-Infinity"));
+        assert_eq!(double_json(f64::NAN), json!("NaN"));
+    }
 }

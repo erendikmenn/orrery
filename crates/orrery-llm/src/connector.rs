@@ -232,4 +232,45 @@ mod tests {
                 .is_ok()
         );
     }
+
+    /// Records the port of every lookup and answers with no address.
+    #[derive(Debug, Default)]
+    struct Ports(std::sync::Mutex<Vec<u16>>);
+
+    impl Resolve for Ports {
+        fn resolve(
+            &self,
+            _host: String,
+            port: u16,
+        ) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<IpAddr>>> + Send>> {
+            self.0.lock().unwrap().push(port);
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_port_is_the_urls_own_or_its_schemes() {
+        let ports = Arc::new(Ports::default());
+        let mut connector = SafeConnector::new(
+            Arc::new(EgressPolicy::default()),
+            ports.clone(),
+            Duration::from_secs(5),
+        );
+        for uri in [
+            "http://provider.example/v1",
+            "https://provider.example/v1",
+            "http://provider.example:8080/v1",
+            "https://provider.example:8443/v1",
+        ] {
+            let call = tower_service::Service::call(&mut connector, uri.parse().unwrap());
+            assert!(
+                matches!(
+                    call.await.err(),
+                    Some(ConnectError::Egress(EgressError::Unresolved))
+                ),
+                "{uri}"
+            );
+        }
+        assert_eq!(*ports.0.lock().unwrap(), [80, 443, 8080, 8443]);
+    }
 }

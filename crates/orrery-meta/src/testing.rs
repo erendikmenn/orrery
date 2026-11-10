@@ -18,6 +18,7 @@
 use std::str::FromStr as _;
 use std::time::Duration;
 
+use orrery_core::ids::ModelPriceId;
 use sqlx::AssertSqlSafe;
 use sqlx::postgres::{PgConnectOptions, PgPool};
 use uuid::Uuid;
@@ -105,6 +106,20 @@ impl TestDatabase {
         .expect("DROP DATABASE");
         admin.close().await;
     }
+}
+
+/// Dates a price row `seconds` earlier, as a transaction that started then
+/// and committed only now would leave it.
+pub async fn backdate_price(meta: &MetaStore, id: ModelPriceId, seconds: f64) {
+    sqlx::query(
+        "UPDATE model_prices SET created_at = created_at - make_interval(secs => $2) \
+         WHERE id = $1",
+    )
+    .bind(id.as_uuid())
+    .bind(seconds)
+    .execute(meta.pool())
+    .await
+    .expect("backdate a price row");
 }
 
 /// Injects a real SQL error at annotation review finalization. Only available

@@ -408,4 +408,31 @@ mod tests {
         assert_eq!(timestamp(&json!("3000-01-01T00:00:00Z")), None);
         assert_eq!(timestamp(&json!([])), None);
     }
+
+    #[test]
+    fn kinds_name_themselves_as_on_the_wire() {
+        assert_eq!(OpKind::Post.as_str(), "post");
+        assert_eq!(OpKind::Patch.as_str(), "patch");
+        assert_eq!(format!("{} {}", OpKind::Post, OpKind::Patch), "post patch");
+    }
+
+    #[test]
+    fn a_project_name_may_fill_its_limit_exactly() {
+        let named = |len: usize| {
+            RunOp::decode(
+                OpKind::Post,
+                object(json!({"id": RUN, "session_name": "p".repeat(len)})),
+                None,
+                false,
+            )
+        };
+        assert_eq!(
+            named(MAX_PROJECT_NAME_BYTES).unwrap().session_name,
+            Some("p".repeat(1_024))
+        );
+        assert_eq!(
+            named(MAX_PROJECT_NAME_BYTES + 1).unwrap_err().field,
+            "session_name"
+        );
+    }
 }

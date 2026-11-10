@@ -469,4 +469,56 @@ mod tests {
         wrong.wait = Duration::from_secs(21);
         assert!(wrong.validate().is_err());
     }
+
+    #[test]
+    fn a_new_job_checks_each_field_on_its_own() {
+        use orrery_core::job::{RateLimit, RateUnit};
+        let kind = JobKind::new("credential_check").unwrap();
+        let base = NewJob::new(kind.clone(), "key");
+
+        let mut owned = base.clone();
+        owned.runner_owned = true;
+        assert!(owned.validate().is_err(), "no experiment");
+        owned.experiment_id = Some(ProjectId::new_v7());
+        assert!(owned.validate().is_ok());
+        owned.rule_id = Some(RuleId::new_v7());
+        assert!(owned.validate().is_err(), "experiment and rule");
+
+        let mut key = base.clone();
+        key.idempotency_key = "k".repeat(MAX_IDEMPOTENCY_KEY_LEN);
+        assert!(key.validate().is_ok());
+        key.idempotency_key = "k".repeat(MAX_IDEMPOTENCY_KEY_LEN + 1);
+        assert!(key.validate().is_err());
+        key.idempotency_key = "a\0".to_owned();
+        assert!(key.validate().is_err());
+
+        let mut fair = base.clone();
+        fair.fairness_key = Some("a\0".to_owned());
+        assert!(fair.validate().is_err());
+        fair.fairness_key = Some(String::new());
+        assert!(fair.validate().is_err());
+
+        let limit = |key: &str, per_minute: u32| RateLimit {
+            key: key.to_owned(),
+            unit: RateUnit::Requests,
+            per_minute,
+        };
+        let mut limited = base;
+        limited.rate_limits = vec![limit("k", 0)];
+        assert!(limited.validate().is_err());
+        limited.rate_limits = vec![limit("", 60)];
+        assert!(limited.validate().is_err());
+        limited.rate_limits = vec![limit("k", 60)];
+        assert!(limited.validate().is_ok());
+
+        let lease = |kinds: usize| LeaseRequest {
+            holder: Holder::new("t", "w").unwrap(),
+            kinds: vec![kind.clone(); kinds],
+            max_jobs: 1,
+            lease_for: Duration::from_secs(60),
+            wait: Duration::ZERO,
+        };
+        assert!(lease(32).validate().is_ok());
+        assert!(lease(33).validate().is_err());
+    }
 }

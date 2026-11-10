@@ -17,3 +17,11 @@ orrery-worker = "orrery_worker.__main__:main"
 [build-system]
 requires = ["uv_build>=0.10.9,<0.11"]
 build-backend = "uv_build"
+
+# `just mutants python-worker` (python/tools/mutants.py, python/mutation).
+[tool.mutmut]
+source_paths = ["src/orrery_worker"]
+pytest_add_cli_args = ["--import-mode=importlib"]
+pytest_add_cli_args_test_selection = ["tests"]
+# The run happens in an ignored staging copy, where git knows no changes.
+use_git_change_detection = false

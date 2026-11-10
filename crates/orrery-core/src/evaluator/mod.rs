@@ -593,4 +593,55 @@ mod tests {
         }
         assert_eq!(EvaluatorKind::parse("decision"), None);
     }
+
+    #[test]
+    fn a_stored_judge_keeps_a_response_format_other_than_the_default() {
+        let mut definition = judge();
+        definition["config"]["response_format"] = json!("json_object");
+        let config: EvaluatorConfig = serde_json::from_value(definition).unwrap();
+        config.validate().unwrap();
+        let stored = config.config_json().unwrap();
+        assert!(
+            stored.contains(r#""response_format":"json_object""#),
+            "{stored}"
+        );
+        assert_eq!(
+            EvaluatorConfig::from_stored(EvaluatorKind::LlmJudge, &stored).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn a_comment_field_must_leave_a_property_to_score() {
+        let mut definition = judge();
+        definition["config"]["output_schema"] =
+            json!({"type": "object", "properties": {"reasoning": {"type": "string"}}});
+        let lone: EvaluatorConfig = serde_json::from_value(definition).unwrap();
+        assert_eq!(lone.validate().unwrap_err().field, "config.comment_field");
+
+        let mut definition = judge();
+        definition["config"]["output_schema"]["properties"]["confidence"] =
+            json!({"type": "number"});
+        let three: EvaluatorConfig = serde_json::from_value(definition).unwrap();
+        three.validate().unwrap();
+        let mut keys = three.feedback_keys(&[]).unwrap();
+        keys.sort();
+        assert_eq!(keys, ["confidence", "correct"]);
+    }
+
+    #[test]
+    fn declared_keys_end_at_their_limit_and_at_nul() {
+        let code = EvaluatorConfig::Code(CodeConfig {
+            source: "def evaluate(r, e): pass".to_owned(),
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            memory_mb: DEFAULT_MEMORY_MB,
+        });
+        let longest = "k".repeat(MAX_KEY_LEN);
+        let keys = code.feedback_keys(std::slice::from_ref(&longest)).unwrap();
+        assert_eq!(keys, std::slice::from_ref(&longest));
+        for bad in [String::new(), "k\0".to_owned(), "k".repeat(MAX_KEY_LEN + 1)] {
+            let error = code.feedback_keys(std::slice::from_ref(&bad)).unwrap_err();
+            assert_eq!(error.field, "feedback_keys[0]", "{bad:?}");
+        }
+    }
 }

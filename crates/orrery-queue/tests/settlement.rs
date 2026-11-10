@@ -186,3 +186,139 @@ async fn settlement_retries_only_definitely_aborted_transactions() {
     assert!(settled.is_ok(), "aborted settlement was lost: {settled:?}");
     assert_eq!(totals, (20, 5, 1));
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn settlement_pauses_longer_before_each_retry() {
+    let (db, q, reservation, _) = setup().await;
+    // Each attempt leaves its clock_timestamp in a sequence of its own, which
+    // survives the abort. A sleep is a lower bound, so on a busy machine a gap
+    // can only grow: the assertions below cannot fail on correct code.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE settlement_attempts;
+        CREATE SEQUENCE settlement_attempt_at_1;
+        CREATE SEQUENCE settlement_attempt_at_2;
+        CREATE SEQUENCE settlement_attempt_at_3;
+        CREATE FUNCTION fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE attempt bigint;
+        BEGIN
+            IF NEW.llm_calls > OLD.llm_calls THEN
+                attempt := nextval('settlement_attempts');
+                PERFORM setval(('settlement_attempt_at_' || attempt)::regclass,
+                               (extract(epoch from clock_timestamp()) * 1000000)::bigint);
+                RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'injected settlement failure';
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER fail_settlement BEFORE UPDATE ON jobs
+            FOR EACH ROW EXECUTE FUNCTION fail_settlement();",
+    )
+    .execute(db.meta.pool())
+    .await
+    .unwrap();
+    let settled = q
+        .finish_call(
+            &reservation,
+            CallUsage::Reported {
+                prompt_tokens: 20,
+                completion_tokens: 5,
+            },
+        )
+        .await;
+    let mut at = Vec::new();
+    for n in 1..=3 {
+        let micros: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT last_value FROM settlement_attempt_at_{n}"
+        )))
+        .fetch_one(db.meta.pool())
+        .await
+        .unwrap();
+        at.push(micros);
+    }
+    db.drop().await;
+    assert!(settled.is_err(), "the last abort is returned: {settled:?}");
+    assert!(at[1] - at[0] >= 10_000, "first pause too short: {at:?}");
+    assert!(at[2] - at[1] >= 20_000, "second pause too short: {at:?}");
+}
+
+/// Raises `code` on each settlement's usage update, counting the attempts
+/// in sequence `settlement_attempts` (a rollback does not reset it).
+async fn fail_settlements(db: &TestDatabase, code: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE SEQUENCE settlement_attempts;
+        CREATE FUNCTION fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.llm_calls > OLD.llm_calls THEN
+                PERFORM nextval('settlement_attempts');
+                RAISE EXCEPTION USING ERRCODE = '{code}', MESSAGE = 'injected settlement failure';
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER fail_settlement BEFORE UPDATE ON jobs
+            FOR EACH ROW EXECUTE FUNCTION fail_settlement();"
+    )))
+    .execute(db.meta.pool())
+    .await
+    .unwrap();
+}
+
+async fn attempts_and_calls(db: &TestDatabase, job: orrery_core::ids::JobId) -> (i64, i32) {
+    let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM settlement_attempts")
+        .fetch_one(db.meta.pool())
+        .await
+        .unwrap();
+    let calls: i32 = sqlx::query_scalar("SELECT llm_calls FROM jobs WHERE id = $1")
+        .bind(job.as_uuid())
+        .fetch_one(db.meta.pool())
+        .await
+        .unwrap();
+    (attempts, calls)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn settlement_stops_after_three_aborted_attempts() {
+    let (db, q, reservation, _) = setup().await;
+    fail_settlements(&db, "40001").await;
+    let job = reservation.job_id;
+    // Bounded: an unlimited retry would otherwise run forever.
+    let settled = tokio::time::timeout(
+        Duration::from_secs(15),
+        q.finish_call(
+            &reservation,
+            CallUsage::Reported {
+                prompt_tokens: 20,
+                completion_tokens: 5,
+            },
+        ),
+    )
+    .await
+    .expect("settlement retries are bounded");
+    let (attempts, calls) = attempts_and_calls(&db, job).await;
+    db.drop().await;
+    assert!(settled.is_err(), "{settled:?}");
+    assert_eq!(attempts, 3, "one attempt and two retries");
+    assert_eq!(calls, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn settlement_does_not_retry_an_error_postgres_did_not_abort() {
+    let (db, q, reservation, _) = setup().await;
+    fail_settlements(&db, "P0001").await;
+    let job = reservation.job_id;
+    let settled = q
+        .finish_call(
+            &reservation,
+            CallUsage::Reported {
+                prompt_tokens: 20,
+                completion_tokens: 5,
+            },
+        )
+        .await;
+    let (attempts, calls) = attempts_and_calls(&db, job).await;
+    db.drop().await;
+    assert!(settled.is_err(), "{settled:?}");
+    assert_eq!(attempts, 1, "no retry of an ambiguous error");
+    assert_eq!(calls, 0);
+}

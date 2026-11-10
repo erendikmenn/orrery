@@ -104,4 +104,9 @@ mod tests {
             serde_json::json!({"items": [], "next_cursor": null})
         );
     }
+
+    #[test]
+    fn a_cursor_may_be_exactly_as_long_as_the_limit() {
+        assert!(validate_cursor(Some(&"c".repeat(MAX_CURSOR_LEN))).is_ok());
+    }
 }

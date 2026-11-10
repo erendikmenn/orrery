@@ -28,6 +28,13 @@
     "verified_on": "2026-10-29"
   },
   {
+    "package": "libcst",
+    "version": "1.9.0",
+    "license": "MIT AND PSF-2.0 AND Apache-2.0",
+    "source_url": "https://raw.githubusercontent.com/Instagram/LibCST/v1.9.0/LICENSE",
+    "verified_on": "2026-11-07"
+  },
+  {
     "package": "smolagents",
     "version": "1.26.0",
     "license": "Apache-2.0",

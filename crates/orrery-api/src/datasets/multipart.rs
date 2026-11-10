@@ -744,4 +744,74 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn inputs_may_not_be_null_but_outputs_may() {
+        let id: ExampleId = ID.parse().unwrap();
+        for kind in [Kind::Create, Kind::Update] {
+            let parts = ExampleParts {
+                inputs: Some(Value::Null),
+                ..ExampleParts::default()
+            };
+            let err = draft(kind, id, parts).unwrap_err();
+            assert_eq!(err.field.as_deref(), Some("inputs"), "{kind:?}");
+            let parts = ExampleParts {
+                outputs: Some(json!([1])),
+                ..ExampleParts::default()
+            };
+            let err = draft(kind, id, parts).unwrap_err();
+            assert_eq!(err.field.as_deref(), Some("outputs"), "{kind:?}");
+        }
+        assert_eq!(
+            object_part(Some(Value::Null), "outputs", true).unwrap(),
+            Some(Value::Null)
+        );
+    }
+
+    #[test]
+    fn the_size_limits_are_those_of_the_contract() {
+        assert_eq!(MAX_BODY_BYTES, 64 << 20);
+        assert_eq!(MAX_DECODED_BYTES, 256 << 20);
+        // `decoded` names them on top of the defaults: the same values, so
+        // a later change of one side has to look at the other.
+        assert_eq!(BodyLimits::default().max_body_bytes, MAX_BODY_BYTES);
+        assert_eq!(BodyLimits::default().max_decoded_bytes, MAX_DECODED_BYTES);
+    }
+
+    #[test]
+    fn the_parsers_size_errors_are_a_payload_too_large() {
+        for err in [
+            multer::Error::StreamSizeExceeded { limit: 1 },
+            multer::Error::FieldSizeExceeded {
+                limit: 1,
+                field_name: None,
+            },
+        ] {
+            assert_eq!(
+                multipart_error(err),
+                Failure::from(IngestError::DecodedTooLarge {
+                    limit: MAX_DECODED_BYTES
+                })
+            );
+        }
+        let other = multipart_error(multer::Error::IncompleteStream);
+        assert_eq!(other.field.as_deref(), Some("body"));
+    }
+
+    #[tokio::test]
+    async fn a_charge_reserves_and_more_than_the_budget_expands_too_much() {
+        let budget = orrery_ingest::budget::MemoryBudget::new(2_048, Duration::from_millis(1));
+        let mut reservation = budget.reservation();
+        charge(&mut reservation, 1_500).await.unwrap();
+        assert!(reservation.reserved() >= 1_500);
+        let failure = charge(&mut reservation, 2_049).await.unwrap_err();
+        assert_eq!(
+            failure,
+            Failure::from(IngestError::ExpandsTooMuch { limit: 2_048 })
+        );
+        // Another request's reservation leaves no room: busy, not too large.
+        let mut other = budget.reservation();
+        let failure = charge(&mut other, 1_500).await.unwrap_err();
+        assert_eq!(failure, Failure::busy());
+    }
 }

@@ -210,4 +210,10 @@ mod tests {
         store.delete_orphan(&attachment).await.unwrap();
         assert!(listed(&store, future).await.is_empty());
     }
+
+    #[test]
+    fn orphan_kinds_have_labels() {
+        assert_eq!(OrphanKind::RunAttachment.as_str(), "run_attachment");
+        assert_eq!(OrphanKind::Example.as_str(), "example");
+    }
 }

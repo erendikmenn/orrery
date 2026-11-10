@@ -801,6 +801,49 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_failure_counts_as_unavailable_only_when_the_store_is() {
+        assert_eq!(
+            AuthError::from(QueueError::Store(MetaError::Unavailable(
+                sqlx::Error::PoolClosed
+            ))),
+            AuthError::Unavailable
+        );
+        assert_eq!(
+            AuthError::from(QueueError::Corrupt("a bad row")),
+            AuthError::Internal
+        );
+    }
+
+    #[test]
+    fn debug_forms_name_who_acts_where_and_why_not() {
+        let workspace_id = WorkspaceId::new_v7();
+        let organization_id = OrganizationId::new_v7();
+        let tenant = Tenant::<OrreryApi> {
+            scope: scope_of(workspace_id),
+            principal: Principal::Local { organization_id },
+            surface: PhantomData,
+        };
+        let expected = format!(
+            "Tenant {{ workspace_id: {workspace_id:?}, \
+             principal: Local {{ organization_id: {organization_id:?} }} }}"
+        );
+        assert_eq!(format!("{tenant:?}"), expected);
+        let actor = Actor { tenant, job: None };
+        assert_eq!(
+            format!("{actor:?}"),
+            format!("Actor {{ tenant: {expected}, job: None }}")
+        );
+        let rejection = AuthRejection::<OrreryApi> {
+            error: AuthError::InvalidKey,
+            surface: PhantomData,
+        };
+        assert_eq!(
+            format!("{rejection:?}"),
+            "AuthRejection { error: InvalidKey }"
+        );
+    }
+
+    #[test]
     fn langsmith_answers_a_bad_tenant_header_with_403() {
         let response = LangSmithApi::reject(&AuthError::InvalidWorkspaceHeader);
         assert_eq!(response.status(), 403);

@@ -127,4 +127,10 @@ mod tests {
         assert_eq!(BlobError::ForeignKey.error_code(), ErrorCode::Forbidden);
         assert_eq!(BlobError::Overloaded.error_code(), ErrorCode::Overloaded);
     }
+
+    #[test]
+    fn kinds_are_metric_labels() {
+        assert_eq!(BlobError::NotFound.kind(), "not_found");
+        assert_eq!(BlobError::Overloaded.kind(), "overloaded");
+    }
 }

@@ -369,6 +369,7 @@ ISOLATED_PROJECTS = (
     ("python/lab/envs/pydantic-ai", "test"),
     ("python/oracle/live", "dev"),
     ("fuzz/openapi", "test"),
+    ("python/mutation", "test"),
 )
 
 

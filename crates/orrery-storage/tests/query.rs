@@ -423,6 +423,7 @@ async fn filters_match_the_reference_evaluation() {
         json!({"op": "exists", "field": "error"}),
         json!({"op": "eq", "field": "error", "value": "\"Boom happened\""}),
         json!({"op": "eq", "field": "is_root", "value": false}),
+        json!({"op": "in", "field": "is_root", "values": [true]}),
         json!({"op": "eq", "field": "trace_id", "value": trace.to_string()}),
         json!({"op": "in", "field": "id", "values": [
             fixture.runs[1].identity.run_id.to_string(),
@@ -583,6 +584,35 @@ async fn every_sort_pages_through_every_run_once() {
         fixture.db.storage.query_runs(&fixture.scope, &query).await,
         Err(StorageError::Invalid(_))
     ));
+    fixture.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_page_that_ends_the_runs_has_no_cursor() {
+    let fixture = Fixture::new().await;
+    let mut query = Fixture::query();
+    query.limit = u32::try_from(fixture.runs.len()).unwrap();
+    let last = fixture
+        .db
+        .storage
+        .query_runs(&fixture.scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(last.items.len(), fixture.runs.len());
+    assert_eq!(
+        last.next_cursor, None,
+        "nothing follows a page that is full"
+    );
+    query.limit -= 1;
+    let short = fixture
+        .db
+        .storage
+        .query_runs(&fixture.scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(short.items.len(), fixture.runs.len() - 1);
+    assert!(short.next_cursor.is_some(), "one run is left");
     fixture.db.drop().await;
 }
 

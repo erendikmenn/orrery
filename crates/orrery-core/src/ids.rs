@@ -599,4 +599,15 @@ mod tests {
             prop_assert_eq!(run.to_string().parse::<RunId>().unwrap(), run);
         }
     }
+
+    #[test]
+    fn otel_ids_debug_as_their_hex_form() {
+        let trace = OtelTraceId::from_hex("0af7651916cd43dd8448eb211c80319c").unwrap();
+        let span = OtelSpanId::from_hex("b7ad6b7169203331").unwrap();
+        assert_eq!(
+            format!("{trace:?}"),
+            "OtelTraceId(0af7651916cd43dd8448eb211c80319c)"
+        );
+        assert_eq!(format!("{span:?}"), "OtelSpanId(b7ad6b7169203331)");
+    }
 }

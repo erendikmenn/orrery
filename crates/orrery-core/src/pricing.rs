@@ -978,4 +978,219 @@ mod tests {
         };
         assert!(book.price_fields(&mut embedding, workspace, t(1), t(2)));
     }
+
+    #[test]
+    fn decimal_prices_refuse_what_integer_parsing_would_take() {
+        // `i128::from_str` takes a sign, so the digit checks must refuse it
+        // on each side of the point.
+        for bad in ["+1", "1.+5", "0.-5", "1.5x"] {
+            assert_eq!(UsdPerMillion::parse(bad), None, "{bad}");
+        }
+        // The whole part may be 12 digits long and no longer, whatever its
+        // value. 36 digits fit an i128 but not once scaled to nano-dollars.
+        assert_eq!(
+            UsdPerMillion::parse("000000000001"),
+            Some(UsdPerMillion::from_nanos(NANOS))
+        );
+        assert_eq!(UsdPerMillion::parse("0000000000001"), None);
+        assert_eq!(UsdPerMillion::parse(&"1".repeat(36)), None);
+    }
+
+    #[test]
+    fn per_token_prices_hold_their_length_and_digit_limits() {
+        let dollar_per_token = UsdPerMillion::from_nanos(MAX_USD_PER_MILLION * NANOS);
+        assert_eq!(
+            UsdPerMillion::parse_per_token("000000000001"),
+            Some(dollar_per_token)
+        );
+        assert_eq!(UsdPerMillion::parse_per_token("0000000000001"), None);
+        // Scaled by 1e15, 36 digits would overflow.
+        assert_eq!(UsdPerMillion::parse_per_token(&"1".repeat(36)), None);
+        // At most 30 fractional digits, far past the 16 that count.
+        let zeros = |n: usize| format!("0.{}", "0".repeat(n));
+        assert_eq!(
+            UsdPerMillion::parse_per_token(&zeros(30)),
+            Some(UsdPerMillion::ZERO)
+        );
+        assert_eq!(UsdPerMillion::parse_per_token(&zeros(31)), None);
+        for bad in ["+1", "0.000000000x", "0.-"] {
+            assert_eq!(UsdPerMillion::parse_per_token(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn float_prices_refuse_a_negative_that_rounds_to_zero() {
+        assert_eq!(UsdPerMillion::from_f64(-1e-10), None);
+    }
+
+    #[test]
+    fn prices_read_back_as_dollars_for_json() {
+        let dollars = UsdPerMillion::parse("2.5").unwrap().to_f64();
+        assert!((dollars - 2.5).abs() < 1e-12, "{dollars}");
+        let dollars = UsdPerMillion::from_nanos(1).to_f64();
+        assert!((dollars - 1e-9).abs() < 1e-15, "{dollars}");
+    }
+
+    #[test]
+    fn debug_forms_name_the_price_and_the_row_count() {
+        assert_eq!(
+            format!("{:?}", UsdPerMillion::parse("2.5").unwrap()),
+            "UsdPerMillion(2.5)"
+        );
+        assert_eq!(
+            format!("{:?}", PriceBook::new(vec![price("^m$")])),
+            "PriceBook { rows: 1, .. }"
+        );
+    }
+
+    #[test]
+    fn price_sources_keep_their_stored_names() {
+        for (source, name) in [
+            (PriceSource::Api, "api"),
+            (PriceSource::Seed, "seed"),
+            (PriceSource::Openrouter, "openrouter"),
+        ] {
+            assert_eq!(source.as_str(), name);
+            assert_eq!(PriceSource::parse(name), Some(source));
+        }
+        assert_eq!(PriceSource::parse("other"), None);
+        assert_eq!(PriceSource::parse(""), None);
+    }
+
+    #[test]
+    fn a_pattern_of_the_longest_length_compiles() {
+        assert!(compile_pattern(&"a".repeat(MAX_PATTERN_LEN)).is_ok());
+    }
+
+    #[test]
+    fn a_book_knows_its_rows() {
+        assert!(PriceBook::default().is_empty());
+        let row = price("^m$");
+        let book = PriceBook::new(vec![row.clone()]);
+        assert!(!book.is_empty());
+        assert!(book.contains(row.id));
+        assert!(!book.contains(ModelPriceId::new_v7()));
+    }
+
+    #[test]
+    fn one_known_count_is_enough_to_price_a_run() {
+        let workspace = WorkspaceId::new_v7();
+        let book = PriceBook::new(vec![price("^m$")]);
+        for (tokens, nanos) in [
+            (
+                TokenUsage {
+                    prompt_tokens: Some(1_000),
+                    ..TokenUsage::default()
+                },
+                2_000_000,
+            ),
+            (
+                TokenUsage {
+                    completion_tokens: Some(1_000),
+                    ..TokenUsage::default()
+                },
+                3_000_000,
+            ),
+        ] {
+            let mut fields = RunFields {
+                run_type: Some(RunType::from("llm")),
+                model: Some("m".to_owned()),
+                tokens,
+                ..RunFields::default()
+            };
+            assert!(book.price_fields(&mut fields, workspace, t(1), t(2)));
+            assert_eq!(fields.cost.total_cost, Some(Usd::from_nanos(nanos)));
+        }
+    }
+
+    #[test]
+    fn a_breakdown_on_one_side_reads_the_usage_details() {
+        let workspace = WorkspaceId::new_v7();
+        let free = |row: &mut BTreeMap<String, UsdPerMillion>, name: &str| {
+            row.insert(name.to_owned(), UsdPerMillion::ZERO);
+        };
+        let mut input_only = price("^m$");
+        free(&mut input_only.input_details, "cache_read");
+        let mut output_only = price("^m$");
+        free(&mut output_only.output_details, "reasoning");
+        for (row, prompt, completion) in
+            [(input_only, 8_000, 30_000), (output_only, 20_000, 24_000)]
+        {
+            let mut fields = RunFields {
+                run_type: Some(RunType::from("llm")),
+                model: Some("m".to_owned()),
+                tokens: TokenUsage {
+                    prompt_tokens: Some(10),
+                    completion_tokens: Some(10),
+                    total_tokens: Some(20),
+                },
+                usage_details: Some(
+                    json!({
+                        "input_token_details": {"cache_read": 6},
+                        "output_token_details": {"reasoning": 2},
+                    })
+                    .to_string(),
+                ),
+                ..RunFields::default()
+            };
+            let book = PriceBook::new(vec![row]);
+            assert!(book.price_fields(&mut fields, workspace, t(1), t(2)));
+            assert_eq!(fields.cost.prompt_cost, Some(Usd::from_nanos(prompt)));
+            assert_eq!(
+                fields.cost.completion_cost,
+                Some(Usd::from_nanos(completion))
+            );
+        }
+    }
+
+    fn memoized(book: &PriceBook) -> usize {
+        book.memo.read().unwrap().len()
+    }
+
+    #[test]
+    fn only_bounded_names_enter_the_memo() {
+        let workspace = WorkspaceId::new_v7();
+        let book = PriceBook::new(vec![price("m")]);
+        let longest_model = "m".repeat(MAX_MEMO_MODEL_LEN);
+        let long_model = "m".repeat(MAX_MEMO_MODEL_LEN + 1);
+        let longest_provider = "p".repeat(MAX_PROVIDER_LEN);
+        let long_provider = "p".repeat(MAX_PROVIDER_LEN + 1);
+
+        // Past either limit the row is found without taking a memo entry.
+        let mut q = query(workspace, &long_model);
+        assert!(book.find(&q).is_some());
+        assert_eq!(memoized(&book), 0);
+        q.model = "m";
+        q.provider = Some(&long_provider);
+        assert!(book.find(&q).is_some());
+        assert_eq!(memoized(&book), 0);
+
+        // At the limits it takes one, as a provider and model of usual size do.
+        q.provider = Some(&longest_provider);
+        assert!(book.find(&q).is_some());
+        assert_eq!(memoized(&book), 1);
+        q.model = &longest_model;
+        q.provider = None;
+        assert!(book.find(&q).is_some());
+        assert_eq!(memoized(&book), 2);
+        assert!(book.find(&query(workspace, "m")).is_some());
+        assert_eq!(memoized(&book), 3);
+    }
+
+    #[test]
+    fn a_full_memo_starts_again() {
+        let workspace = WorkspaceId::new_v7();
+        let book = PriceBook::new(vec![price("m")]);
+        let found: Arc<[u32]> = Arc::from(vec![0]);
+        {
+            let mut memo = book.memo.write().unwrap();
+            for n in 0..MAX_MEMO_ENTRIES - 1 {
+                memo.insert((workspace, None, n.to_string()), Arc::clone(&found));
+            }
+        }
+        assert!(book.find(&query(workspace, "m1")).is_some());
+        assert_eq!(memoized(&book), MAX_MEMO_ENTRIES);
+        assert!(book.find(&query(workspace, "m2")).is_some());
+        assert_eq!(memoized(&book), 1);
+    }
 }
