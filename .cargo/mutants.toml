@@ -44,8 +44,6 @@ exclude_re = [
   'crates/orrery-storage/src/ch/rollup\.rs:189:61: replace < with <= in usd',
   # equivalent: the body is Poll::Ready(Ok(())), and Poll::from is std's From<T> for Poll<T>, which is defined as Poll::Ready(t), so the mutant builds the very same value.
   'crates/orrery-llm/src/connector\.rs:143:9: replace <impl tower_service::Service<Uri> for SafeConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)',
-  # equivalent: the expression only sets how many milliseconds to pause before a settlement retry; 10 * retries, 10 + retries and 10 / retries give the same retry and the same result, and pauses this small differ by less than the scheduling and network jitter around the database round trips, so no test can tell them apart.
-  'crates/orrery-queue/src/calls\.rs:93:72: replace \* with [+/] in JobQueue::finish_call',
   # cargo-mutants 27.1.0 does not apply exclude_re to delete-field mutants, so these two keep running and are reported as missed; they are listed for their reason.
   # equivalent: BodyLimits::default() sets max_body_bytes to 64 MiB, the same value as MAX_BODY_BYTES, so the limits decoded() builds are equal with the field or without it.
   'crates/orrery-api/src/datasets/multipart\.rs:131:9: delete field max_body_bytes from struct BodyLimits expression in decoded',

@@ -187,6 +187,60 @@ async fn settlement_retries_only_definitely_aborted_transactions() {
     assert_eq!(totals, (20, 5, 1));
 }
 
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn settlement_pauses_longer_before_each_retry() {
+    let (db, q, reservation, _) = setup().await;
+    // Each attempt leaves its clock_timestamp in a sequence of its own, which
+    // survives the abort. A sleep is a lower bound, so on a busy machine a gap
+    // can only grow: the assertions below cannot fail on correct code.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE settlement_attempts;
+        CREATE SEQUENCE settlement_attempt_at_1;
+        CREATE SEQUENCE settlement_attempt_at_2;
+        CREATE SEQUENCE settlement_attempt_at_3;
+        CREATE FUNCTION fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE attempt bigint;
+        BEGIN
+            IF NEW.llm_calls > OLD.llm_calls THEN
+                attempt := nextval('settlement_attempts');
+                PERFORM setval(('settlement_attempt_at_' || attempt)::regclass,
+                               (extract(epoch from clock_timestamp()) * 1000000)::bigint);
+                RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'injected settlement failure';
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER fail_settlement BEFORE UPDATE ON jobs
+            FOR EACH ROW EXECUTE FUNCTION fail_settlement();",
+    )
+    .execute(db.meta.pool())
+    .await
+    .unwrap();
+    let settled = q
+        .finish_call(
+            &reservation,
+            CallUsage::Reported {
+                prompt_tokens: 20,
+                completion_tokens: 5,
+            },
+        )
+        .await;
+    let mut at = Vec::new();
+    for n in 1..=3 {
+        let micros: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT last_value FROM settlement_attempt_at_{n}"
+        )))
+        .fetch_one(db.meta.pool())
+        .await
+        .unwrap();
+        at.push(micros);
+    }
+    db.drop().await;
+    assert!(settled.is_err(), "the last abort is returned: {settled:?}");
+    assert!(at[1] - at[0] >= 10_000, "first pause too short: {at:?}");
+    assert!(at[2] - at[1] >= 20_000, "second pause too short: {at:?}");
+}
+
 /// Raises `code` on each settlement's usage update, counting the attempts
 /// in sequence `settlement_attempts` (a rollback does not reset it).
 async fn fail_settlements(db: &TestDatabase, code: &str) {
