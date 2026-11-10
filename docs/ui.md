@@ -726,7 +726,7 @@ nodes and 4,096-byte strings. The filter lives in the URL.
 
 Rows link to `/w/$workspaceId/traces/$traceId`; in the runs view, with `?step=` set to
 that run. A Select toggle reveals a checkbox column, so the table stays calm by
-default. A trace without a root has no box to tick, and the page says why. Add to
+default. A trace without a root has its box disabled, and the page says why. Add to
 dataset takes at most 1,000 runs. Add to review queue takes the selection, or "all
 matching" through `run_filter` and `max_items`.
 
