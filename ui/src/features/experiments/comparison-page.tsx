@@ -381,8 +381,10 @@ function OutputCell({
   }
   const failed = run.error_preview !== null && run.error_preview !== undefined;
   const text = failed ? run.error_preview : run.outputs_preview;
-  // A failed run reads as one even when it wrote no error text: the word carries it.
-  const statusOnly = run.status === "pending" || (run.status === "error" && !failed);
+  // With no text to show the status is the link's words: a failed run reads as one, and a
+  // finished one with no output preview still has a name and a target to reach its trace.
+  const noText = text === null || text === undefined;
+  const statusOnly = run.status === "pending" || noText;
   const expandable = runs.length > 1 || hasTruncated(runs);
   return (
     <span className="flex min-w-0 items-center gap-1">
@@ -390,19 +392,13 @@ function OutputCell({
         to="/w/$workspaceId/traces/$traceId"
         params={{ workspaceId, traceId: run.trace_id }}
         search={{}}
-        title={text === null || text === undefined ? undefined : shortened(text)}
-        className={`flex min-h-11 min-w-0 items-center gap-1 font-mono text-label ${failed ? "text-accent" : ""}`}
+        title={noText ? undefined : shortened(text)}
+        className={`flex min-h-11 min-w-11 items-center gap-1 font-mono text-label ${failed ? "text-accent" : ""}`}
       >
         {/* Status is always a word, never colour alone: section 2.6. */}
         {failed && !statusOnly ? <StatusText status="error" /> : null}
         <span className="truncate">
-          {statusOnly ? (
-            <StatusText status={run.status} />
-          ) : text === null || text === undefined ? (
-            MISSING
-          ) : (
-            shortened(text)
-          )}
+          {statusOnly ? <StatusText status={run.status} /> : shortened(text)}
         </span>
       </Link>
       {expandable ? (

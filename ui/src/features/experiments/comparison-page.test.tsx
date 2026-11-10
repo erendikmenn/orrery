@@ -444,6 +444,20 @@ describe("while an experiment runs", () => {
     expect(within(table).getByText("error")).toBeTruthy();
   });
 
+  it("gives a finished run with no output preview a real word and a real target", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([row([run(1)], [run(1, { outputs_preview: null })])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const link = within(table).getByRole("link", { name: "ok" });
+    expect(link.getAttribute("href")).toContain("/traces/");
+    expect(link.className).toContain("min-w-11");
+  });
+
   it("says a failed run with the word error beside its text, in accent", async () => {
     renderApp(
       BOTH,
