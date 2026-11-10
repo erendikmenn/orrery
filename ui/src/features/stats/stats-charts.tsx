@@ -269,7 +269,7 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
 
   return (
     <div className="flex shrink-0 flex-col px-5 pt-3 pb-2">
-      <div className="sticky top-0 z-10 min-h-20 bg-bg pb-2 font-mono text-label wide:min-h-11">
+      <div className="sticky top-0 z-10 min-h-24 bg-bg pb-2 font-mono text-label wide:min-h-11">
         {bucket && facts ? (
           <dl className="flex flex-wrap gap-x-3">
             <div className="flex gap-1.5">
@@ -333,7 +333,7 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
               setCursor(null);
             }
           }}
-          className="absolute inset-0 m-0 h-full w-full cursor-crosshair touch-pan-y scroll-mt-20 appearance-none rounded-md bg-transparent wide:scroll-mt-11 [&::-moz-range-thumb]:size-0 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:size-0 [&::-webkit-slider-thumb]:appearance-none"
+          className="absolute inset-0 m-0 h-full w-full cursor-crosshair touch-pan-y scroll-mt-24 appearance-none rounded-md bg-transparent wide:scroll-mt-11 [&::-moz-range-thumb]:size-0 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:size-0 [&::-webkit-slider-thumb]:appearance-none"
         />
       </div>
       <TimeAxis ticks={ticks} />
