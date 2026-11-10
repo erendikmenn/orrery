@@ -194,6 +194,13 @@ fn write_all(corpus: &Path) {
             seed(corpus, "datasets_multipart", &input);
         }
     }
+    // Structured bodies: attachments that read back, and one that streams.
+    seed(
+        corpus,
+        "datasets_multipart",
+        b"\x02\x02attachment bytes, in two",
+    );
+    seed(corpus, "datasets_multipart", b"\xb0streams");
     let batches = batches();
     for body in &batches {
         seed(corpus, "langsmith_batch", body);
