@@ -36,6 +36,15 @@ describe("rubric answers", () => {
       scoresFrom([rubricItem({ feedback_key: "gone" })], configs, { gone: " spaced " }),
     ).toEqual({ ok: true, scores: [{ key: "gone", value: " spaced " }] });
   });
+
+  it("refuses a number the browser could not read, optional or not", () => {
+    const rubric = [rubricItem({ feedback_key: "q" })];
+    expect(scoresFrom(rubric, configs, {}, new Set(["q"]))).toEqual({
+      ok: false,
+      errors: { q: "Enter a number." },
+    });
+    expect(scoresFrom(rubric, configs, {})).toEqual({ ok: true, scores: [] });
+  });
 });
 
 describe("the reviewer's name", () => {

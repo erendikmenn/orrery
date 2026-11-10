@@ -40,11 +40,20 @@ export function scoresFrom(
   rubric: RubricItem[],
   configs: Map<string, ConfigBody>,
   answers: Answers,
+  /**
+   * Keys whose number input holds text it cannot read. The browser reports those as empty,
+   * so without this a half-typed number on an optional key would be dropped silently.
+   */
+  unreadableNumbers: ReadonlySet<string> = new Set(),
 ): ScoresResult {
   const scores: Score[] = [];
   const errors: Record<string, string> = {};
   for (const item of rubric) {
     const key = item.feedback_key;
+    if (unreadableNumbers.has(key)) {
+      errors[key] = "Enter a number.";
+      continue;
+    }
     const answer = (answers[key] ?? "").trim();
     if (answer === "") {
       if (item.is_required) {

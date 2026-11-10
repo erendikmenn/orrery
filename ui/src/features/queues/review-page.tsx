@@ -92,6 +92,7 @@ function RubricAnswer({
         <TextField
           label={`Score${bounds(config as ConfigBody)}`}
           type="number"
+          name={item.feedback_key}
           step="any"
           mono
           min={config?.min ?? undefined}
@@ -209,12 +210,17 @@ function ReviewForm({
   const datasetGone = isDatasetGone(failure, submit.variables);
   const gone = failure instanceof ApiError && failure.status === 404 && !datasetGone;
 
-  const send = (event: FormEvent) => {
+  const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || unreadable) {
       return;
     }
-    const result = scoresFrom(rubric, configs, answers);
+    const unreadableNumbers = new Set(
+      Array.from(event.currentTarget.querySelectorAll<HTMLInputElement>("input[type=number]"))
+        .filter((input) => input.validity.badInput)
+        .map((input) => input.name),
+    );
+    const result = scoresFrom(rubric, configs, answers, unreadableNumbers);
     if (!result.ok) {
       setErrors(result.errors);
       return;

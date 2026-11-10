@@ -101,6 +101,22 @@ describe("the review loop", () => {
     expect(api.requestsTo(SUBMIT)).toHaveLength(0);
   });
 
+  it("refuses a half-typed number instead of saving the review without it", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /annotation-queues/{queue_id}": () =>
+          queue({ rubric_items: [rubricItem({ feedback_key: "quality" })] }),
+      }),
+    );
+    // A browser gives `1e` an empty value and flags it: happy-dom has no such input.
+    const score = await quality();
+    Object.defineProperty(score, "validity", { configurable: true, value: { badInput: true } });
+    fireEvent.click(submitButton());
+    await screen.findByText("Enter a number.");
+    expect(api.requestsTo(SUBMIT)).toHaveLength(0);
+  });
+
   it("submits typed scores, then goes to the next item", async () => {
     let served = 0;
     const { api } = renderApp(
