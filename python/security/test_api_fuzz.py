@@ -168,11 +168,6 @@ def test_api019_random_requests_stay_inside_the_contract(
     validate_answer(op, response)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="API-019 finding, expires 2027-06-01: POST /annotation-queues answers an "
-    "undeclared 404 for an absent default_dataset_id",
-)
 def test_api019_an_absent_default_dataset_answers_a_declared_status(
     stack: Stack, fuzzed: Tenant
 ) -> None:

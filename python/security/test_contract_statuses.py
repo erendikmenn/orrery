@@ -116,6 +116,7 @@ RESIDUAL = {
     (f"PATCH {CREDENTIAL}/{{credential_id}}", "409"): TAKEN,
     (f"PATCH {CREDENTIAL}/{{credential_id}}", "422"): "needs an egress refusal: credentials.rs",
     (f"PATCH {CREDENTIAL}/{{credential_id}}", "503"): NO_MASTER_KEY,
+    ("POST /api/v1/annotation-queues", "404"): "needs an absent dataset: test_api_fuzz.py",
     ("POST /api/v1/annotation-queues", "409"): TAKEN,
     ("POST /api/v1/api-keys", "403"): "needs a member key asking for admin: key_roles.rs",
     ("POST /api/v1/traces/delete", "403"): "needs a member key: trace_deletion.rs",
