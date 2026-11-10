@@ -34,7 +34,12 @@ fn response_body(size: usize) -> String {
     encoded
 }
 
-async fn provider(port: u16, captured: Captured) -> tokio::task::JoinHandle<()> {
+/// Starts the provider on a free port and returns the port with its server.
+async fn provider(captured: Captured) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
     let app = Router::new().route(
         "/{case}/chat/completions",
         post(
@@ -79,12 +84,10 @@ async fn provider(port: u16, captured: Captured) -> tokio::task::JoinHandle<()> 
             },
         ),
     );
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
-        .await
-        .unwrap();
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
-    })
+    });
+    (port, server)
 }
 
 fn router(f: &Fixture) -> Router {
@@ -168,7 +171,7 @@ async fn acceptance_proxy_size_status_and_body_timeout_boundaries() {
     let f = Fixture::new().await;
     let app = router(&f);
     let captured = Captured::default();
-    let server = provider(42090, Arc::clone(&captured)).await;
+    let (port, server) = provider(Arc::clone(&captured)).await;
     let message = json!({"messages": [{"role": "user", "content": "tiny"}], "max_tokens": 1});
     for (case, expected, provider_status) in [
         ("at-limit", StatusCode::OK, None),
@@ -178,7 +181,7 @@ async fn acceptance_proxy_size_status_and_body_timeout_boundaries() {
         ("broken", StatusCode::BAD_GATEWAY, Some(500)),
         ("slow-body", StatusCode::GATEWAY_TIMEOUT, None),
     ] {
-        let id = credential(&f, &app, 42090, case).await;
+        let id = credential(&f, &app, port, case).await;
         let job = leased_key(&f, &app, &id, case).await;
         let answer = proxy(&app, job["job_key"].as_str().unwrap(), &message).await;
         assert_eq!(answer.status, expected, "case {case}");
@@ -227,8 +230,8 @@ async fn acceptance_proxy_forwards_body_but_substitutes_provider_auth() {
     let f = Fixture::new().await;
     let app = router(&f);
     let captured = Captured::default();
-    let server = provider(42091, Arc::clone(&captured)).await;
-    let id = credential(&f, &app, 42091, "at-limit").await;
+    let (port, server) = provider(Arc::clone(&captured)).await;
+    let id = credential(&f, &app, port, "at-limit").await;
     let job = leased_key(&f, &app, &id, "forward").await;
     let body = json!({"model": "test-model", "messages": [{"role": "user", "content": "tiny"}],
         "stream": false, "temperature": 0.25, "max_tokens": 1, "custom": {"nested": [1, "x"]}});
