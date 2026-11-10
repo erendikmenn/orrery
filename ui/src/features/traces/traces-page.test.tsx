@@ -4,14 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
-import { ApiFailure, type FakeRequest, type FakeRoutes } from "../../test/fake-api.ts";
+import { ApiFailure, RawBody, type FakeRequest, type FakeRoutes } from "../../test/fake-api.ts";
 import {
   OTHER_PROJECT_ID,
   OTHER_WORKSPACE_ID,
   PROJECT_ID,
   WORKSPACE_ID,
   project,
+  rootlessTrace,
   run,
+  traceOf,
+  tracePageOf,
   workspace,
 } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
@@ -27,6 +30,11 @@ const page = (items: RunPage["items"], next_cursor: string | null = null): RunPa
   next_cursor,
 });
 
+/**
+ * Both reads of the list, from one source of pages: the default view asks queryTraces and
+ * a sorted or runs view asks queryRuns, and these tests are about what the page does with
+ * what either answers. Tests of what the reads differ in have their own routes below.
+ */
 const routes = (query: NonNullable<FakeRoutes["POST /runs/query"]>, extra: FakeRoutes = {}) =>
   ({
     "GET /workspaces": () => ({ items: [workspace()] }),
@@ -34,11 +42,18 @@ const routes = (query: NonNullable<FakeRoutes["POST /runs/query"]>, extra: FakeR
     "GET /projects/{project_id}": () =>
       project(PROJECT_ID, "default", { last_run_start_time: "2026-11-07T11:58:00.000000Z" }),
     "POST /runs/query": query,
+    "POST /traces/query": async (request) => {
+      const reply = await query(request);
+      return reply instanceof ApiFailure || reply instanceof RawBody ? reply : tracePageOf(reply);
+    },
     ...extra,
   }) satisfies FakeRoutes;
 
+/** The list's requests in order, whichever read each went to. */
 const queries = (api: ReturnType<typeof renderApp>["api"]) =>
-  api.requestsTo("POST /runs/query").map((request) => request.body as RunQuery);
+  api.requests
+    .filter((request) => request.path === "/runs/query" || request.path === "/traces/query")
+    .map((request) => request.body as RunQuery);
 
 const lastQuery = (api: ReturnType<typeof renderApp>["api"]) => queries(api).at(-1);
 
@@ -85,7 +100,7 @@ afterEach(() => {
 });
 
 describe("the query", () => {
-  it("reads root runs of the project in the last 24 hours, newest first", async () => {
+  it("reads traces of the project in the last 24 hours, newest first, through queryTraces", async () => {
     const { api } = renderApp(
       TRACES,
       routes(() => page([run()])),
@@ -93,16 +108,70 @@ describe("the query", () => {
 
     await table();
 
-    const body = lastQuery(api);
-    expect(body?.project_ids).toEqual([PROJECT_ID]);
-    expect(body?.root_only).toBe(true);
-    expect(body?.sort).toEqual({ field: "start_time", direction: "desc" });
-    expect(body?.filter).toBeNull();
-    expect(body?.search).toBeNull();
-    expect(body?.limit).toBe(50);
-    expect(body?.include_feedback_stats).toBe(false);
-    const { from, to } = body?.time_range ?? { from: "", to: "" };
+    expect(api.requestsTo("POST /runs/query")).toHaveLength(0);
+    const body = api.requestsTo("POST /traces/query").at(-1)?.body as Record<string, unknown>;
+    expect(body.project_ids).toEqual([PROJECT_ID]);
+    expect(body.sort).toEqual({ field: "start_time", direction: "desc" });
+    expect(body.filter).toBeNull();
+    expect(body.search).toBeNull();
+    expect(body.limit).toBe(50);
+    expect(body).not.toHaveProperty("root_only");
+    expect(body).not.toHaveProperty("include_feedback_stats");
+    const { from, to } = body.time_range as { from: string; to: string };
     expect(Date.parse(to) - Date.parse(from)).toBe(86_400_000);
+  });
+
+  it("reads root runs through queryRuns when another column sorts, and says what is left out", async () => {
+    const { api } = renderApp(
+      `${TRACES}?sort=latency_ms`,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    expect(api.requestsTo("POST /traces/query")).toHaveLength(0);
+    const body = api.requestsTo("POST /runs/query").at(-1)?.body as RunQuery;
+    expect(body.root_only).toBe(true);
+    expect(body.sort).toEqual({ field: "latency_ms", direction: "desc" });
+    expect(screen.getByText(/Traces without a root are not in this sort/)).toBeDefined();
+  });
+
+  it("says nothing about a sort in the default view or the runs view", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    expect(screen.queryByText(/not in this sort/)).toBeNull();
+  });
+
+  it("does not claim the runs view leaves rootless traces out of its sort", async () => {
+    renderApp(
+      `${TRACES}?view=runs&sort=latency_ms`,
+      routes(() => page([run({ is_root: false })])),
+    );
+    await screen.findByRole("table", { name: "Runs" });
+    expect(screen.queryByText(/not in this sort/)).toBeNull();
+  });
+
+  it("asks queryRuns in the runs view at the default sort too", async () => {
+    const { api } = renderApp(
+      `${TRACES}?view=runs`,
+      routes(() => page([run({ is_root: false })])),
+    );
+    await screen.findByRole("table", { name: "Runs" });
+    expect(api.requestsTo("POST /traces/query")).toHaveLength(0);
+    expect(queries(api).at(-1)?.root_only).toBe(false);
+  });
+
+  it("treats a sort of Started like the default view", async () => {
+    const { api } = renderApp(
+      `${TRACES}?dir=asc`,
+      routes(() => page([run()])),
+    );
+    await table();
+    const body = api.requestsTo("POST /traces/query").at(-1)?.body as Record<string, unknown>;
+    expect(body.sort).toEqual({ field: "start_time", direction: "asc" });
   });
 
   it("sends the workspace", async () => {
@@ -113,7 +182,9 @@ describe("the query", () => {
 
     await table();
 
-    expect(api.requestsTo("POST /runs/query")[0]?.headers.get("x-workspace-id")).toBe(WORKSPACE_ID);
+    expect(api.requestsTo("POST /traces/query")[0]?.headers.get("x-workspace-id")).toBe(
+      WORKSPACE_ID,
+    );
   });
 
   it("takes everything from a shared link", async () => {
@@ -163,7 +234,7 @@ describe("a row", () => {
       .getAllByRole("cell")
       .map((cell) => cell.textContent);
     expect(cells[0]).toBe("answer_ticket #48213");
-    expect(cells[1]).toBe("error");
+    expect(cells[1]).toBe("error 1 failed");
     expect(cells.slice(3)).toEqual(["8.42 s", "3,118", "$0.0021"]);
   });
 
@@ -244,6 +315,213 @@ describe("a row", () => {
     await screen.findByText("1", { selector: "span" });
 
     expect(screen.getAllByRole("link", { name: item.name ?? "" })).toHaveLength(1);
+  });
+});
+
+describe("what queryTraces says of a trace", () => {
+  const traces = (
+    items: components["schemas"]["TraceSummary"][],
+    nextCursor: string | null = null,
+  ) =>
+    routes(() => page([]), {
+      "POST /traces/query": () => ({ items, next_cursor: nextCursor }),
+    });
+
+  const cellsOf = async (name: string) => {
+    const row = screen.getByRole("link", { name }).closest('[role="row"]') as HTMLElement;
+    return within(row)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent);
+  };
+
+  it("reads a rootless trace as unknown, in muted, with its root state", async () => {
+    const item = rootlessTrace(run({ name: "a child" }), {
+      error_run_count: 0,
+      root_state: "awaiting",
+    });
+    renderApp(TRACES, traces([item]));
+
+    await screen.findByRole("link", { name: "a child" });
+
+    const cells = await cellsOf("a child");
+    expect(cells[0]).toBe("a child root not received yet");
+    expect(cells[1]).toBe("unknown");
+    expect(cells[3]).toBe("unknown");
+    const word = screen.getByText("root not received yet");
+    expect(word.className.split(" ")).toContain("text-muted");
+    expect(word.className.split(" ")).not.toContain("text-accent");
+    expect(screen.getAllByText("unknown").map((node) => node.className.split(" "))).toEqual([
+      expect.arrayContaining(["text-muted"]),
+      expect.arrayContaining(["text-muted"]),
+    ]);
+  });
+
+  it("reads a trace whose root never came as no root received, and never as a failure", async () => {
+    renderApp(
+      TRACES,
+      traces([
+        rootlessTrace(run({ name: "orphan" }), { root_state: "absent", error_run_count: 0 }),
+      ]),
+    );
+
+    await screen.findByRole("link", { name: "orphan" });
+
+    const word = screen.getByText("no root received");
+    expect(word.className.split(" ")).toContain("text-muted");
+    expect(word.className.split(" ")).not.toContain("text-accent");
+    expect(screen.queryByText(/failed/)).toBeNull();
+    expect(screen.queryByText("error")).toBeNull();
+  });
+
+  it("never reads a rootless trace's latency as - or its status as ok", async () => {
+    renderApp(
+      TRACES,
+      traces([rootlessTrace(run({ name: "open" }), { status: null, latency_ms: null })]),
+    );
+
+    await screen.findByRole("link", { name: "open" });
+
+    const cells = await cellsOf("open");
+    expect(cells[1]).toBe("unknown");
+    expect(cells[3]).toBe("unknown");
+    expect(cells[3]).not.toBe("-");
+    expect(screen.queryByText("ok")).toBeNull();
+  });
+
+  it("reads failed runs in accent beside unknown", async () => {
+    renderApp(
+      TRACES,
+      traces([
+        rootlessTrace(run({ name: "partly failed" }), { error_run_count: 2, root_state: "absent" }),
+      ]),
+    );
+
+    await screen.findByRole("link", { name: "partly failed" });
+
+    const failed = screen.getByText("2 failed");
+    expect(failed.className.split(" ")).toContain("text-accent");
+    expect((await cellsOf("partly failed"))[1]).toBe("unknown 2 failed");
+  });
+
+  it("keeps a trace's own row ok with a failed child in Errors only", async () => {
+    const { api } = renderApp(
+      `${TRACES}?errors=true`,
+      traces([traceOf(run({ name: "ok root" }), { error_run_count: 1 })]),
+    );
+
+    await screen.findByRole("link", { name: "ok root" });
+
+    expect((await cellsOf("ok root"))[1]).toBe("ok 1 failed");
+    const body = api.requestsTo("POST /traces/query").at(-1)?.body as Record<string, unknown>;
+    expect(body.filter).toEqual({ op: "eq", field: "status", value: "error" });
+  });
+
+  it("shows no root state or failure on a rooted trace", async () => {
+    renderApp(TRACES, traces([traceOf(run({ name: "rooted" }))]));
+
+    await screen.findByRole("link", { name: "rooted" });
+
+    expect(screen.queryByText("root not received yet")).toBeNull();
+    expect(screen.queryByText("no root received")).toBeNull();
+    expect(screen.queryByText(/failed/)).toBeNull();
+    expect((await cellsOf("rooted"))[3]).toBe("3.10 s");
+  });
+
+  it("links a rootless row to its trace, not the head", async () => {
+    const head = run({ name: "head" });
+    const item = rootlessTrace(head, { trace_id: "00000000-0000-4000-8000-00000000abcd" });
+    renderApp(TRACES, traces([item]));
+
+    const link = await screen.findByRole("link", { name: "head" });
+
+    expect(link.getAttribute("href")).toBe(`/w/${WORKSPACE_ID}/traces/${item.trace_id}`);
+  });
+
+  it("shows a trace once when its root moved it between pages", async () => {
+    const before = rootlessTrace(run({ name: "moved" }));
+    const after = traceOf(run({ name: "moved" }), {
+      trace_id: before.trace_id,
+      head_run_id: "00000000-0000-4000-8000-00000000eeee",
+    });
+    const { api } = renderApp(TRACES, {
+      ...routes(() => page([])),
+      "POST /traces/query": (request) =>
+        (request.body as RunQuery).cursor
+          ? { items: [after], next_cursor: null }
+          : { items: [before], next_cursor: "next" },
+    });
+
+    await waitFor(() =>
+      expect(api.requestsTo("POST /traces/query").length).toBeGreaterThanOrEqual(2),
+    );
+
+    expect(screen.getAllByRole("link", { name: "moved" })).toHaveLength(1);
+  });
+
+  it("says in the Filters panel that a trace matches when any of its runs does", async () => {
+    renderApp(TRACES, traces([traceOf(run())]));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+
+    expect(screen.getByText("A trace matches when any of its runs matches.")).toBeDefined();
+  });
+
+  it("does not say so where the list is read from queryRuns", async () => {
+    renderApp(
+      `${TRACES}?view=runs`,
+      routes(() => page([run({ is_root: false })])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+
+    expect(screen.queryByText("A trace matches when any of its runs matches.")).toBeNull();
+  });
+
+  it("has no Failed or root word in the runs view, whose rows are runs", async () => {
+    renderApp(
+      `${TRACES}?view=runs`,
+      routes(() => page([run({ is_root: false, status: "error", name: "step" })])),
+    );
+
+    await screen.findByRole("table", { name: "Runs" });
+
+    expect((await cellsOf("step"))[1]).toBe("error");
+    expect(screen.queryByText("root not received yet")).toBeNull();
+  });
+
+  it("refuses a filter on queryTraces in the panel, as on queryRuns", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(() => page([]), {
+        "POST /traces/query": () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe("the filter has too many levels");
+    expect(screen.getByRole("form", { name: "Filters" })).toBeDefined();
+  });
+
+  it("shows a read failure of queryTraces, and retries", async () => {
+    let failing = true;
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "POST /traces/query": () =>
+          failing
+            ? new ApiFailure(500, "internal", "the read failed")
+            : { items: [traceOf(run({ name: "back" }))], next_cursor: null },
+      }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("the read failed");
+
+    failing = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("link", { name: "back" })).toBeDefined();
   });
 });
 

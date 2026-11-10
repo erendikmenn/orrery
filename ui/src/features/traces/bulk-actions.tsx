@@ -22,7 +22,7 @@ import { afterDatasetWrite } from "../datasets/queries.ts";
 import { itemsKey, queueKey, queuesKey } from "../queues/queries.ts";
 import { useDatasetOptions, useQueueOptions } from "../rules/queries.ts";
 import { Picker } from "../rules/rule-form.tsx";
-import type { TraceRow } from "./trace-row.ts";
+import { type TraceRow, isRootless } from "./trace-row.ts";
 
 type RunQuery = components["schemas"]["RunQuery"];
 
@@ -110,6 +110,20 @@ export const TicksProvider = Ticks.Provider;
 
 function TickBox({ row }: { row: TraceRow }) {
   const { ticked, toggleRow } = useContext(Ticks);
+  // Its head's payload is a child's, so a rootless trace cannot be copied or reviewed.
+  if (isRootless(row)) {
+    return (
+      <span className="inline-flex size-11 items-center justify-center">
+        <input
+          type="checkbox"
+          disabled
+          className="accent-ink"
+          aria-label={`Select ${row.name ?? "unnamed"}: not available, no root received`}
+          title="A trace without a root cannot be selected."
+        />
+      </span>
+    );
+  }
   return (
     <label className="inline-flex size-11 cursor-pointer items-center justify-center">
       <input
@@ -250,7 +264,7 @@ function AddToDatasetDialog({
       inWorkspace(workspaceId).post("/datasets/{dataset_id}/examples/from-runs", {
         path: { dataset_id: id },
         body: {
-          runs: runs.map((row) => ({ run_id: row.id, trace_id: row.traceId })),
+          runs: runs.map((row) => ({ run_id: row.runId, trace_id: row.traceId })),
           use_outputs_as_reference: true,
         },
       }),
@@ -320,16 +334,30 @@ function AddToDatasetDialog({
 
 type Scope = "selection" | "matching";
 
+/** Which runs "all matching" reaches, which docs/ui.md section 8 narrows on the traces view. */
+export type BulkSource = "traces" | "root runs" | "every run";
+
+const ALL_MATCHING_WORDS: Record<BulkSource, string> = {
+  "every run":
+    "Every run this list's search, filters and range match, in this list's order, up to the limit.",
+  "root runs":
+    "Every root run this list's search, filters and range match, in this list's order, up to the limit. Traces without a root are not added.",
+  traces:
+    "The root runs that themselves match this list's search, filters and range, in this list's order, up to the limit. A trace listed only because a run below its root matches is not added, and neither is a trace without a root.",
+};
+
 function AddToQueueDialog({
   workspaceId,
   runs,
   matching,
+  source,
   onClose,
   onDone,
 }: {
   workspaceId: string;
   runs: TraceRow[];
   matching: () => RunQuery;
+  source: BulkSource;
   onClose: () => void;
   onDone: (added: Added) => void;
 }) {
@@ -349,7 +377,7 @@ function AddToQueueDialog({
         path: { queue_id: id },
         body:
           limit === null
-            ? { run_ids: runs.map((row) => row.id) }
+            ? { run_ids: runs.map((row) => row.runId) }
             : { run_filter: matching(), max_items: limit },
       }),
     onSuccess: ({ items }, { id, limit }) => {
@@ -417,10 +445,7 @@ function AddToQueueDialog({
       ) : null}
       {scope === "matching" ? (
         <>
-          <p>
-            Every run this list&apos;s search, filters and range match, in this list&apos;s order,
-            up to the limit.
-          </p>
+          <p>{ALL_MATCHING_WORDS[source]}</p>
           <TextField
             label="At most"
             inputMode="numeric"
@@ -466,6 +491,7 @@ export function BulkActions({
   rows,
   shown,
   matching,
+  source,
 }: {
   workspaceId: string;
   bulk: BulkSelection;
@@ -475,6 +501,8 @@ export function BulkActions({
   shown: boolean;
   /** The query of the list on screen, for "all matching". */
   matching: () => RunQuery;
+  /** Which rows the list holds, so "all matching" says what it reaches. */
+  source: BulkSource;
 }) {
   // A form keeps the runs it opened with: a refetch behind it must not change what it sends.
   const [form, setForm] = useState<{ kind: "dataset" | "queue"; runs: TraceRow[] } | null>(null);
@@ -517,6 +545,7 @@ export function BulkActions({
           >
             Add to review queue
           </Button>
+          {rows.some(isRootless) ? <span>Traces without a root cannot be selected.</span> : null}
         </div>
       ) : null}
       <LiveNote className="px-5 pt-1 wrap-anywhere text-muted">
@@ -535,6 +564,7 @@ export function BulkActions({
           workspaceId={workspaceId}
           runs={form.runs}
           matching={matching}
+          source={source}
           onClose={() => setForm(null)}
           onDone={done}
         />

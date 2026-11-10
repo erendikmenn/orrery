@@ -64,6 +64,57 @@ export function run(
   };
 }
 
+type RunSummary = components["schemas"]["RunSummary"];
+type RunPage = components["schemas"]["RunPage"];
+type TraceSummary = components["schemas"]["TraceSummary"];
+type TracePage = components["schemas"]["TracePage"];
+
+/** What queryTraces says of a trace whose root is this run: the whole contract, typed. */
+export function traceOf(item: RunSummary, fields: Partial<TraceSummary> = {}): TraceSummary {
+  return {
+    trace_id: item.trace_id,
+    project_id: item.project_id,
+    head_run_id: item.id,
+    name: item.name ?? null,
+    run_type: item.run_type ?? null,
+    start_time: item.start_time,
+    root_state: "present",
+    remote_parent: false,
+    thread_id: item.thread_id ?? null,
+    status: item.status,
+    end_time: item.end_time ?? null,
+    latency_ms: item.latency_ms ?? null,
+    inputs_preview: item.inputs_preview ?? null,
+    outputs_preview: item.outputs_preview ?? null,
+    run_count: 1,
+    error_run_count: item.status === "error" ? 1 : 0,
+    first_token_time: item.first_token_time ?? null,
+    last_received_at: item.start_time,
+    total_tokens: item.total_tokens ?? null,
+    total_cost: item.total_cost ?? null,
+    feedback_stats: {},
+    ...fields,
+  };
+}
+
+/** A trace without a root: what the contract leaves null reads as unknown. */
+export function rootlessTrace(item: RunSummary, fields: Partial<TraceSummary> = {}): TraceSummary {
+  return traceOf(item, {
+    root_state: "awaiting",
+    status: null,
+    end_time: null,
+    latency_ms: null,
+    inputs_preview: null,
+    outputs_preview: null,
+    ...fields,
+  });
+}
+
+export const tracePageOf = (page: RunPage): TracePage => ({
+  items: page.items.map((item) => traceOf(item)),
+  next_cursor: page.next_cursor,
+});
+
 type RunSkeleton = components["schemas"]["RunSkeleton"];
 
 export const TRACE_ID = "00000000-0000-4000-8000-0000000000c1";

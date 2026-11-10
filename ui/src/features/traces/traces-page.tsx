@@ -32,7 +32,7 @@ import {
   parseFilterFields,
   withoutFilters,
 } from "./search.ts";
-import { type TraceRow, rowHasAttention } from "./trace-row.ts";
+import { type TraceRow, isRootless, rootStateWord, rowHasAttention } from "./trace-row.ts";
 import { projectKey, useRuns } from "./use-runs.ts";
 
 const GRID = "minmax(180px, 2fr) 90px 100px 90px 80px 80px";
@@ -68,17 +68,29 @@ function columnsFor(
       sortField: "name",
       opensRow: true,
       cell: (row) => (
-        <Link
-          to="/w/$workspaceId/traces/$traceId"
-          params={{ workspaceId, traceId: row.traceId }}
-          search={runsView ? { step: row.id } : {}}
-          className={ROW_LINK}
-        >
-          {row.name ?? <span className="font-normal text-muted">unnamed</span>}
-        </Link>
+        <>
+          <span className="block truncate">
+            <Link
+              to="/w/$workspaceId/traces/$traceId"
+              params={{ workspaceId, traceId: row.traceId }}
+              search={runsView ? { step: row.runId } : {}}
+              className={ROW_LINK}
+            >
+              {row.name ?? <span className="font-normal text-muted">unnamed</span>}
+            </Link>
+          </span>
+          {rootStateWord(row.rootState) === null ? null : (
+            <>
+              {" "}
+              <span className="relative z-1 block truncate text-label text-muted">
+                {rootStateWord(row.rootState)}
+              </span>
+            </>
+          )}
+        </>
       ),
     },
-    { id: "status", header: "Status", cell: (row) => <StatusText status={row.status} /> },
+    { id: "status", header: "Status", cell: (row) => <Outcome row={row} /> },
     {
       id: "started",
       header: "Started",
@@ -90,7 +102,13 @@ function columnsFor(
       header: "Latency",
       align: "right",
       sortField: "latency_ms",
-      cell: (row) => <MonoValue>{formatDuration(row.latencyMs)}</MonoValue>,
+      // A rootless trace's latency is not 0 and not missing data: nobody knows it.
+      cell: (row) =>
+        isRootless(row) && row.latencyMs === null ? (
+          <span className="text-muted">unknown</span>
+        ) : (
+          <MonoValue>{formatDuration(row.latencyMs)}</MonoValue>
+        ),
     },
     {
       id: "tokens",
@@ -110,6 +128,23 @@ function columnsFor(
 }
 
 const getRowId = (row: TraceRow) => row.id;
+
+/** The status of the row, with the failures among its runs in accent. */
+function Outcome({ row }: { row: TraceRow }) {
+  return (
+    <>
+      <StatusText status={row.status} />
+      {row.failedRuns > 0 ? (
+        <>
+          {" "}
+          <span className="block text-label font-medium text-accent">
+            {row.failedRuns.toLocaleString("en-US")} failed
+          </span>
+        </>
+      ) : null}
+    </>
+  );
+}
 
 function SendTraces({ projectName }: { projectName: string }) {
   const { origin } = window.location;
@@ -207,7 +242,7 @@ export function TracesPage() {
   const bulkScope = `${workspaceId}/${projectId}`;
   const bulk = useBulkSelection(bulkScope);
   const { selecting, ticked, toggleRow } = bulk;
-  const { runs, rows, readAt, refresh, listKey, matching } = useRuns(
+  const { runs, rows, readAt, refresh, listKey, matching, source } = useRuns(
     workspaceId,
     projectId,
     search,
@@ -297,6 +332,8 @@ export function TracesPage() {
   const project = useProject(workspaceId, projectId, listEmpty);
   const projectGone = isNotFound(project.error);
   const countKnown = hasRows || (runs.isSuccess && !project.isPending && !projectGone);
+  // queryRuns reads each root alone, so a sort other than time is a narrower list: L4.
+  const narrowerSort = source === "runs" && !runsView;
 
   return (
     <>
@@ -364,11 +401,19 @@ export function TracesPage() {
         rows={rows}
         shown={selecting && hasRows}
         matching={matching}
+        source={runsView ? "every run" : narrowerSort ? "root runs" : "traces"}
       />
+      {narrowerSort ? (
+        <p className="px-5 pt-2 text-muted">
+          Traces without a root are not in this sort. Filters, search and Errors only read each root
+          run alone here.
+        </p>
+      ) : null}
       {filtersShown ? (
         <FiltersPanel
           fields={parseFilterFields(search)}
           refusal={refusal}
+          note={source === "traces" ? "A trace matches when any of its runs matches." : null}
           onApply={applyFilters}
           onClear={clearFilters}
         />

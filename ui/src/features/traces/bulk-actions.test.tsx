@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { DATASET_ID, dataset } from "../../test/dataset-fixtures.ts";
-import { ApiFailure, type FakeRoutes, fakeApi } from "../../test/fake-api.ts";
+import { ApiFailure, RawBody, type FakeRoutes, fakeApi } from "../../test/fake-api.ts";
 import {
   OTHER_PROJECT_ID,
   PROJECT_ID,
   WORKSPACE_ID,
   project,
+  rootlessTrace,
   run,
+  traceOf,
+  tracePageOf,
   workspace,
 } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
@@ -30,18 +33,26 @@ const QUEUE_ITEMS = "POST /annotation-queues/{queue_id}/items";
 
 const written = { version: 4, as_of: "2026-11-07T12:00:00.000000Z", example_ids: ["e1", "e2"] };
 
-const routes = (rows: RunSummary[], extra: FakeRoutes = {}) =>
-  ({
+/** Both reads of the list from one source, as in traces-page.test.tsx. */
+const routes = (rows: RunSummary[], extra: FakeRoutes = {}) => {
+  const query: NonNullable<FakeRoutes["POST /runs/query"]> =
+    extra["POST /runs/query"] ?? (() => ({ items: rows, next_cursor: null }));
+  return {
     "GET /workspaces": () => ({ items: [workspace()] }),
     "GET /projects": () => ({ items: [project()], next_cursor: null }),
     "GET /projects/{project_id}": () => project(PROJECT_ID),
-    "POST /runs/query": () => ({ items: rows, next_cursor: null }),
+    "POST /runs/query": query,
+    "POST /traces/query": async (request) => {
+      const reply = await query(request);
+      return reply instanceof ApiFailure || reply instanceof RawBody ? reply : tracePageOf(reply);
+    },
     "GET /datasets": () => ({ items: [dataset()], next_cursor: null }),
     "GET /annotation-queues": () => ({ items: [queue()], next_cursor: null }),
     [FROM_RUNS]: () => written,
     [QUEUE_ITEMS]: () => ({ items: [runItem()] }),
     ...extra,
-  }) satisfies FakeRoutes;
+  } satisfies FakeRoutes;
+};
 
 const table = () => screen.findByRole("table");
 const button = (name: string) => screen.getByRole("button", { name });
@@ -226,6 +237,62 @@ describe("the Select toggle", () => {
       expect(screen.queryByRole("checkbox", { name: /^Select gone, started / })).toBeNull(),
     );
     expect(screen.getByText("selected").textContent).toBe("1 selected");
+  });
+});
+
+describe("a trace without a root", () => {
+  const listed = (items: components["schemas"]["TraceSummary"][]) => ({
+    "POST /traces/query": () => ({ items, next_cursor: null }),
+  });
+
+  it("cannot be ticked, and says why", async () => {
+    await start([], listed([rootlessTrace(run({ name: "head" }))]));
+
+    const headBox = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: /^Select head: not available, no root received$/,
+    });
+
+    expect(headBox.disabled).toBe(true);
+    expect(headBox.checked).toBe(false);
+    expect(screen.getByText("Traces without a root cannot be selected.")).toBeTruthy();
+  });
+
+  it("leaves the list when only the rooted row beside it was ticked", async () => {
+    const rooted = run({ name: "rooted" });
+    const head = run({ name: "head" });
+    const { api } = await start([], listed([rootlessTrace(head), traceOf(rooted)]));
+
+    tick("rooted");
+    await openDialog("Add to dataset");
+    await choose("Dataset", DATASET_ID);
+    submit(await screen.findByRole("dialog", { name: "Add to dataset" }), "Add to dataset");
+    await screen.findByRole("link", { name: "golden answers" });
+
+    const body = api.requestsTo(FROM_RUNS)[0]?.body as FromRuns;
+    expect(body.runs).toEqual([{ run_id: rooted.id, trace_id: rooted.trace_id }]);
+  });
+
+  it("sends the trace's own head run for a rooted row", async () => {
+    const head = run({ name: "my root", trace_id: "00000000-0000-4000-8000-00000000cccc" });
+    const { api } = await start([], listed([traceOf(head)]));
+
+    tick("my root");
+    await openDialog("Add to review queue");
+    await choose("Review queue", QUEUE_ID);
+    submit(
+      await screen.findByRole("dialog", { name: "Add to review queue" }),
+      "Add to review queue",
+    );
+    await screen.findByRole("link", { name: "support answers" });
+
+    expect(api.requestsTo(QUEUE_ITEMS)[0]?.body).toEqual({ run_ids: [head.id] });
+  });
+
+  it("does not offer rootless rows through Add to dataset's count", async () => {
+    await start([], listed([rootlessTrace(run({ name: "head" }))]));
+
+    expect(screen.getByText("selected").textContent).toBe("0 selected");
+    expect(button("Add to dataset").getAttribute("aria-disabled")).toBe("true");
   });
 });
 
@@ -684,7 +751,7 @@ describe("Add to review queue", () => {
 
     expect(within(dialog).queryByRole("radio")).toBeNull();
     expect(within(dialog).getByRole("textbox", { name: /At most/ })).toBeTruthy();
-    expect(within(dialog).getByText(/Every run this list's search/)).toBeTruthy();
+    expect(within(dialog).getByText(/^The root runs that themselves match/)).toBeTruthy();
   });
 
   it("starts on the selection, and all matching sends the list's own query", async () => {
@@ -706,9 +773,67 @@ describe("Add to review queue", () => {
     submit(dialog, "Add to review queue");
 
     await screen.findByRole("link", { name: "support answers" });
-    const listed = api.requestsTo("POST /runs/query").at(-1)?.body as RunQuery;
-    const { cursor: _cursor, ...sameQuery } = listed;
-    expect(api.requestsTo(QUEUE_ITEMS)[0]?.body).toEqual({ run_filter: sameQuery, max_items: 25 });
+    const listed = api.requestsTo("POST /traces/query").at(-1)?.body as RunQuery;
+    expect(api.requestsTo(QUEUE_ITEMS)[0]?.body).toEqual({
+      run_filter: {
+        project_ids: [PROJECT_ID],
+        time_range: listed.time_range,
+        filter: listed.filter,
+        search: "refund",
+        root_only: true,
+        sort: { field: "start_time", direction: "desc" },
+        include_feedback_stats: false,
+        limit: 50,
+      },
+      max_items: 25,
+    });
+  });
+
+  it("says what all matching reaches on the traces view: roots that match, never a rootless trace", async () => {
+    await start([run({ name: "one" })]);
+
+    const dialog = await openDialog("Add to review queue");
+
+    expect(
+      within(dialog).getByText(
+        /The root runs that themselves match .* neither is a trace without a root/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says what all matching reaches in a sort of another column", async () => {
+    await start([run()], {}, `${TRACES}?sort=latency_ms`);
+
+    const dialog = await openDialog("Add to review queue");
+
+    expect(
+      within(dialog).getByText(/Every root run .* Traces without a root are not added/),
+    ).toBeTruthy();
+  });
+
+  it("names plain runs on the runs view", async () => {
+    await start([run()], {}, `${TRACES}?view=runs`);
+
+    const dialog = await openDialog("Add to review queue");
+
+    expect(within(dialog).getByText(/^Every run this list's search/)).toBeTruthy();
+  });
+
+  it("sends the query of the root runs, whatever rootless rows the list holds", async () => {
+    const { api } = await start([], {
+      "POST /traces/query": () => ({
+        items: [rootlessTrace(run({ name: "head" })), traceOf(run({ name: "rooted" }))],
+        next_cursor: null,
+      }),
+    });
+
+    const dialog = await openDialog("Add to review queue");
+    await choose("Review queue", QUEUE_ID);
+    submit(dialog, "Add to review queue");
+
+    await screen.findByRole("link", { name: "support answers" });
+    const sent = api.requestsTo(QUEUE_ITEMS)[0]?.body as { run_filter: RunQuery };
+    expect(sent.run_filter.root_only).toBe(true);
   });
 
   it("reads every run in the runs view", async () => {
@@ -768,6 +893,7 @@ describe("Add to review queue", () => {
             matching={() => {
               throw new Error("not asked for");
             }}
+            source="every run"
           />
         </QueryClientProvider>
       );
@@ -804,7 +930,7 @@ describe("Add to review queue", () => {
       await router.navigate({ href: `${TRACES}?range=1h` });
     });
     await waitFor(() =>
-      expect(api.requestsTo("POST /runs/query").length).toBeGreaterThanOrEqual(2),
+      expect(api.requestsTo("POST /traces/query").length).toBeGreaterThanOrEqual(2),
     );
 
     const dialog = await openDialog("Add to review queue");

@@ -42,6 +42,8 @@ type FiltersPanelProps = {
   fields: FilterFields;
   /** Why the server refused the filter, if it did. */
   refusal: string | null;
+  /** What a filter matches in this list. */
+  note?: string | null;
   onApply: (fields: FilterFields) => void;
   onClear: () => void;
 };
@@ -84,7 +86,7 @@ export function FilterControls({ fields }: { fields: FilterFields }) {
 }
 
 /** The fields are read from the form when it is applied, so typing starts no query. */
-export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanelProps) {
+export function FiltersPanel({ fields, refusal, note, onApply, onClear }: FiltersPanelProps) {
   const form = useRef<HTMLFormElement>(null);
   const applied = JSON.stringify(fields);
 
@@ -116,6 +118,7 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
           {refusal}
         </p>
       ) : null}
+      {note ? <p className="text-muted">{note}</p> : null}
       <FilterControls fields={fields} />
       <div className="flex flex-wrap gap-2">
         <Button strong type="submit">

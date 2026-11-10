@@ -7,13 +7,27 @@ import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import type { TimeWindow } from "../../design/time-range.tsx";
 import { type TracesSearch, buildFilter, endsAtNow, timeWindow } from "./search.ts";
-import { uniqueRows } from "./trace-row.ts";
+import { type TraceRow, rowFromRun, rowFromTrace, uniqueRows } from "./trace-row.ts";
 
-type RunPage = components["schemas"]["RunPage"];
 type RunQuery = components["schemas"]["RunQuery"];
 type PageParam = { cursor: string | null; window: TimeWindow | null };
 /** `readAt` travels with the rows, so rows kept on screen keep the time they were read. */
-type WindowedPage = RunPage & { window: TimeWindow; readAt: number };
+type WindowedPage = {
+  rows: TraceRow[];
+  next_cursor: string | null;
+  window: TimeWindow;
+  readAt: number;
+};
+
+/**
+ * Which read feeds the table. docs/ui.md section 7.3: the traces view sorted by time reads
+ * queryTraces; any other sort of it stays on queryRuns with root_only, and the runs view is
+ * queryRuns. The two reads differ in what a filter matches, so the page says which it is.
+ */
+export type ListSource = "traces" | "runs";
+
+export const listSourceOf = (search: Pick<TracesSearch, "view" | "sort">): ListSource =>
+  search.view !== "runs" && (search.sort ?? "start_time") === "start_time" ? "traces" : "runs";
 
 export const projectKey = (workspaceId: string, projectId: string) =>
   workspaceKey(workspaceId, "project", projectId);
@@ -65,6 +79,9 @@ export function useRuns(
     to: search.to,
   });
 
+  const source = listSourceOf(search);
+
+  /** The run query of this list: what its pages are when it is on queryRuns, and "all matching". */
   const queryOver = (window: TimeWindow): RunQuery => ({
     project_ids: [projectId],
     time_range: window,
@@ -80,11 +97,36 @@ export function useRuns(
     queryKey,
     queryFn: async ({ pageParam, signal }): Promise<WindowedPage> => {
       const window = pageParam.window ?? timeWindow(search, Date.now());
+      if (source === "traces") {
+        const page = await inWorkspace(workspaceId).post("/traces/query", {
+          body: {
+            project_ids: [projectId],
+            time_range: window,
+            filter,
+            search: q ?? null,
+            sort: { field: "start_time", direction: dir ?? "desc" },
+            limit: PAGE_SIZE,
+            cursor: pageParam.cursor,
+          },
+          signal,
+        });
+        return {
+          rows: page.items.map(rowFromTrace),
+          next_cursor: page.next_cursor,
+          window,
+          readAt: Date.now(),
+        };
+      }
       const page = await inWorkspace(workspaceId).post("/runs/query", {
         body: { ...queryOver(window), cursor: pageParam.cursor },
         signal,
       });
-      return { ...page, window, readAt: Date.now() };
+      return {
+        rows: page.items.map(rowFromRun),
+        next_cursor: page.next_cursor,
+        window,
+        readAt: Date.now(),
+      };
     },
     initialPageParam: { cursor: null, window: null } as PageParam,
     getNextPageParam: (last): PageParam | undefined =>
@@ -105,7 +147,7 @@ export function useRuns(
   });
 
   const rows = useMemo(
-    () => uniqueRows(runs.data?.pages.flatMap((page) => page.items) ?? []),
+    () => uniqueRows(runs.data?.pages.flatMap((page) => page.rows) ?? []),
     [runs.data],
   );
 
@@ -125,12 +167,16 @@ export function useRuns(
   /** Names the list on screen: a new query or a refresh is another list. */
   const listKey = `${JSON.stringify(queryKey)}:${refreshes}`;
 
-  /** The list on screen as one query, over the same window its rows were read from. */
+  /**
+   * The list on screen as one run query, over the same window its rows were read from.
+   * On queryTraces that is the root runs alone that match, which the dialog says, and
+   * never a rootless trace's head: docs/ui.md section 8.
+   */
   const matching = (): RunQuery =>
     queryOver(
       (runs.isPlaceholderData ? undefined : runs.data?.pages[0]?.window) ??
         timeWindow(search, Date.now()),
     );
 
-  return { runs, rows, readAt, refresh, listKey, matching };
+  return { runs, rows, readAt, refresh, listKey, matching, source };
 }
