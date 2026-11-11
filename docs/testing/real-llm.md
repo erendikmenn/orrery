@@ -1,12 +1,14 @@
 # Real model traffic
 
-Status (2026-11-11): the field campaign's bytes have been replayed again on crates tree
-`a9a6d467`, which holds RL-003's producer profiles and RL-013's fix: see
-[`field-rl003`](#field-rl003-the-same-bytes-on-crates-tree-a9a6d467). No layer of any
-real case fails there. It follows
-[`field-linux`](#field-linux-a-byte-replay-on-crates-tree-058a887) on crates tree
-`058a887`. Both are real traffic resent, not new model runs, and the live rerun on Linux
-is still pending.
+Status (2026-11-11): the live rerun on Linux ran: 14 scenarios on each of the three models,
+new model runs through crates tree `a9a6d467`, which holds the fixes of RL-001, RL-012 and
+RL-013 and RL-003's producer profiles: see
+[`live-linux`](#live-linux-live-runs-on-crates-tree-a9a6d467). No layer of any of its 122
+real cases fails, and RL-001, RL-003 and RL-013 hold on live traffic. Before it, the field
+campaign's bytes were replayed on the same tree in
+[`field-rl003`](#field-rl003-the-same-bytes-on-crates-tree-a9a6d467) and on crates tree
+`058a887` in [`field-linux`](#field-linux-a-byte-replay-on-crates-tree-058a887): real
+traffic resent, not new model runs.
 Before that, real traffic and the traffic our tests assume went through one stack, layer
 by layer, and every difference has a class: see
 [In the mock it was like this](#in-the-mock-it-was-like-this). Real wire bytes replay at no
@@ -288,9 +290,9 @@ they say nothing about first-token latency.
 
 | ID | Kind | What happens | Evidence | Repro |
 | --- | --- | --- | --- | --- |
-| RL-001 | Product bug, fixed by `0f73114`, proved on real traffic | A JSON number in a payload changes value on ingest: `0.018424799999999998` is stored and served as `0.0184248`, in `inputs` and `outputs` alike. Oracle G1 and data-model 4.1 keep the wire spelling. Real costs hit this because they are sums of binary doubles; on `0.0184248`-style values it is invisible, so it shows up on some runs only. The first failing boundary was archive→events. It reached span attributes and event attributes on OTLP too (`codex.response.receive_wait_ms`, `llm.cost.total`, `dispatch_to_result_ready_ms`). In `field-linux` all 11 cases that failed on it pass those layers, and all 2,270 numbers that read differently now equal the bytes, and none of the old values does. The repro exits 0. | `compare/field-linux/versus-field.json`: `numbers`; `compare/field/cases/fix-calc--claude-haiku-5-5--2--langsmith.json` | `python3 python/reality/repros/rl-001-json-number-digits.py <endpoint>` |
-| RL-002 | Contract gap, low severity | `first_token_time` from `gen_ai.response.time_to_first_chunk` lands one microsecond early when the double is just below the stated value: 1.001 s is stored as 1,000,999 µs. Data-model 4.1 says start plus seconds and names no rounding, so truncating breaks no rule, and the "containing microsecond" rule of 3.1 covers timestamp inputs, not this attribute. The double is our own: `adapters.py` divides integer microseconds by 1,000,000, and no real exporter here was seen sending this attribute. The repro still exits 1 on the stack `field-linux` ran on. Still 5 OTel facts in `field-linux`, all first-token times on Haiku, each 1 µs early, the same 5 as in `field`. | `comparison-otel.json` of `fix-calc-gpt-6-luna` and `big-output-claude-haiku-5-5`; `compare/field-linux/cases/turkish--claude-haiku-5-5--2--otel.json` | `python3 python/reality/repros/rl-002-first-token-microsecond.py <endpoint>` |
-| RL-003 | Contract gap, resolved by [ADR 0037](../adr/0037-producer-profiles-for-model-calls.md), proved on recorded real traffic | A native span that reports a model call but has no `gen_ai.operation.name` was a `chain`, so its tokens reached no rollup. Codex's `handle_responses` sends `gen_ai.usage.*`; Claude's `claude_code.llm_request` sends `gen_ai.system` and `gen_ai.request.model` with tokens in `input_tokens`, `output_tokens`, `cache_read_tokens` and `cache_creation_tokens`. This followed the last run-type rule of data-model 4.2 (rule 7 under mapping rules 5 and 6; first written here as rule 6), so it was not a bug against the contract. A user still saw zero tokens for a real run. Decided: from OTLP mapping rules 7 a producer table (data-model 4.2 rule 7) makes a span `llm` when its scope is `com.anthropic.claude_code.tracing` with `span.type` `llm_request`, or when `codex.usage.total_tokens` holds a count, and section 9 reads Claude's input as the checked sum of its three input counts. A generic rule (usage, or a model with a provider) was rejected: it would double count pydantic-ai 1.0's `agent run` and ADK's legacy `call_llm`, which are right today. Records of earlier rules replay as they were. Proved in [`field-rl003`](#field-rl003-the-same-bytes-on-crates-tree-a9a6d467), a replay of `field-linux`'s bytes with no model call: native model runs went from 0 to 219 on Haiku and 195 each on Luna and Terra, and every stored token equals the wire. Not yet seen in a live run. | native table above; `compare/field-rl003/cases/*--native.json`: `native`; `compare/field-rl003/versus-field-linux.json`; `crates/orrery-ingest/fixtures/otlp/claude-code.json`, `codex.json` | any `native` channel; `otlp::fixtures::claude_code_model_calls_are_model_runs_by_profile` |
+| RL-001 | Product bug, fixed by `0f73114`, proved on recorded and live real traffic | A JSON number in a payload changes value on ingest: `0.018424799999999998` is stored and served as `0.0184248`, in `inputs` and `outputs` alike. Oracle G1 and data-model 4.1 keep the wire spelling. Real costs hit this because they are sums of binary doubles; on `0.0184248`-style values it is invisible, so it shows up on some runs only. The first failing boundary was archive→events. It reached span attributes and event attributes on OTLP too (`codex.response.receive_wait_ms`, `llm.cost.total`, `dispatch_to_result_ready_ms`). In `field-linux` all 11 cases that failed on it pass those layers, and all 2,270 numbers that read differently now equal the bytes, and none of the old values does. The repro exits 0. Live in [`live-linux`](#live-linux-live-runs-on-crates-tree-a9a6d467): 7 Haiku jobs reported a long-tailed cost, and each reads back with its wire spelling on both SDK channels. | `compare/live-linux/states/*--claude-haiku-5-5--1--*.json`; `compare/field-linux/versus-field.json`: `numbers`; `compare/field/cases/fix-calc--claude-haiku-5-5--2--langsmith.json` | `python3 python/reality/repros/rl-001-json-number-digits.py <endpoint>` |
+| RL-002 | Contract gap, low severity | `first_token_time` from `gen_ai.response.time_to_first_chunk` lands one microsecond early when the double is just below the stated value: 1.001 s is stored as 1,000,999 µs. Data-model 4.1 says start plus seconds and names no rounding, so truncating breaks no rule, and the "containing microsecond" rule of 3.1 covers timestamp inputs, not this attribute. The double is our own: `adapters.py` divides integer microseconds by 1,000,000, and no real exporter here was seen sending this attribute. The repro still exits 1 on the stack `field-linux` ran on. Still 5 OTel facts in `field-linux`, all first-token times on Haiku, each 1 µs early, the same 5 as in `field`. Still there live: 2 OTel facts in `live-linux`, on `burst` on Haiku and on Terra. | `compare/live-linux/cases/burst--gpt-6.1-terra--1--otel.json`: `ground_truth_mismatches`; `comparison-otel.json` of `fix-calc-gpt-6-luna` and `big-output-claude-haiku-5-5`; `compare/field-linux/cases/turkish--claude-haiku-5-5--2--otel.json` | `python3 python/reality/repros/rl-002-first-token-microsecond.py <endpoint>` |
+| RL-003 | Contract gap, resolved by [ADR 0037](../adr/0037-producer-profiles-for-model-calls.md), proved on recorded and live real traffic | A native span that reports a model call but has no `gen_ai.operation.name` was a `chain`, so its tokens reached no rollup. Codex's `handle_responses` sends `gen_ai.usage.*`; Claude's `claude_code.llm_request` sends `gen_ai.system` and `gen_ai.request.model` with tokens in `input_tokens`, `output_tokens`, `cache_read_tokens` and `cache_creation_tokens`. This followed the last run-type rule of data-model 4.2 (rule 7 under mapping rules 5 and 6; first written here as rule 6), so it was not a bug against the contract. A user still saw zero tokens for a real run. Decided: from OTLP mapping rules 7 a producer table (data-model 4.2 rule 7) makes a span `llm` when its scope is `com.anthropic.claude_code.tracing` with `span.type` `llm_request`, or when `codex.usage.total_tokens` holds a count, and section 9 reads Claude's input as the checked sum of its three input counts. A generic rule (usage, or a model with a provider) was rejected: it would double count pydantic-ai 1.0's `agent run` and ADK's legacy `call_llm`, which are right today. Records of earlier rules replay as they were. Proved in [`field-rl003`](#field-rl003-the-same-bytes-on-crates-tree-a9a6d467), a replay of `field-linux`'s bytes with no model call: native model runs went from 0 to 219 on Haiku and 195 each on Luna and Terra, and every stored token equals the wire. Live in [`live-linux`](#live-linux-live-runs-on-crates-tree-a9a6d467): 52 native model runs on Haiku, 43 on Luna and 40 on Terra, in every case that reached a model, each model's stored tokens equal to the wire. | `compare/live-linux/cases/*--native.json`: `native`; native table above; `compare/field-rl003/cases/*--native.json`: `native`; `compare/field-rl003/versus-field-linux.json`; `crates/orrery-ingest/fixtures/otlp/claude-code.json`, `codex.json` | any `native` channel; `otlp::fixtures::claude_code_model_calls_are_model_runs_by_profile` |
 | RL-004 | Oracle coverage gap | The oracle's live decoder refuses the real SDK's streamed zstd frames, which declare no content size. `recorder.operations_of` decompresses first, and the oracle is unchanged. | `python/reality/tests/test_recorder.py` | offline test |
 | RL-005 | Observation | `total_cost_usd` is not a Haiku price. The CLI warns `unrecognized_model` and reports `costBasis: unknown`, and the pilot's 0.0185334 equals 4 and 20 USD per million with a 0.2 cache read and an 8 one-hour cache write, exactly. With the cost removed, orrery's price for the same tokens is 0.00042867, which equals its seed row exactly. Orrery's arithmetic is right, and the two figures are not comparable. | `runs/pilot-final-fix-calc-claude-haiku-5-5/resend-*/comparison-langsmith.json` | `just reality resend <run_id> --drop-cost` |
 | RL-006 | Observation | By data-model 4.1, a tool result that is JSON text is parsed on the OTLP path: a tool that printed `5\n` reads back as the number 5. The original stays in span attributes. The comparison expects this. | `compare.otlp_payload` | offline test |
@@ -301,13 +303,15 @@ they say nothing about first-token latency.
 | RL-010 | Contract gap, decided | Claude's native export puts `user.email`, `user.id`, `user.account_id`, `user.account_uuid` and `organization.id` on every span. Orrery keeps span attributes as they arrive, so `GET /api/v1/runs/{id}` returns them. No contract text covers personal data in attributes. Since decided by [ADR 0034](../adr/0034-personal-data-redaction-and-erasure.md) (data-model 4.4): in `field-rl003` `user.email`, `user.account_id` and `user.account_uuid` are removed from all 736 native spans that carry them, and `user.id` and `organization.id`, kept by default, are still stored. | `compare/final/states/*--claude-haiku-5-5--*--native.json` | any Claude `native` channel |
 | RL-011 | Observation | The LangSmith SDK enables compression in a background thread once `/info` has answered. An operation queued earlier goes out as plain multipart with create and update merged, a later one as zstd with both separate. Our adapters send a finished run in one burst, so the real channel is nearly always plain. | `pilot-final-fix-calc-claude-haiku-5-5/ledger-langsmith.jsonl`, `compare/final/twins/*--e2e-langsmith/` | `just reality compare` |
 | RL-012 | Contract gap, fixed by `635e3d0` and `0806651`, proved on real traffic | A `RunTree` with no metadata of its own posts `extra.metadata.revision_id` and `extra.runtime`, then patches with `extra: {}`. Orrery replaced `extra` as a whole, as data-model 5.3 said, and kept the metadata map in step, so the revision was gone from the merged run. The oracle set the map only when a patch named `extra.metadata`, so the two disagreed, and the contract's reason, that SDKs send full values on every patch, is not true of the real SDK. Decided: on a LangSmith patch an empty `extra` provides nothing (mapping rules 5, langsmith-compat 4.2), and every provided `extra` sets the map, which the oracle now reads too. | Before: `compare/field-linux/cases/parent-child--claude-haiku-5-5--1--langsmith.json`: `L5 V1 runs_merged: /metadata/revision_id`, on all 6 `parent-child` cases on the LangSmith channel, the only oracle failures at L3, L5 and L6 in `field-linux`. After: `compare/rl012-*` and `runs/compare-rl012-*`, [below](#rl-012-on-real-traffic) | `campaign-reverify --from field-linux --tag <new> --scenarios parent-child`; `python/e2e/tests/test_acceptance_sdk_empty_extra.py` |
-| RL-013 | Product bug, fixed, proved on recorded real traffic | Runs that tie on `start_time` sort in ClickHouse's UUID order, which compares 64-bit halves, not in the ids' order. An agent's model call and the tool it asked for arrive on one stream line, so real runs tie, and fixtures never do. Data-model 6 says `(start_time, run_id)`, and 5.2 warns of this for `event_id`. It reaches a third party's own export too: on Codex's native channel, spans of one microsecond tie. | `compare/field-linux/rejudge.json`: 101 real cases, 5 `subagent` on LangSmith and 96 native on Luna and Terra, in 148 native checks (`D3/D4 native query all` on 96 cases, `roots` on 52). In each the same runs came back in another order, and all 527 misplaced positions tie on `start_time`. A rule of ours filed the 96 as a gap until `campaign-rejudge` | `python3 python/reality/repros/rl-013-uuid-tie-order.py <endpoint>` |
-| RL-015 | Contract gap, needs a decision | An OTel SDK exports a span when it ends, so a killed agent's root never leaves the process, while its finished children did. By data-model 8 a run is a root when it has no parent id, so these runs are nobody's root: the root-only runs table lists none of them, no thread has them and no rule reaches them, although they are stored and a query for all runs finds them. | `compare/field-linux/cases/kill-in-tool--claude-haiku-5-5--1--otel.json`: `L9.search.roots` is 0. Unchanged in `field-linux` | `kill-in-tool` and `term-in-tool` on the OTel and native channels |
+| RL-013 | Product bug, fixed, proved on recorded and live real traffic | Runs that tie on `start_time` sort in ClickHouse's UUID order, which compares 64-bit halves, not in the ids' order. An agent's model call and the tool it asked for arrive on one stream line, so real runs tie, and fixtures never do. Data-model 6 says `(start_time, run_id)`, and 5.2 warns of this for `event_id`. It reaches a third party's own export too: on Codex's native channel, spans of one microsecond tie. Live in [`live-linux`](#live-linux-live-runs-on-crates-tree-a9a6d467): runs tie in 23 native cases on all three models and in the 6 SDK cases of `subagent`, and L9 passes on all 122 real cases. | `compare/field-linux/rejudge.json`: 101 real cases, 5 `subagent` on LangSmith and 96 native on Luna and Terra, in 148 native checks (`D3/D4 native query all` on 96 cases, `roots` on 52). In each the same runs came back in another order, and all 527 misplaced positions tie on `start_time`. A rule of ours filed the 96 as a gap until `campaign-rejudge` | `python3 python/reality/repros/rl-013-uuid-tie-order.py <endpoint>` |
+| RL-015 | Contract gap, needs a decision | An OTel SDK exports a span when it ends, so a killed agent's root never leaves the process, while its finished children did. By data-model 8 a run is a root when it has no parent id, so these runs are nobody's root: the root-only runs table lists none of them, no thread has them and no rule reaches them, although they are stored and a query for all runs finds them. | `compare/field-linux/cases/kill-in-tool--claude-haiku-5-5--1--otel.json`: `L9.search.roots` is 0. Unchanged in `field-linux` and live in `live-linux` (31 report rows on the killed scenarios) | `kill-in-tool` and `term-in-tool` on the OTel and native channels |
 | RL-016 | Oracle coverage gap | The oracle's `stored` compares JSON semantically, so it respells an `error` it reads back when the text happens to be JSON, and leaves its prediction, a plain string, as it is. A failed Codex `file_change` is such a text, so L7 failed on a run orrery had right: orrery keeps the bytes, before and after the fix pass. `predict.py` reports it as a gap only when the two are the same JSON, and the oracle is unchanged. | `runs/pilot-linux1-fix-calc-gpt-6.1-terra/oracle-langsmith.json`: `L7 V1/D2 detail: /error` | `test_an_error_that_is_json_text_keeps_its_bytes` |
 | RL-017 | Observation | A trace read has a ClickHouse deadline of 2.7 s, and orrery answers 503 past it. Mutation testing filled this host twice during `field-linux`, at a load of 50 and above, so reads of a run and of the runs table were refused. Nothing was lost and a second try answers. It reached no result: the check now asks again and writes every wait to `stack/read-retries.jsonl`. These are the 70 warnings of `compare/field-linux/logs.json`, all at 04:12-04:14 on 2026-11-07: 24 `the trace store is unavailable`, 22 slow statements, 19 `reading a run failed` and 5 slow connection acquires. Whether a read may fail on a busy host at that deadline is a question for the stack's sizing, not a bug against the contract. | `compare/field-linux/incidents/*-verify-503.txt`, `compare/field-linux/logs.json` | a read under a host at full load |
 | RL-018 | Harness, fixed by `a4e678d` | Codex reports a refused WebSocket as an error event, falls back to HTTPS and finishes the turn. The driver took that for a failed run, so 20 of the 330 bridged judge calls of `field-linux` answered 502 although each had an answer, and orrery's retry judged them. The message was `403 Forbidden` from `chatgpt.com`, not a rate or usage limit. A live run with such a drop would have counted as failed. | `bridge.jsonl`, label `campaign-field-linux`; `runs/bridge-campaign-field-linux-0061/stream.jsonl` | `test_a_dropped_websocket_is_not_a_failed_run` |
-| RL-019 | Contract gap, open | Codex's usage span names no model and lasts as long as its stream handler. Over the 550 distinct usage spans of the native ledgers under `target/real-llm`, the median duration is 19.7 ms, against 1,696 ms for the 546 `try_run_sampling_request` spans that hold `model`. So a Codex model run of mapping rules 7 has tokens, but no model, no cost and a handler-length latency. Taking the model from the parent at ingest is rejected: the parent span is exported after its child. Open: an upstream attribute, or attribution at read time. | native ledgers, distinct spans by trace and span id | any Codex `native` channel |
-| RL-020 | Contract gap, documented | Claude Code's cache writes carry no lifetime: no span attribute names a TTL or a cost. The CLI's stream records show 0 five-minute and 223,780 one-hour cache-write tokens over 129 result records, ledger copies included (213,483 over 116 distinct sessions). Anthropic charges a one-hour write at 2 times input and a five-minute one at 1.25, and a price row has one `cache_creation` price (the Haiku seed row's is 1.25 times input), so orrery's cost of such a call can read low. Data-model 9 says so, and a workspace price row can set another price. The share is of this subscription corpus only. | `runs/*claude*/stream.jsonl`, `result` records, `usage.cache_creation` | any Claude `native` channel |
+| RL-019 | Contract gap, open | Codex's usage span names no model and lasts as long as its stream handler. Over the 550 distinct usage spans of the native ledgers under `target/real-llm`, the median duration is 19.7 ms, against 1,696 ms for the 546 `try_run_sampling_request` spans that hold `model`. So a Codex model run of mapping rules 7 has tokens, but no model, no cost and a handler-length latency. Taking the model from the parent at ingest is rejected: the parent span is exported after its child. Open: an upstream attribute, or attribution at read time. Confirmed live in `live-linux`: all 83 Codex native model runs have tokens and none has a model or a cost; their median latency is 12.2 ms on Luna and 8.0 ms on Terra, against 964 ms for Haiku's. | native ledgers, distinct spans by trace and span id; `compare/live-linux/states/*--gpt-*--native.json` | any Codex `native` channel |
+| RL-020 | Contract gap, documented | Claude Code's cache writes carry no lifetime: no span attribute names a TTL or a cost. The CLI's stream records show 0 five-minute and 223,780 one-hour cache-write tokens over 129 result records, ledger copies included (213,483 over 116 distinct sessions). Anthropic charges a one-hour write at 2 times input and a five-minute one at 1.25, and a price row has one `cache_creation` price (the Haiku seed row's is 1.25 times input), so orrery's cost of such a call can read low. Data-model 9 says so, and a workspace price row can set another price. The share is of this subscription corpus only. The same live in `live-linux`: 0 five-minute and 39,218 one-hour tokens over 21 result records. | `runs/*claude*/stream.jsonl`, `result` records, `usage.cache_creation` | any Claude `native` channel |
+| RL-021 | Harness, open, low severity | The report's RL-003 rule (`findings.no_model_runs`) files any real native side with no model run and no rolled-up token as RL-003, without asking whether the wire held a model call. In `live-linux` it filed 29 rows of the 2 Codex `kill-in-model` cases, whose processes were killed before any model call, as the decided contract gap: harmless there. It would also file an RL-003 regression, tokens on the wire and none stored, as that gap and not as an orrery bug, so the report alone could not catch one; the case's `native` summary, which sets stored tokens against the wire, still would. | `reports/live-linux.json`: finding `RL-003`, scenario `kill-in-model` only | `orrery-reality report --tag live-linux` |
+| RL-022 | Observation | No tester model writes `big-answer`'s 9,000 lines. Haiku answers in 1,491 bytes, Luna in 19 output tokens and Terra in 123 to 142, the same on the Mac twice and live once, so a final answer past 64 KiB has never come from a real model here. Offloaded tool output has (`big-output`, `shell-big`). | `runs/compare-live-linux-big-answer-*-1/ground-truth.json`, `runs/compare-field-big-answer-*/capture.json` | `campaign --scenarios big-answer` |
 
 G2, the oracle-multipart twin's `1e-06` read back as `1e-6`, no longer appears: all 40
 `oracle-multipart` cases that failed on it in `field` pass L3 and L5 in `field-linux`, so a
@@ -321,11 +325,12 @@ than it was reported.
 
 RL-013 is fixed since: data-model 6 now names every read the order decides, and
 `crates/orrery-storage/tests/run_order.rs` holds each of them with runs that tie. Its
-regression and its repro pass against a stack built from that fix. That is proof on crafted
-ids only: the tables in this report are of the campaigns before it, and a live rerun has not
-yet read real traffic through the fix. `field-rl003` replayed the recorded bytes through it:
-all 101 cases that failed L9 in `field-linux` pass, and no L9 check of any real case fails
-([below](#field-rl003-the-same-bytes-on-crates-tree-a9a6d467)).
+regression and its repro pass against a stack built from that fix. `field-rl003` replayed the
+recorded bytes through it: all 101 cases that failed L9 in `field-linux` pass, and no L9 check
+of any real case fails ([below](#field-rl003-the-same-bytes-on-crates-tree-a9a6d467)). The
+live rerun read new traffic through it: in
+[`live-linux`](#live-linux-live-runs-on-crates-tree-a9a6d467) runs tie on `start_time` in 29
+real cases, on every model, and L9 passes on all 122.
 
 ### RL-012 on real traffic
 
@@ -674,6 +679,126 @@ oracle ran on
 674 and gave the same verdict at every layer on 674; it was left out on 86 second repeats
 of more than 200 runs. Source: `corpus/field-rl003/proof.json` and `proven.jsonl`.
 
+### `live-linux`: live runs on crates tree `a9a6d467`
+
+**New model runs, on this Linux server.** `orrery-reality campaign --tag live-linux
+--capture-only --repeats 1` at `7b2851a` (crates tree `a9a6d467`), through a release server
+on the `orrery-w8` stack, on 2026-11-11 from 12:46 to 13:32 UTC. The CLIs were Claude Code
+2.1.321 and Codex 0.167.0. The selection and its reasons were written to
+`compare/live-linux/notes.txt` before the first run. Haiku had 24 runs left for this work, so
+the campaign took 14 of the 43 scenarios, once each, chosen to reach every finding open or
+fixed since the field campaign on every model: `fix-calc`, `shell-test-loop`, `subagent`,
+`parent-child`, `two-agents`, `burst`, `turns-edit`, `kill-in-tool`, `term-in-tool`,
+`kill-in-model`, `big-output`, `long-loop`, `shell-big` and `big-answer`. These are the
+heavy scenarios the Mac never verified (sub-agents, parallel agents, a second process in the
+trace, sessions, killed runs) with the reference job, the shell, the long tool loop and the
+three 64 KiB scenarios. Every job sends all three channels. Then `campaign-finish` with Luna
+judging Haiku and Terra, and Terra judging Luna (no Haiku judge), `campaign-improve`,
+`report` and `corpus prove`.
+
+All 42 jobs ran and none was stopped: 72 runs, turns and sibling agents counted, and 122
+real cases, 42 on LangSmith, 39 on OTel and 41 native. Of the 4 channels with nothing in them, all are `kill-in-model`: its
+OTel channel on each model, which exports a span when it ends, and Haiku's native channel,
+killed before Claude Code exported anything.
+
+| Model | Jobs | Runs | Model calls | Tool calls | Tools failed | Prompt tokens | Output tokens | As expected | Not asserted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `claude-haiku-5-5` | 14 | 24 | 52 | 33 | 3 | 148,068 | 6,185 | 8 of 9 | 13 |
+| `gpt-6-luna` | 14 | 24 | 44 | 20 | 0 | 634,060 | 1,477 | 8 of 9 | 13 |
+| `gpt-6.1-terra` | 14 | 24 | 41 | 18 | 0 | 616,006 | 1,673 | 8 of 9 | 13 |
+
+The one miss on each model is `big-answer`: no model printed 9,000 lines. Haiku answered in
+1,491 bytes, Luna with 19 output tokens and Terra with 123, as on the Mac (RL-022). Codex
+ran shell work on Linux for the first time: `shell-test-loop` fixed `calc.py` on Luna and
+Terra, through 3 and 2 tool calls that did not fail, so `exec` works under the sandbox profile
+of 2026-11-07. Haiku's `shell-big` Bash read the CLI's own overflow file outside its
+sandbox, as on the Mac. `burst` sent eight processes at once into one project on each model:
+the first concurrent real traffic on the current product, which a replay cannot give. The
+parsers and the streams never disagreed. Source: `compare/live-linux/summary.json`.
+
+Ground truth: 2,606 of 2,606 facts on the LangSmith channel and 2,543 of 2,545 on OTel, the
+two being RL-002. Status per layer over the 122 real cases, one count per case:
+
+| Layer | LangSmith (42) | OTel (39) | Native (41) |
+| --- | --- | --- | --- |
+| L0 wire, L1 answer, L2 archive | 42 pass | 39 pass | 41 pass |
+| L3 stored rows | 2 pass, 40 gap | 39 gap | 41 gap |
+| L4 blobs | 5 pass, 37 unchecked | 5 pass, 34 unchecked | 41 unchecked |
+| L5 merged state | 42 pass | 39 gap | 41 gap |
+| L6 orrery API | 2 pass, 40 gap | 39 gap | 28 pass, 13 gap |
+| L7 LangSmith API | 2 pass, 40 gap | 39 gap | 41 gap |
+| L8 trace tree | 14 pass, 28 gap | 39 gap | 28 pass, 13 gap |
+| L9 search | 42 pass | 39 pass | 41 pass |
+| L10 totals | 2 pass, 40 gap | 39 gap | 27 pass, 14 gap |
+| L11 jobs, L12 results | 42 pass | 39 pass | 41 pass |
+| L13 metrics | 42 pass | 39 pass | 41 pass |
+| L14 replay | 42 pass | 39 pass | 41 pass |
+| L15 logs, per case | 42 unchecked | 39 unchecked | 41 unchecked |
+
+**No layer of any real case fails.** The same 14 scenarios' first repeats in `field-rl003`
+give the same count at every layer but one (native L7: 1 pass there, 0 here); in
+`field-linux` 3 of them failed on the LangSmith channel (RL-012 and RL-013) and 21 native
+ones failed L9 (RL-013). The log of the whole campaign, `compare/live-linux/logs.json`,
+holds 3,851 server and 5,588 worker lines, no warning, no error and no payload text. The
+code evaluator's 2,667 jobs on real cases all succeeded, each with one feedback row, and
+`orrery replay` rebuilt every workspace: all 122 cases read back equal, 52,888 runs listed
+and 6,382 read in detail.
+
+| Finding | On live traffic |
+| --- | --- |
+| RL-001 | Holds. 7 Haiku jobs reported a cost with a long tail, such as `0.0004974000000000001`; on both SDK channels each reads back with the wire spelling in `outputs`, `usage_details` and `llm.cost.total`. Only the `Decimal(18, 9)` cost columns hold the short value, as data-model 9 says |
+| RL-002 | Still there: 2 of 2,545 OTel facts, each first-token time 1 µs early, on `burst` on Haiku and on Terra |
+| RL-003 | Holds. Native model runs: Haiku 52 in 13 of 13 cases, Luna 43 in 12 of 14, Terra 40 in 12 of 14. Stored tokens equal the wire on every model: 152,587 prompt and 6,429 output on Haiku, 620,247 and 1,435 on Luna, 601,564 and 1,574 on Terra. The 2 Codex cases with none are `kill-in-model`, killed before any model call |
+| RL-010 | `user.email` is on 0 of 169 Haiku native runs read back: redacted by data-model 4.4 |
+| RL-012 | `parent-child` passes L3, L5 and L6 on the LangSmith channel on all three models |
+| RL-013 | Holds. Runs tie on `start_time` in 23 native cases (8 Haiku, 7 Luna, 8 Terra) and in all 6 SDK cases of `subagent`, and L9 passes on all 122 |
+| RL-015 | Unchanged: 31 rows on the killed scenarios, roots that never arrived |
+| RL-019 | Still open: all 83 Codex native model runs have tokens, none has a model or a cost, and their median latency is 12.2 ms on Luna and 8.0 ms on Terra, against 964 ms for Haiku's 52 |
+| RL-020 | Still so: the 22 Haiku streams' 21 result records hold 0 five-minute and 39,218 one-hour cache-write tokens |
+
+Sources: `compare/live-linux/cases/*.json`, `states/*.json` and `summary.json`.
+
+**Judges.** All 63 finished roots of the LangSmith channel got a verdict through orrery's
+`llm_judge` and the bridge: Luna judged Haiku (21) and Terra (21), Terra judged Luna (21).
+Against the sandbox Luna agreed 21 times and disagreed once, Terra agreed 9 times and
+disagreed twice; on scenarios that assert nothing they agreed 20 and 10 times. The 3
+disagreements are the judges' reading of a report: `subagent` on Haiku and Luna, judged false
+for showing no evidence of delegation, and `turns-edit` on Luna, for a period in the line.
+Source: `compare/live-linux/judge.json`.
+
+**Mock against real.** 17,786 differences over 126 twin cases and the 122 real ones, every
+one classified (`reports/live-linux.html`, `report` exits 0):
+
+| Class | Findings | Differences |
+| --- | ---: | ---: |
+| Orrery bug | 0 | 0 |
+| Oracle or contract gap | 5 | 440 |
+| Mock unrealistic | 29 | 14,763 |
+| Expected model variance | 2 | 2,583 |
+
+`field-linux` had one orrery bug, RL-013, with 46 differences; it has none left. The gaps are
+the oracle's undeclared GenAI fields (285), RL-010's labels (91), RL-015 (31), RL-003 (29) and
+RL-002 (4). The 29 RL-003 rows are the 2 Codex `kill-in-model` cases, which reached no model:
+the rule files any real side without a model run as RL-003 (RL-021). The improved twins meet
+traffic written after them for the first time, so this is **out of sample**: mock-unrealistic
+differences, of which cost in brackets, from `twins` in `compare/live-linux/summary.json`.
+
+| Channel | Real runs | Frozen twin | Claude shape | Codex shape |
+| --- | --- | ---: | ---: | ---: |
+| LangSmith | Haiku | 1,386 (175) | 630 (59) | |
+| LangSmith | Luna, Terra | 1,528 (344) | 835 (251) | 625 (45) |
+| OTel | Haiku | 1,260 (174) | 733 (46) | |
+| OTel | Luna, Terra | 1,402 (332) | 921 (249) | 701 (31) |
+
+**Corpus proof.** `corpus prove --tag live-linux` resent all 122 real cases into an empty
+stack, at no model cost, and exits 0: all 122 arrived byte for byte, read back equal and got
+the same oracle verdict at every layer. Source: `corpus/live-linux/proof.json`.
+
+**Guards.** No guard stopped a run and no rate or usage limit was met. The 133 reservations
+(22 Haiku, 66 Luna and 45 Terra, judges included) all read `credits.balance` at its baseline
+of 42522.3248670000. Codex's `used_percent` read 24.0 at the first reservation and 25.0 after
+it, against 2.0 at the end of `field-linux`; it is recorded and stops nothing.
+
 ## Linux server
 
 The campaign moved from the Mac to a Linux arm64 server, where the CLIs are newer. Pilot
@@ -695,15 +820,16 @@ facts on both SDK channels, no oracle failure on any of the three.
 
 The owner decided on 2026-11-07: `scripts/setup-codex-sandbox.sh` loads Ubuntu's stock
 `bwrap-userns-restrict` profile and leaves the sysctl at 1, and `codex sandbox -- true` now
-exits 0 on this host, with no model call. So the live rerun can run Codex scenarios with
-steps. No such scenario has run here yet. See the Sandbox section of
-`python/reality/README.md`.
+exits 0 on this host, with no model call. Codex scenarios with steps have run here since, in
+[`live-linux`](#live-linux-live-runs-on-crates-tree-a9a6d467), and none of their 38 tool
+calls failed. See the Sandbox section of `python/reality/README.md`.
 
 Codex 0.167.0 also moved shell work into one `exec` tool that `--json` does not carry, and
 it cannot be turned off: with `code_mode_host` disabled, every call failed
 (`runs/probe-codemode-off-1`). Those calls are now read from the rollout. That was checked
 on the pilot's rollouts, where Luna goes from 0 to 2 tools and Terra from 1 to 4, all
-failing ones or reads the sandbox blocked. **A successful `exec` has not been seen yet.**
+failing ones or reads the sandbox blocked. Successful ones came in `live-linux`:
+`shell-test-loop` ran the test, fixed `calc.py` and ran it again on Luna and on Terra.
 
 ## Coverage gaps
 
@@ -720,11 +846,17 @@ with a reason per field. The oracle was not changed to fit any result.
 
 ## Did not run
 
-- The live rerun on Linux: no tester model ran for `field-linux`, whose runs all come from
-  the Mac at `40a6dd0`. Codex's sandbox now starts here ([Linux server](#linux-server)), but
-  no Codex scenario with steps has run, so no successful `exec` has been seen. Killed,
-  session, sub-agent and parallel scenarios and the frameworks have run on Linux as bytes
-  only, on no live model.
+- Most of the field campaign live: `live-linux` ran 14 of the 43 scenarios once each,
+  because Haiku had 24 runs left for this work and the 14 took 22. Not run live on Linux:
+  the `plain`, `text`, `hostile`, `refusal` and `failure` categories, the other `files` and
+  `shell` scenarios, `turns-recall` and any second repeat. No finding open or fixed since
+  the field campaign needed them: each of RL-001, RL-002, RL-003, RL-013, RL-019 and RL-020
+  was reached on every model it can occur on (RL-019 is Codex's, RL-020 Claude's), on all
+  three channels. Their bytes from the Mac are in `field-rl003`.
+- A final answer past 64 KiB from a real model: no model wrote one (RL-022).
+- `kill-in-model` on Haiku's native and every model's OTel channel: a process killed during
+  its first model call exported nothing there, so there is nothing to verify.
+- The evaluator path and the framework apps were not run again on this tree.
 - `bad-schema` on Haiku, both runs: the CLI refused the schema, no traffic, nothing to replay.
 - The oracle's own job, replay and log models on real traffic. L11, L12, L14 and L15 now
   have real values, from a code evaluator, `orrery replay` and the server log, and the
@@ -737,14 +869,13 @@ with a reason per field. The oracle was not changed to fit any result.
 - OTLP gRPC and JSON, the batch and single-run LangSmith routes: these SDKs chose
   multipart and protobuf.
 - More than two runs per model and scenario.
-- A live rerun through the fixes of RL-003 and RL-013, and the rounding rule RL-002 asks the
-  contract for. `field-rl003` replayed the recorded bytes through both fixes.
+- The rounding rule RL-002 asks the contract for, and the decisions RL-015 and RL-019 need.
 - `campaign-finish` on `field-rl003`: its judges would spend model runs. Its L11, L12, L14
   and L15 and its judge verdicts are `field-linux`'s only.
 
 ## Budget
 
-At the end of this work: 255 Haiku runs of 300, 511 Luna and 365 Terra, with the
+At the end of this work: 277 Haiku runs of 300, 577 Luna and 410 Terra, with the
 earlier interrupted agent's run and every bridged call included. The Haiku cap counts CLI
 processes, so a three-turn Claude session is one run of it, and Codex reserves each turn. The
 tables above count turns as runs on both. `field-linux` spent no
@@ -756,3 +887,10 @@ a run. No rate or usage limit was met. Source: `budget.jsonl`.
 `field-rl003` and its corpus proof spent no run of any model: the ledger had the same 2,263
 lines before and after, with Haiku at 255 of 300, Luna at 511, Terra at 365, the
 `credits.balance` baseline of 42522.3248670000 and no stop row.
+
+`live-linux` reserved 22 Haiku, 66 Luna and 45 Terra runs: each model's 24 tester runs, and
+the judges' 42 Luna and 21 Terra calls. The ledger went from 2,263 to 2,529 lines, its first
+2,263 unchanged, and from 255 to 277 Haiku runs of the cap, 12 still held in reserve. All 222
+Codex readings of the new rows show the baseline of 42522.3248670000, no stop row was
+written, and `used_percent` read 24.0 and then 25.0. Sources: `budget.jsonl`,
+`compare/live-linux/summary.json`: `usage`.
