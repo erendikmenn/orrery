@@ -152,6 +152,7 @@ pub(crate) fn first_token_time(
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
+    use orrery_core::time::Timestamp;
     use orrery_core::usage::TokenUsage;
     use serde_json::{Value as Json, json};
 
@@ -295,6 +296,36 @@ mod tests {
             Some(call.start_time.saturating_add_micros(662_000))
         );
         assert_eq!(call.fields.model.as_deref(), Some("claude-haiku-5-5"));
+    }
+
+    /// Data-model 4.1: `ttft_ms` ranks last, so Langfuse's completion time,
+    /// `gen_ai.response.time_to_first_chunk` and the AI SDK's milliseconds
+    /// each win over it on a Claude Code call.
+    #[test]
+    fn a_standard_first_token_source_wins_over_ttft_ms() {
+        let start = Timestamp::from_unix_nanos(START);
+        let langfuse = start.saturating_add_micros(77_000);
+        for (name, value, expected) in [
+            (
+                "langfuse.observation.completion_start_time",
+                json!(langfuse.to_rfc3339()),
+                langfuse,
+            ),
+            (
+                "gen_ai.response.time_to_first_chunk",
+                json!(0.25),
+                start.saturating_add_micros(250_000),
+            ),
+            (
+                "ai.response.msToFirstChunk",
+                json!(125),
+                start.saturating_add_micros(125_000),
+            ),
+        ] {
+            let call = one(CLAUDE_SCOPE, &claude(&[(name, value)]));
+            assert_eq!(run_type(&call), "llm", "{name}");
+            assert_eq!(call.fields.first_token_time, Some(expected), "{name}");
+        }
     }
 
     #[test]
