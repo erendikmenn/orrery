@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from orrery_oracle_live import span_mapping
 from orrery_oracle_live.aggregates import stats, subset, threads
 from orrery_oracle_live.checker import Checker
 from orrery_oracle_live.drivers import Driver, Operation, object_json
@@ -125,7 +126,12 @@ def narrow_langsmith(op: Operation, project_id: str) -> tuple[Operation, list[st
 
 
 def narrow_span(op: Operation, project_id: str) -> tuple[Operation, list[str]]:
-    """Keep string and integer attributes; only those are in the declared OTLP subset."""
+    """Keep the string and integer attributes a rule of data-model reads.
+
+    A name no rule reads reaches only the raw attributes, which are a gap here, so it is
+    dropped and counted. A name a rule reads stays, also where the oracle has no model for
+    it: the oracle then refuses the span instead of predicting one that was not sent.
+    """
     fields = dict(op.fields)
     kept: list[Json] = []
     removed: list[str] = []
@@ -133,7 +139,9 @@ def narrow_span(op: Operation, project_id: str) -> tuple[Operation, list[str]]:
     for item in attributes if isinstance(attributes, list) else []:
         entry = object_json(item)
         value = object_json(entry["value"])
-        if "stringValue" in value or "intValue" in value:
+        if not span_mapping.read_by_contract(str(entry["key"])):
+            removed.append(f"attribute {entry['key']} (read by no rule)")
+        elif "stringValue" in value or "intValue" in value:
             kept.append(entry)
         else:
             kinds = ",".join(sorted(value)) or "empty"

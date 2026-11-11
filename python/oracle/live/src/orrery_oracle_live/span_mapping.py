@@ -19,6 +19,7 @@ from contextlib import suppress
 from decimal import Decimal
 
 from orrery_oracle.model.canonical import Json, loads
+from orrery_oracle.model.redaction import DEFAULT_REDACTED
 from orrery_oracle.model.usage import CLAUDE_CODE, CODEX, token_count
 
 MODEL_CALLS = frozenset(
@@ -112,6 +113,128 @@ DECLARED = frozenset(
         *GEN_AI_OUTPUT_SOURCES,
     }
 )
+
+
+# Every span attribute name a rule of data-model reads: the project of 3.1, the sources of
+# 4.1, 4.2, 7 and 9, and the keys 4.4 removes by default. A name outside these reaches only
+# the raw attributes. The model declares a part of them; a name here that it does not
+# declare is refused, never ignored, because a rule reads it.
+CONTRACT_NAMES = frozenset(
+    {
+        # 3.1: the project.
+        "langsmith.trace.session_id",
+        "langsmith.trace.session_name",
+        # 4.1: name, first token, reference example, model and provider, tags, metadata.
+        "langsmith.trace.name",
+        "traceloop.entity.name",
+        "langfuse.trace.name",
+        "langfuse.observation.completion_start_time",
+        "gen_ai.response.time_to_first_chunk",
+        "langsmith.reference_example_id",
+        "orrery.reference_example_id",
+        "gen_ai.response.model",
+        "gen_ai.request.model",
+        "llm.model_name",
+        "langfuse.observation.model.name",
+        "gen_ai.provider.name",
+        "gen_ai.system",
+        "llm.provider",
+        "llm.system",
+        "langsmith.span.tags",
+        "tag.tags",
+        "langfuse.trace.tags",
+        "metadata",
+        "langfuse.observation.metadata",
+        "langfuse.trace.metadata",
+        # 4.1: inputs, outputs and extra.
+        "input.value",
+        "input.mime_type",
+        INPUT_MESSAGES,
+        "gen_ai.system_instructions",
+        "gen_ai.prompt",
+        "langfuse.observation.input",
+        "langfuse.trace.input",
+        "traceloop.entity.input",
+        "gen_ai.tool.call.arguments",
+        "gen_ai.retrieval.query.text",
+        "output.value",
+        "output.mime_type",
+        OUTPUT_MESSAGES,
+        "gen_ai.completion",
+        "gen_ai.retrieval.documents",
+        "langfuse.observation.output",
+        "langfuse.trace.output",
+        "traceloop.entity.output",
+        "gen_ai.tool.call.result",
+        "llm.invocation_parameters",
+        "langfuse.observation.model.parameters",
+        # 4.2: run types.
+        "langsmith.span.kind",
+        "openinference.span.kind",
+        "gen_ai.operation.name",
+        "traceloop.span.kind",
+        "llm.request.type",
+        "langfuse.observation.type",
+        # 7: threads.
+        "session.id",
+        "gen_ai.conversation.id",
+        "langfuse.session.id",
+        # 9: tokens and cost.
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.prompt_tokens",
+        "llm.token_count.prompt",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.completion_tokens",
+        "llm.token_count.completion",
+        "gen_ai.usage.total_tokens",
+        "llm.usage.total_tokens",
+        "llm.token_count.total",
+        "langfuse.observation.usage_details",
+        "llm.cost.prompt",
+        "llm.cost.completion",
+        "llm.cost.total",
+        "langfuse.observation.cost_details",
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.cache_read_input_tokens",
+        "llm.token_count.prompt_details.cache_read",
+        "gen_ai.usage.cache_write.input_tokens",
+        "gen_ai.usage.cache_creation.input_tokens",
+        "gen_ai.usage.cache_creation_input_tokens",
+        "llm.token_count.prompt_details.cache_write",
+        "gen_ai.usage.audio.input_tokens",
+        "gen_ai.usage.audio.output_tokens",
+        "llm.token_count.prompt_details.audio",
+        "llm.token_count.completion_details.audio",
+        "gen_ai.usage.reasoning.output_tokens",
+        "gen_ai.usage.reasoning_tokens",
+        "llm.usage.reasoning_tokens",
+        "llm.token_count.completion_details.reasoning",
+        # 4.2 rule 7 and 9: the producer profiles.
+        *PROFILE_NAMES,
+    }
+)
+# Families a rule reads by prefix: the Vercel AI SDK's (declared as a whole), the request
+# parameters of `extra`, the indexed messages and documents, the metadata maps, and the
+# turn repeat section 9 names in order to read it never.
+CONTRACT_PREFIXES = (
+    "ai.",
+    "gen_ai.request.",
+    "gen_ai.prompt.",
+    "gen_ai.completion.",
+    "llm.input_messages.",
+    "llm.output_messages.",
+    "retrieval.documents.",
+    "langsmith.metadata.",
+    "langfuse.observation.metadata.",
+    "langfuse.trace.metadata.",
+    "traceloop.association.properties.",
+    NEVER_READ_PREFIX,
+)
+
+
+def read_by_contract(key: str) -> bool:
+    """Whether a rule of data-model reads this span attribute, or 4.4 removes it."""
+    return key in CONTRACT_NAMES or key in DEFAULT_REDACTED or key.startswith(CONTRACT_PREFIXES)
 
 
 def double(value: Json) -> Json:

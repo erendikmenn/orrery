@@ -46,23 +46,50 @@ def test_a_patch_gets_the_project_the_sdk_left_null() -> None:
 def test_span_attributes_outside_the_subset_are_listed() -> None:
     span: dict[str, Any] = {
         "attributes": [
-            {"key": "a", "value": {"stringValue": "x"}},
-            {"key": "b", "value": {"intValue": "1"}},
-            {"key": "c", "value": {"doubleValue": 0.5}},
-            {"key": "d", "value": {"boolValue": True}},
+            {"key": "gen_ai.request.model", "value": {"stringValue": "x"}},
+            {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "1"}},
+            {"key": "llm.cost.total", "value": {"doubleValue": 0.5}},
+            {"key": "session.id", "value": {"boolValue": True}},
             {"key": "langsmith.trace.session_id", "value": {"stringValue": "wire-project"}},
         ],
         "status": {},
     }
     narrowed, removed = predict.narrow_span(Operation("span", span), "bridge-project")
     assert [item["key"] for item in narrowed.fields["attributes"]] == [  # type: ignore[index, call-overload, union-attr]
-        "a",
-        "b",
+        "gen_ai.request.model",
+        "gen_ai.usage.input_tokens",
         "langsmith.trace.session_id",
     ]
-    assert "attribute c (doubleValue)" in removed
-    assert "attribute d (boolValue)" in removed
+    assert "attribute llm.cost.total (doubleValue)" in removed
+    assert "attribute session.id (boolValue)" in removed
     assert "span field status" in removed
+
+
+def test_span_attributes_no_rule_reads_are_dropped_and_counted() -> None:
+    """Data-model 4.1 keeps them raw only; a name a rule reads stays for the oracle."""
+    span: dict[str, Any] = {
+        "attributes": [
+            {"key": "gen_ai.response.id", "value": {"stringValue": "call"}},
+            {"key": "gen_ai.agent.name", "value": {"stringValue": "agent"}},
+            {"key": "model", "value": {"stringValue": "m"}},
+            {"key": "gen_ai.provider.name", "value": {"stringValue": "p"}},
+            {"key": "gen_ai.system_instructions", "value": {"stringValue": "[]"}},
+            {"key": "user.email", "value": {"stringValue": "a@example.invalid"}},
+            {"key": "langsmith.trace.session_id", "value": {"stringValue": "wire-project"}},
+        ],
+    }
+    narrowed, removed = predict.narrow_span(Operation("span", span), "bridge-project")
+    assert [item["key"] for item in narrowed.fields["attributes"]] == [  # type: ignore[index, call-overload, union-attr]
+        "gen_ai.provider.name",
+        "gen_ai.system_instructions",
+        "user.email",
+        "langsmith.trace.session_id",
+    ]
+    assert removed == [
+        "attribute gen_ai.response.id (read by no rule)",
+        "attribute gen_ai.agent.name (read by no rule)",
+        "attribute model (read by no rule)",
+    ]
 
 
 def test_narrowing_keeps_a_spans_instrumentation_scope() -> None:
@@ -80,8 +107,11 @@ def test_a_project_outside_the_span_is_declared_as_resolved_by_the_bridge() -> N
     assert "project named outside the span, resolved by the bridge" in removed
 
 
-def delivered(protocol: str, rules: int, row: dict[str, Any]) -> predict.RealChecker:
-    """One recorded send, read back from an archive at this mapping-rules version."""
+def delivered(
+    protocol: str, rules: int, row: dict[str, Any], count: int = 1
+) -> predict.RealChecker:
+    """One recorded send of `count` operations, read back from an archive at this mapping-rules
+    version."""
     stored = envelope(rules)
     instance = checker({})
     instance.unmodeled = predict.Counter()
@@ -90,7 +120,7 @@ def delivered(protocol: str, rules: int, row: dict[str, Any]) -> predict.RealChe
     instance.first_us = instance.last_us = None
     instance.probes = SimpleNamespace(  # type: ignore[assignment]
         archive=lambda *_: SimpleNamespace(
-            envelope=replace(stored, seq_count=1),
+            envelope=replace(stored, seq_count=count),
             protocol=protocol,
             path=row["path"],
             content_encoding=None,
@@ -201,6 +231,106 @@ def test_a_recorded_claude_code_call_reaches_the_oracle_with_its_scope(
     values = delivered("otlp-http-json", 7, claude_call(scope)).predictions[0].event.values
     names = ("run_type", "prompt_tokens", "completion_tokens", "total_tokens")
     assert tuple(values.get(name) for name in names) == expected
+
+
+def adapter_span(span_id: str, parent: str, name: str, attributes: dict[str, Any]) -> Any:
+    """One span with the attribute names `adapters.emit_otel` sends."""
+    project = {"langsmith.trace.session_id": "00000000-0000-4000-8000-000000000002"}
+    values = [
+        {"key": key, "value": {"intValue": str(v)} if isinstance(v, int) else {"stringValue": v}}
+        for key, v in {**project, **attributes}.items()
+    ]
+    return {
+        "traceId": "0" * 31 + "1",
+        "spanId": span_id,
+        **({"parentSpanId": parent} if parent else {}),
+        "name": name,
+        "startTimeUnixNano": "1000000000",
+        "endTimeUnixNano": "2000000000",
+        "attributes": values,
+    }
+
+
+ADAPTER_SPANS = recorded(
+    "/v1/traces",
+    {
+        "resourceSpans": [
+            {
+                "scopeSpans": [
+                    {
+                        "scope": {"name": "orrery_reality"},
+                        "spans": [
+                            adapter_span(
+                                "0" * 15 + "1",
+                                "",
+                                "invoke_agent claude-code",
+                                {
+                                    "gen_ai.operation.name": "invoke_agent",
+                                    "gen_ai.provider.name": "anthropic",
+                                    "gen_ai.request.model": "claude-haiku-5-5",
+                                    "gen_ai.agent.name": "claude-code",
+                                    "gen_ai.conversation.id": "conversation",
+                                    "gen_ai.input.messages": '[{"role":"user","content":"fix"}]',
+                                    "gen_ai.output.messages": '[{"role":"assistant"}]',
+                                },
+                            ),
+                            adapter_span(
+                                "0" * 15 + "2",
+                                "0" * 15 + "1",
+                                "chat claude-haiku-5-5",
+                                {
+                                    "gen_ai.operation.name": "chat",
+                                    "gen_ai.provider.name": "anthropic",
+                                    "gen_ai.request.model": "claude-haiku-5-5",
+                                    "gen_ai.response.model": "claude-haiku-5-5",
+                                    "gen_ai.response.id": "call",
+                                    "gen_ai.usage.input_tokens": 9329,
+                                    "gen_ai.usage.output_tokens": 436,
+                                    "gen_ai.usage.cache_read.input_tokens": 8307,
+                                    "gen_ai.usage.cache_creation.input_tokens": 1016,
+                                    "gen_ai.input.messages": "[]",
+                                    "gen_ai.output.messages": '[{"role":"assistant"}]',
+                                },
+                            ),
+                            adapter_span(
+                                "0" * 15 + "3",
+                                "0" * 15 + "1",
+                                "execute_tool Read",
+                                {
+                                    "gen_ai.operation.name": "execute_tool",
+                                    "gen_ai.tool.name": "Read",
+                                    "gen_ai.tool.call.id": "tool",
+                                    "gen_ai.tool.call.arguments": '{"file_path":"calc.py"}',
+                                    "gen_ai.tool.call.result": "5\n",
+                                },
+                            ),
+                        ],
+                    }
+                ]
+            }
+        ]
+    },
+)
+
+
+def test_the_otel_adapters_spans_reach_the_oracle_without_a_refusal() -> None:
+    """Every name `emit_otel` sends is modelled by the oracle or read by no rule."""
+    instance = delivered("otlp-http-json", 7, ADAPTER_SPANS, 3)
+    values = [prediction.event.values for prediction in instance.predictions]
+    assert [value["run_type"] for value in values] == ["chain", "llm", "tool"]
+    assert values[0]["thread_id"] == "conversation"
+    assert '"ls_agent":"true"' in str(values[0]["extra"])
+    assert values[1]["provider"] == "anthropic"
+    assert values[1]["prompt_tokens"] == 9329
+    assert values[2]["outputs"] == '{"output":5}'
+    assert instance.unmodeled == predict.Counter(
+        {
+            "attribute gen_ai.agent.name (read by no rule)": 1,
+            "attribute gen_ai.response.id (read by no rule)": 1,
+            "attribute gen_ai.tool.name (read by no rule)": 1,
+            "attribute gen_ai.tool.call.id (read by no rule)": 1,
+        }
+    )
 
 
 @pytest.mark.parametrize(

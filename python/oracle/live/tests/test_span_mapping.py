@@ -362,3 +362,34 @@ def test_a_turns_repeat_of_its_calls_is_declared_and_never_read():
     mapping.declare(["codex.turn.token_usage.input_tokens", "span.type", "ttft_ms"])
     assert otel_usage(turn) == {}
     assert mapping.run_type(turn) == "chain"
+
+
+def test_every_declared_name_is_one_a_rule_of_the_contract_reads():
+    assert all(mapping.read_by_contract(name) for name in mapping.DECLARED)
+    for name in (
+        "gen_ai.system_instructions",
+        "gen_ai.request.temperature",
+        "gen_ai.prompt.0.content",
+        "langsmith.metadata.thread_id",
+        "openinference.span.kind",
+        "codex.turn.token_usage.input_tokens",
+        "user.email",
+    ):
+        assert mapping.read_by_contract(name), name
+
+
+def test_names_no_rule_of_the_contract_reads_are_told_apart():
+    """What real exporters send beside the mapped names; data-model 4.1 keeps it raw only."""
+    for name in (
+        "gen_ai.response.id",
+        "gen_ai.response.finish_reasons",
+        "gen_ai.agent.name",
+        "gen_ai.tool.name",
+        "gen_ai.tool.call.id",
+        "model",
+        "thread_id",
+        "user.id",
+        "organization.id",
+        "codex.response.receive_wait_ms",
+    ):
+        assert not mapping.read_by_contract(name), name
