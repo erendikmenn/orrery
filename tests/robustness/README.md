@@ -148,6 +148,58 @@ only this disposable ClickHouse database, migrates a fresh one, replays all
 workspace records and compares the same snapshot. Neither is a million-event
 volume drill. All fixtures are synthetic, with no real BYOK credentials.
 
+## Binary upgrade and restore drills
+
+`scripts/drills.sh` runs every upgrade drill U-01 to U-11 and restore drill B-01 to
+B-09 of RB section 5 with real binaries on the worktree's own lane (the compose
+project and ports of `deploy/.env`), in databases of their own; the restore drills
+recreate that project's containers and volumes. N is this tree's build; N-1 is an
+earlier main commit with another schema (`[drills]` in
+[versions.toml](upgrade/versions.toml)), built with `git archive` into
+`target/compat/<sha>`. No provider key reaches any process; credential paths call a
+loopback stub that keeps only a hash of the header it receives.
+
+```sh
+scripts/drills.sh U-01 --previous ee548559 --out /home/dev/.orrery/evidence/<lane>
+scripts/drills.sh U-05 --previous 1dc63e75 --rolling-seconds 1800
+scripts/drills.sh B-03 --events 100000
+```
+
+Each run writes `manifest.json` (checks, verdict, timings, cleanup), the API
+snapshots it compared and every process log. The corpus is written by real
+producers: the pinned LangSmith SDK (trees with usage, manual runs, a payload over
+the offload limit, attachments, feedback, datasets with versions and tags, and
+`evaluate()` with a code evaluator), the three OpenTelemetry exporters, orrery's
+API and a slice of `orrery-loadgen`. A snapshot reads every project, run, trace,
+feedback, dataset, example, version, experiment, queue and credential through
+`/api/v1` and the LangSmith routes. A field only the newer binary reads is an
+addition; a lost field or a changed value fails the drill, except the documented
+changes `snapshot.documented` names (quantiles rounded to 1 µs, D18 G4; a page
+cursor's token version). Store rows are compared on the columns both sides have.
+
+| Drill | What it does |
+| --- | --- |
+| U-01 | N-1 writes the corpus, N starts on its stores (migrating) and reads it back |
+| U-02 | as U-01, then N writes more, and a replay of both archive generations into fresh tables equals live |
+| U-03 | as U-01 with ClickHouse merges stopped: old parts stay unmerged and read like a fresh rebuild |
+| U-04 | N rebuilds the trace store from the archive N-1 wrote; reads equal N-1's live reads |
+| U-05 | schema N, then N-1 ingest with N api and worker, and N ingest with an N-1 api, under load for `--rolling-seconds`; page cursors cross versions |
+| U-06 | N-1's migrate and default start refuse schema N; nothing changes |
+| U-07 | N's migrate killed inside each pending Postgres migration (held at its recording step), and at random instants; the rerun completes to the fresh schema |
+| U-08 | Postgres 18.4 to 18.6, ClickHouse 26.8 to 26.9, SeaweedFS 4.48 to 4.53 with data in place (`--integration` adds the ignored Rust suite on them) |
+| U-09 | the store client crates and toolchain that differ between N-1 and N |
+| U-10 | worker N-1 under server N and worker N under server N-1: code rule jobs, a credential check through the worker, and a job of a kind neither knows stays queued |
+| U-11 | 2, 3 and 4 processes start together on empty stores: one organization, workspace, project and key, each migration recorded once |
+| B-01 | quiesced dump of all three stores, restore onto fresh containers, RTO per store |
+| B-02 | live backups (Postgres, ClickHouse, then blobs) under load, restore, replay into fresh tables |
+| B-03 | the trace store rebuilt from the archive alone at `--events` creates |
+| B-04 | Postgres restored from before the newest writes; the archive replayed (data model 8.4: replay creates no project) |
+| B-05 | Postgres point-in-time recovery from a base backup and WAL archive |
+| B-06 | an S3 blob root copied into a `file://` root and back |
+| B-07 | a restored metadata store under the same, a rotated and a wrong master key |
+| B-08 | a backup from before a shred, restored: the shred is applied again (D17) |
+| B-09 | seven incremental ClickHouse backups, the last one restored |
+
 ## Load comparison
 
 ```sh
