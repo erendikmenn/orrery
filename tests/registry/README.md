@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,650** runner-discovered cases in
-the root test suites: 1,605 Rust, 5,015 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,651** runner-discovered cases in
+the root test suites: 1,606 Rust, 5,015 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,884 tests and retains 4,766 with empty mappings. The UI's browser
+body review maps 3,885 tests and retains 4,766 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -333,6 +333,8 @@ integration cases expect rules 9.
 The live oracle then reads OTLP rules 9: the real-traffic case of a reviewed version
 moves from 8 to 9 and the unread one from 7 to 8, and three real-traffic cases deliver at
 rules 9 with their assertions otherwise unchanged.
+Scanning rules concurrently in a scheduler tick adds one integration case mapped to
+EVL-019: a held rule of one workspace no longer keeps another workspace's rule waiting.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

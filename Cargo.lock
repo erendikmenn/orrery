@@ -2033,6 +2033,7 @@ name = "orrery-eval"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "orrery-core",
  "orrery-meta",
  "orrery-queue",

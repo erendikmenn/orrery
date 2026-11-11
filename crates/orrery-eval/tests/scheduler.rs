@@ -1386,6 +1386,123 @@ async fn break_rule(f: &Fixture, rule: RuleId) {
         .unwrap();
 }
 
+/// Scans of different rules do not wait for each other (the volume lane's
+/// late settle passes: with 16 active rules and a loaded store a tick took up
+/// to 8 s, so a late-visible run was evaluated 128 s after it arrived). Here
+/// the rule of one workspace is held, as a slow scan would hold it, and the
+/// rule of another workspace is still scanned in the same tick.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_slow_rule_does_not_hold_another_workspaces_rule_in_a_tick() {
+    let f = Fixture::new().await;
+    // The other workspace, with its own project, evaluator and rule.
+    let name = format!("ws-{}", uuid::Uuid::now_v7().simple());
+    let org = f.meta().organizations().create(&name).await.unwrap();
+    let workspace = f.meta().workspaces().create(org.id, &name).await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope = workspace.scope();
+    let project = f
+        .meta()
+        .projects()
+        .create(&scope, NewProject::named("p"))
+        .await
+        .unwrap()
+        .id;
+    let config: EvaluatorConfig = serde_json::from_value(json!({"kind": "code", "config": {
+        "source": "def evaluate(run, example):\n    return {'score': 1}\n"}}))
+    .unwrap();
+    let evaluator = f
+        .meta()
+        .evaluators()
+        .create(
+            &scope,
+            &EvaluatorWrite {
+                name: "e".to_owned(),
+                description: None,
+                config,
+                provider_credential_id: None,
+                feedback_keys: vec!["k".to_owned()],
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let other = f
+        .meta()
+        .evaluator_rules()
+        .create(
+            &scope,
+            &RuleWrite {
+                name: "r".to_owned(),
+                evaluator_id: evaluator,
+                enabled: true,
+                target: RuleTarget::Project(project),
+                filter: None,
+                sampling_rate: 1.0,
+                grace_seconds: 0,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    // The least recently scanned rule comes first: `other` is scanned once, so
+    // `held`, never scanned, comes first in the next tick.
+    let base = Timestamp::now();
+    let clock = Arc::new(ControlledClock::new(base));
+    let scheduler = Arc::new(f.scheduler(quick()).with_clock(clock.clone()));
+    assert_eq!(scheduler.tick().await.unwrap().rules, 1);
+    let held = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let received = base.saturating_add_micros(5_000_000);
+    let (run, row) = ended(f.scope, f.project, received);
+    f.write(vec![row]).await;
+    let (other_run, other_row) = ended(scope, project, received);
+    f.ch.storage
+        .write(WriteBatch::of_events(scope, vec![other_row]))
+        .await
+        .unwrap();
+    clock.set(base.saturating_add_micros(6_000_000));
+    let mut lock = f.meta().pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM evaluator_rules WHERE id = $1 FOR UPDATE")
+        .bind(held.as_uuid())
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let tick = tokio::spawn({
+        let scheduler = Arc::clone(&scheduler);
+        async move { scheduler.tick().await }
+    });
+    let filter = JobFilter {
+        rule_id: Some(other),
+        ..JobFilter::default()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let jobs = loop {
+        let page = f.queue.list(&scope, &filter, 10, None).await.unwrap();
+        if !page.items.is_empty() {
+            break page.items;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held rule's scan kept the other workspace's rule waiting"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0].payload["run"]["id"].as_str(),
+        Some(other_run.to_string().as_str())
+    );
+    assert!(f.jobs(held).await.is_empty());
+    lock.rollback().await.unwrap();
+    let report = tick.await.unwrap().unwrap();
+    assert_eq!(
+        (report.rules, report.failed, report.jobs_enqueued),
+        (2, 0, 2)
+    );
+    assert_eq!(f.evaluated(held).await, HashSet::from([run]));
+    f.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn a_tick_counts_its_runs_and_goes_on_past_a_failing_rule() {
