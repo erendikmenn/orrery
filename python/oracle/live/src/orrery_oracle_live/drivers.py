@@ -53,6 +53,9 @@ def wire_json(value: Json) -> bytes:
 class Operation:
     kind: Literal["post", "patch", "span"]
     fields: dict[str, Json]
+    # A span's instrumentation scope name, which data-model 4.2 rule 7 reads; empty
+    # when the request names none, and for LangSmith operations.
+    scope: str = ""
 
 
 @dataclass(frozen=True)
@@ -100,14 +103,14 @@ class Request:
                 message_pb = ExportTraceServiceRequest.FromString(body)
                 # OTLP JSON uses hex IDs; protobuf JSON normally uses base64 bytes.
                 value = object_json(loads(json.dumps(MessageToDict(message_pb))))
-                spans = _spans(value)
-                for span in spans:
+                scoped = _scoped_spans(value)
+                for _, span in scoped:
                     for key in ("traceId", "spanId", "parentSpanId"):
                         if isinstance(span.get(key), str):
                             span[key] = base64.b64decode(str(span[key])).hex()
             else:
-                spans = _spans(object_json(loads(body)))
-            return [Operation("span", span) for span in spans]
+                scoped = _scoped_spans(object_json(loads(body)))
+            return [Operation("span", span, scope) for scope, span in scoped]
         if self.protocol == "langsmith-batch":
             batch = object_json(loads(body))
             result: list[Operation] = []
@@ -125,7 +128,12 @@ class Request:
 
 
 def _spans(value: dict[str, Json]) -> list[dict[str, Json]]:
-    result: list[dict[str, Json]] = []
+    return [span for _, span in _scoped_spans(value)]
+
+
+def _scoped_spans(value: dict[str, Json]) -> list[tuple[str, dict[str, Json]]]:
+    """Each span with the name of its instrumentation scope ("" when it has none)."""
+    result: list[tuple[str, dict[str, Json]]] = []
     resources = value.get("resourceSpans", [])
     if not isinstance(resources, list):
         raise ValueError("resourceSpans must be an array")
@@ -137,7 +145,9 @@ def _spans(value: dict[str, Json]) -> list[dict[str, Json]]:
             spans = object_json(scope).get("spans", [])
             if not isinstance(spans, list):
                 raise ValueError("spans must be an array")
-            result.extend(object_json(span) for span in spans)
+            named = object_json(scope).get("scope", {})
+            name = object_json(named).get("name", "") if named else ""
+            result.extend((str(name), object_json(span)) for span in spans)
     return result
 
 

@@ -166,3 +166,119 @@ def test_ai_usage_tokens_are_the_last_input_source_of_an_embedding_only():
     assert ranked["prompt_tokens"] == 8
     fallback = {**attributes, "langfuse.observation.usage_details": '{"input":7}'}
     assert otel_usage(fallback, embedding=True)["prompt_tokens"] == 3
+
+
+# Data-model 4.2 rule 7 and section 9, mapping rules 7: the producer profiles.
+CLAUDE_SCOPE = "com.anthropic.claude_code.tracing"
+
+
+def claude_call(**changes):
+    attributes = {
+        "span.type": "llm_request",
+        "input_tokens": 4,
+        "cache_read_tokens": 3_484,
+        "cache_creation_tokens": 9_325,
+        "output_tokens": 300,
+    }
+    attributes.update(changes)
+    return {key: value for key, value in attributes.items() if value is not None}
+
+
+def test_rule_seven_makes_a_producer_row_that_no_earlier_rule_typed_a_model_call():
+    assert mapping.run_type(claude_call(), CLAUDE_SCOPE) == "llm"
+    assert mapping.run_type({"codex.usage.total_tokens": 17_912}) == "llm"
+    assert mapping.run_type({"codex.usage.total_tokens": 0}) == "llm"
+    # `span.type` is a generic name: the row needs Claude Code's scope too.
+    for scope in ("", "claude_code", "com.example.tracing"):
+        assert mapping.run_type(claude_call(), scope) == "chain"
+    assert mapping.run_type({"span.type": "tool"}, CLAUDE_SCOPE) == "chain"
+    # "Holds a count" is section 9's count.
+    for not_a_count in (-1, "17912", 1.5, True):
+        assert mapping.run_type({"codex.usage.total_tokens": not_a_count}) == "chain"
+    # Earlier rules win, an `ai.operationId` that rule 6 answers with `chain` too.
+    tool = {**claude_call(), "gen_ai.operation.name": "execute_tool"}
+    assert mapping.run_type(tool, CLAUDE_SCOPE) == "tool"
+    wrapper = {"codex.usage.total_tokens": 9, "ai.operationId": "ai.generateText"}
+    assert mapping.run_type(wrapper) == "chain"
+
+
+def test_usage_or_a_model_alone_never_makes_a_model_call():
+    wrapper = {
+        "gen_ai.usage.input_tokens": 208,
+        "gen_ai.usage.output_tokens": 31,
+        "gen_ai.request.model": "gpt-4o-mini",
+        "gen_ai.system": "openai",
+    }
+    assert mapping.run_type(wrapper) == "chain"
+    assert mapping.run_type(wrapper, CLAUDE_SCOPE) == "chain"
+
+
+def test_claude_input_is_the_sum_of_its_three_counts_only_when_each_is_one():
+    assert otel_usage(claude_call(), producer="claude_code") == {
+        "prompt_tokens": 12_813,
+        "completion_tokens": 300,
+        "total_tokens": 13_113,
+        "usage_details": {
+            "input_tokens": 12_813,
+            "output_tokens": 300,
+            "total_tokens": 13_113,
+            "input_token_details": {"cache_read": 3_484, "cache_creation": 9_325},
+        },
+    }
+    # The producer sends a cache count of 0 as 0: zero is a count.
+    assert (
+        otel_usage(claude_call(cache_read_tokens=0), producer="claude_code")["prompt_tokens"]
+        == 9_329
+    )
+    # An absent or invalid part leaves the input unknown, and the valid counts remain.
+    for part, value in (
+        ("input_tokens", None),
+        ("cache_read_tokens", -1),
+        ("cache_creation_tokens", "9325"),
+    ):
+        usage = otel_usage(claude_call(**{part: value}), producer="claude_code")
+        assert "prompt_tokens" not in usage
+        assert "total_tokens" not in usage
+        assert usage["completion_tokens"] == 300
+        details = usage["usage_details"]["input_token_details"]
+        assert part == "cache_read_tokens" or details["cache_read"] == 3_484
+        assert part == "cache_creation_tokens" or details["cache_creation"] == 9_325
+    # A sum past 2^64-1 is absent too.
+    huge = claude_call(input_tokens=2**63, cache_read_tokens=2**63, cache_creation_tokens=1)
+    assert "prompt_tokens" not in otel_usage(huge, producer="claude_code")
+    # The names above rank first, and without a producer the names read nothing.
+    standard = claude_call(**{"gen_ai.usage.input_tokens": 7})
+    assert otel_usage(standard, producer="claude_code")["prompt_tokens"] == 7
+    assert otel_usage(claude_call()) == {}
+
+
+def test_codex_reads_its_reasoning_detail_after_the_standard_names():
+    attributes = {
+        "gen_ai.usage.input_tokens": 18_106,
+        "gen_ai.usage.output_tokens": 129,
+        "codex.usage.reasoning_output_tokens": 108,
+        "codex.usage.total_tokens": 18_235,
+    }
+    usage = otel_usage(attributes, producer="codex")
+    assert usage["usage_details"]["output_token_details"] == {"reasoning": 108}
+    assert usage["total_tokens"] == 18_106 + 129
+    standard = {**attributes, "gen_ai.usage.reasoning.output_tokens": 5}
+    assert otel_usage(standard, producer="codex")["usage_details"]["output_token_details"] == {
+        "reasoning": 5
+    }
+    assert "output_token_details" not in otel_usage(attributes)["usage_details"]
+
+
+def test_claude_first_token_time_is_the_start_plus_ttft_ms_ranked_last():
+    call = claude_call(ttft_ms=662)
+    assert mapping.first_token_time(call, 1_000, CLAUDE_SCOPE) == 663_000
+    assert mapping.first_token_time(call, 1_000) is None
+    seconds = {**call, "gen_ai.response.time_to_first_chunk": 0.5}
+    assert mapping.first_token_time(seconds, 1_000, CLAUDE_SCOPE) == 501_000
+
+
+def test_a_turns_repeat_of_its_calls_is_declared_and_never_read():
+    turn = {"codex.turn.token_usage.input_tokens": 53_840, "model": "gpt-6-luna"}
+    mapping.declare(["codex.turn.token_usage.input_tokens", "span.type", "ttft_ms"])
+    assert otel_usage(turn) == {}
+    assert mapping.run_type(turn) == "chain"

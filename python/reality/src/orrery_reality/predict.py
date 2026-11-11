@@ -146,7 +146,7 @@ def narrow_span(op: Operation, project_id: str) -> tuple[Operation, list[str]]:
         removed.append("project named outside the span, resolved by the bridge")
     fields["attributes"] = kept
     removed += [f"span field {key}" for key in fields if key in ("events", "links", "status")]
-    return Operation("span", fields), removed
+    return Operation("span", fields, op.scope), removed
 
 
 def field_of(pointer: str) -> str:

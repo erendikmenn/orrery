@@ -305,7 +305,8 @@ For OTLP spans the first rule that applies wins:
    `ai.embed.doEmbed`, `ai.embedMany.doEmbed` → `embedding`; `ai.toolCall` →
    `tool`. The operations around them (`ai.generateText` and so on) repeat
    their calls' usage as `ai.usage.*` and stay `chain`, so they count nothing
-   twice.
+   twice. This rule types every span with an `ai.operationId`: any other
+   operation is `chain` here, before rule 7.
 7. A producer profile (mapping rules 7 on): a span that no earlier rule typed
    and that matches a row below is `llm`.
 
