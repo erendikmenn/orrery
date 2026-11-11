@@ -740,18 +740,32 @@ fn model_and_provider(
 }
 
 /// The span's usage. An embedding of the Vercel AI SDK reports its tokens,
-/// all of them input, in an attribute of its own; a producer profile's counts
-/// rank after every other source.
+/// all of them input, in an attribute of its own, which ranks after the other
+/// input counts (data-model 9; mapping rules 9 on, the live oracle's P3: rules
+/// 8 and earlier read it in place of `gen_ai.usage.input_tokens`, ahead of
+/// `gen_ai.usage.prompt_tokens` and `llm.token_count.prompt`); a producer
+/// profile's counts rank after every other source.
 fn span_usage(
     attributes: &Attributes,
     ai_sdk_embedding: bool,
     profile: &ProfileCounts,
 ) -> ExtractedUsage {
+    let ranked = crate::json::mapping_rules() >= super::RANKED_EMBEDDING_TOKENS_RULES;
     usage_from_otel_profiled(
         |name| match name {
-            "gen_ai.usage.input_tokens" if ai_sdk_embedding => attributes
+            "gen_ai.usage.input_tokens" if ai_sdk_embedding && !ranked => attributes
                 .get(name)
                 .or_else(|| attributes.get("ai.usage.tokens")),
+            // The last named input source: when it holds no count, the
+            // embedding's own attribute stands in for it.
+            "llm.token_count.prompt" if ai_sdk_embedding && ranked => {
+                let own = attributes.get(name);
+                if crate::json::count_policy().otel(own).is_some() {
+                    own
+                } else {
+                    attributes.get("ai.usage.tokens")
+                }
+            }
             _ => attributes.get(name),
         },
         crate::json::count_policy(),
@@ -1429,7 +1443,7 @@ mod tests {
             ("gen_ai.response.time_to_first_chunk", json!(0), 0, 0),
         ];
         for (name, value, decimal, binary) in cases {
-            assert_eq!(super::super::MAPPING_RULES, 8);
+            assert_eq!(super::super::DECIMAL_DELAY_RULES, 8);
             assert_eq!(
                 delay(&[(name, value.clone())]),
                 Some(decimal),
@@ -1500,5 +1514,35 @@ mod tests {
             tokens(&[("gen_ai.operation.name", json!("embeddings")), total]),
             None
         );
+    }
+
+    /// P3 of the live oracle: data-model 9 lists `gen_ai.usage.input_tokens`,
+    /// `gen_ai.usage.prompt_tokens`, `llm.token_count.prompt`, then an
+    /// embedding's `ai.usage.tokens`. Rules 8 and earlier read the last one in
+    /// place of the first; a record of those rules replays that way.
+    #[test]
+    fn an_ai_sdk_embeddings_own_tokens_rank_last_from_rules_9() {
+        let tokens = |pairs: &[(&str, Json)]| one(span(pairs)).unwrap().fields.tokens.prompt_tokens;
+        let embedding = ("ai.operationId", json!("ai.embed.doEmbed"));
+        let own = ("ai.usage.tokens", json!(3.0));
+        let cases = [
+            ("gen_ai.usage.prompt_tokens", json!(12), Some(12), Some(3)),
+            ("llm.token_count.prompt", json!(14), Some(14), Some(3)),
+            ("gen_ai.usage.input_tokens", json!(9), Some(9), Some(9)),
+            // A source without a count is passed over, to the embedding's own.
+            ("llm.token_count.prompt", json!("many"), Some(3), Some(3)),
+            ("gen_ai.usage.prompt_tokens", json!(-1), Some(3), Some(3)),
+        ];
+        assert_eq!(super::super::MAPPING_RULES, 9);
+        for (name, value, current, recorded) in cases {
+            let pairs = [embedding.clone(), own.clone(), (name, value.clone())];
+            assert_eq!(tokens(&pairs), current, "{name} {value}");
+            assert_eq!(
+                crate::json::with_mapping_rules(8, || tokens(&pairs)),
+                recorded,
+                "{name} {value} under rules 8"
+            );
+        }
+        assert_eq!(tokens(&[embedding, own]), Some(3));
     }
 }

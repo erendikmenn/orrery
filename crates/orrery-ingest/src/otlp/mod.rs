@@ -34,8 +34,10 @@ pub mod value;
 /// mapping (ADR 0034), so a binary older than it skips the record rather
 /// than restore their values on replay. Version 7 adds the producer profiles
 /// ([`profile`], ADR 0037). Version 8 reads a first-chunk delay as the
-/// decimal number it spells ([`normalize::delay_micros`]).
-pub const MAPPING_RULES: u32 = 8;
+/// decimal number it spells ([`normalize::delay_micros`]). Version 9 ranks an
+/// AI SDK embedding's `ai.usage.tokens` after every other input count, as
+/// data-model 9 lists them.
+pub const MAPPING_RULES: u32 = 9;
 
 /// The first version of the mapping rules that reads the Vercel AI SDK's
 /// `ai.*` attributes.
@@ -52,6 +54,10 @@ pub(crate) const PRODUCER_PROFILE_RULES: u32 = 7;
 /// The first version of the mapping rules that reads a first-chunk delay in
 /// decimal, so a whole number of microseconds is never a microsecond short.
 pub(crate) const DECIMAL_DELAY_RULES: u32 = 8;
+
+/// The first version of the mapping rules that reads an AI SDK embedding's
+/// `ai.usage.tokens` only when no other input count is given.
+pub(crate) const RANKED_EMBEDDING_TOKENS_RULES: u32 = 9;
 
 /// How an OTLP/HTTP body is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

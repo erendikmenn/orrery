@@ -116,7 +116,7 @@ async fn a_records_version_decides_whether_a_native_call_is_a_model_run() {
         records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
     }
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].envelope.mapping_rules, 8);
+    assert_eq!(records[0].envelope.mapping_rules, 9);
     let model_run = h.run(run_id(trace_bytes, call)).await.unwrap();
     assert_eq!(model_run.summary.run_type.unwrap().as_str(), "llm");
     assert_eq!(model_run.summary.tokens.prompt_tokens, Some(12_813));

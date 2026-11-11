@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,649** runner-discovered cases in
-the root test suites: 1,604 Rust, 5,015 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,650** runner-discovered cases in
+the root test suites: 1,605 Rust, 5,015 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,883 tests and retains 4,766 with empty mappings. The UI's browser
+body review maps 3,884 tests and retains 4,766 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -327,6 +327,9 @@ turns RL-002's strict expected failure in `python/reality` into a passing regres
 The live oracle then reads OTLP rules 8: the real-traffic case of a reviewed version
 moves from 7 to 8 and the unread one from 8 to 7, and three real-traffic cases deliver at
 rules 8 with their assertions otherwise unchanged.
+The fix of P3 (OTLP mapping rules 9: an AI SDK embedding's `ai.usage.tokens` ranks after
+the other input counts) adds one Rust unit case mapped to OTLP-037, and the two
+integration cases expect rules 9.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
