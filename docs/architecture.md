@@ -340,6 +340,10 @@ Commands are subcommands next to the server flags, which are global and may
 come before or after them:
 
 - `orrery migrate` applies the ClickHouse and Postgres migrations and exits.
+  Startup migration and this command take a Postgres advisory lock of the
+  deployment first, so processes started together migrate one at a time and
+  each ClickHouse migration is applied and recorded once (ClickHouse has no
+  locks of its own; AC CFG-019).
 - `orrery admin create-organization --name <name>`,
   `orrery admin create-workspace [--organization <id>] --name <name>` (the
   default organization when omitted) and

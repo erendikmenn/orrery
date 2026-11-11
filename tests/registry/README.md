@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,650** runner-discovered cases in
-the root test suites: 1,605 Rust, 5,015 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,651** runner-discovered cases in
+the root test suites: 1,606 Rust, 5,015 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,885 tests and retains 4,765 with empty mappings. The UI's browser
+body review maps 3,886 tests and retains 4,765 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -323,6 +323,8 @@ The compat lane's upgrade fix adds three Postgres cases: a database that records
 rule-tie migration under its number before the renumbering upgrades to the fresh
 schema (CFG-011, CFG-012), other SQL under that number is still refused (CFG-011),
 and concurrent upgrades record each version once (CFG-011).
+Its first-start fix adds one: processes that migrate empty stores together record
+each ClickHouse and Postgres migration once (CFG-019, CFG-011).
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

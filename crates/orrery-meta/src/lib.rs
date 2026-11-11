@@ -158,6 +158,45 @@ pub async fn connect(config: &PostgresConfig) -> Result<PgPool, MetaError> {
     Ok(pool)
 }
 
+/// The session-level advisory lock that lets one process of a deployment
+/// migrate its stores at a time. ClickHouse has neither transactions nor
+/// locks, so processes that started together each applied and recorded its
+/// migrations (AC CFG-019); sqlx's own lock covers only the Postgres sequence.
+const SCHEMA_LOCK: i64 = 0x6f72_7265_7279_0001;
+
+/// A Postgres session holding the schema migration lock. Releasing it, or
+/// dropping it (the session closes), lets the next process migrate.
+#[derive(Debug)]
+pub struct SchemaLock(sqlx::PgConnection);
+
+/// Waits for the schema migration lock of the deployment `config` names,
+/// on a session of its own (no pool connection is held).
+pub async fn lock_schema(config: &PostgresConfig) -> Result<SchemaLock, MetaError> {
+    use sqlx::Connection as _;
+
+    let url = config.url.expose();
+    if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+        return Err(MetaError::InvalidUrl);
+    }
+    let options = PgConnectOptions::from_str(url).map_err(|_| MetaError::InvalidUrl)?;
+    let mut session = sqlx::PgConnection::connect_with(&options).await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(SCHEMA_LOCK)
+        .execute(&mut session)
+        .await?;
+    Ok(SchemaLock(session))
+}
+
+impl SchemaLock {
+    /// Releases the lock by closing its session.
+    pub async fn release(self) -> Result<(), MetaError> {
+        use sqlx::Connection as _;
+
+        self.0.close().await?;
+        Ok(())
+    }
+}
+
 /// Migrations a database may record under an earlier version: `(recorded,
 /// current)`. The merge of the decisions campaign (5f27573e) moved main's
 /// migration 25, which scans a rule's ties again, to 37, behind the

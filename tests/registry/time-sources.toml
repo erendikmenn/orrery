@@ -1165,14 +1165,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 184, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 185, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 187, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 218, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 242, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 247, code = "stop_timeout," },
-  { function = "stopped", line = 317, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 442, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 200, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 201, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 203, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 234, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 258, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 263, code = "stop_timeout," },
+  { function = "stopped", line = 333, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 458, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]

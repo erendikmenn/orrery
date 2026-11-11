@@ -138,19 +138,32 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 
 /// Applies the ClickHouse and Postgres migrations.
 pub async fn migrate(config: &Config) -> anyhow::Result<()> {
+    migrate_stores(&config.clickhouse, &config.postgres).await
+}
+
+/// Applies the ClickHouse and Postgres migrations of one deployment, one
+/// process at a time: processes that start together on empty stores wait for
+/// the deployment's schema lock, and the later ones find the schema current.
+pub async fn migrate_stores(
+    clickhouse: &orrery_storage::ClickHouseConfig,
+    postgres: &orrery_meta::PostgresConfig,
+) -> anyhow::Result<()> {
+    let lock = orrery_meta::lock_schema(postgres)
+        .await
+        .context("cannot connect to Postgres")?;
     let storage =
-        ClickHouseStorage::new(config.clickhouse.clone()).context("invalid ClickHouse settings")?;
+        ClickHouseStorage::new(clickhouse.clone()).context("invalid ClickHouse settings")?;
     let report = storage.migrate().await;
     storage.shutdown().await;
     let report = report.context("ClickHouse migration failed")?;
     tracing::info!(
         applied = ?report.applied,
         already_applied = report.already_applied.len(),
-        database = %config.clickhouse.database,
+        database = %clickhouse.database,
         "ClickHouse schema is current"
     );
 
-    let pool = orrery_meta::connect(&config.postgres)
+    let pool = orrery_meta::connect(postgres)
         .await
         .context("cannot connect to Postgres")?;
     let result = orrery_meta::migrate(&pool)
@@ -159,6 +172,9 @@ pub async fn migrate(config: &Config) -> anyhow::Result<()> {
     pool.close().await;
     result?;
     tracing::info!("Postgres schema is current");
+    lock.release()
+        .await
+        .context("cannot release the schema migration lock")?;
     Ok(())
 }
 
