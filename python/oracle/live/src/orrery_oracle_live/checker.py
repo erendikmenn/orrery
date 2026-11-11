@@ -5,6 +5,7 @@ at acknowledgement. A missing value is a boundary failure, not tolerated lag.
 """
 
 import re
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -76,7 +77,12 @@ class Checker:
         policy: Policy = DEFAULT_POLICY,
         revision: str = "unspecified",
     ) -> None:
-        self.driver, self.probes, self.directory, self.seed = driver, probes, directory, seed
+        self.driver, self.probes, self.directory, self.seed = (
+            driver,
+            probes,
+            directory,
+            seed,
+        )
         self.policy = policy
         self.revision = revision
         self.merge_policy = MergePolicy(has_start=policy.has_start)
@@ -88,6 +94,8 @@ class Checker:
         self.failures: dict[str, list[Json]] = {}
         # Price rows in force (data-model 9): the lockstep fills it; empty prices nothing.
         self.prices: list[Price] = []
+        # The IO 10.3 corners each exchange reached, from the model's own state.
+        self.corners: Counter[str] = Counter()
 
     def check(self, layer: int, expected: Json, observed: Json, note: str) -> None:
         self.checks.append(compare(layer, expected, observed, note=note))
@@ -159,7 +167,12 @@ class Checker:
                 "C1/C2/O9 archive",
             )
         except (ValueError, OSError) as error:
-            self.check(2, "one valid matching archive and envelope", str(error), "C1/C2/O9 archive")
+            self.check(
+                2,
+                "one valid matching archive and envelope",
+                str(error),
+                "C1/C2/O9 archive",
+            )
             return self.finish(answer, workspace)
         if envelope.mapping_rules != reviewed_rules(request.protocol):
             return self.finish(answer, workspace)
@@ -170,11 +183,16 @@ class Checker:
                 self.prices,
             )
             touched.add((workspace, str(prediction.event.identity.trace_id)))
+            self.corner(prediction, duplicate[index], request.protocol)
             if not duplicate[index]:
                 self.predictions.append(prediction)
         expected_request: list[Json] = sorted(
             [
-                {"event_id": str(p.event.event_id), "workspace_id": workspace, "seq": p.event.seq}
+                {
+                    "event_id": str(p.event.event_id),
+                    "workspace_id": workspace,
+                    "seq": p.event.seq,
+                }
                 for p in self.predictions
                 if p.event.request_id == envelope.request_id
             ],
@@ -193,6 +211,49 @@ class Checker:
             self.trace(ws, trace)
         return self.finish(answer, workspace)
 
+    def corner(self, prediction: Prediction, duplicate: bool, protocol: str) -> None:
+        """Count the IO 10.3 corner an operation reaches, from the predictions so far."""
+        event = prediction.event
+        corners = self.corners
+        if duplicate:
+            corners["dup-create-409" if protocol == "langsmith-run" else "dup-create-dropped"] += 1
+            return
+        same = [p.event for p in self.predictions if p.event.identity == event.identity]
+        ends = [e for e in same if e.kind == "end"]
+        if event.kind == "end" and not any(e.kind == "start" for e in same) and not ends:
+            corners["end-before-start"] += 1
+        if event.kind == "update" and ends:
+            corners["update-after-end"] += 1
+        if event.kind == "end" and ends:
+            end = event.values.get("end_time")
+            last = ends[-1].values.get("end_time")
+            if isinstance(end, int) and isinstance(last, int) and end != last:
+                corners["second-end-" + ("earlier" if end < last else "later")] += 1
+        if event.event_us == event.received_us + 300_000_000:
+            corners["clamp-active"] += 1
+        if any(e.event_us == event.event_us and e.kind != event.kind for e in same):
+            corners["tie-by-phase"] += 1
+        if any(
+            e.event_us == event.event_us and e.kind == event.kind and e.values != event.values
+            for e in same
+        ):
+            corners["tie-by-seq"] += 1
+        parent = event.values.get("parent_run_id")
+        if isinstance(parent, str) and not any(
+            str(p.event.identity.run_id) == parent for p in self.predictions
+        ):
+            corners["orphan-child"] += 1
+        for field, payload in prediction.payloads.items():
+            if payload.pointer:
+                corners["offloaded-" + field] += 1
+            text = payload.full_bytes
+            if b"\\u0000" in text:
+                corners["nul"] += 1
+            if b"\\ud800" in text or b"\xef\xbf\xbd" in text:
+                corners["lone-surrogate"] += 1
+        if any(event.values.get(name) is not None for name in ("prompt_cost", "total_cost")):
+            corners["costed"] += 1
+
     def finish(self, answer: Answer, workspace: str, suffix: str = "") -> set[str]:
         failures = {signature(check) for check in self.checks if check.status == "fail"}
         for key in failures:
@@ -205,7 +266,11 @@ class Checker:
                         "observation",
                         answer.req,
                         1,
-                        {"layer": f"L{check.layer}", "status": check.status, "note": check.note},
+                        {
+                            "layer": f"L{check.layer}",
+                            "status": check.status,
+                            "note": check.note,
+                        },
                     )
                     for check in self.checks
                 )
@@ -276,7 +341,10 @@ class Checker:
                         actual = self.probes.blob(str(payload.pointer))
                         # Digest equality is exact even when JSON spelling is a G1 gap.
                         self.check(
-                            4, payload.full_bytes.decode(), actual.decode(), "C7 blob " + field
+                            4,
+                            payload.full_bytes.decode(),
+                            actual.decode(),
+                            "C7 blob " + field,
                         )
                     except (ValueError, OSError) as error:
                         self.check(4, "valid predicted blob", str(error), "C7 blob " + field)
@@ -319,7 +387,11 @@ class Checker:
                 key: value
                 for key, value in own.items()
                 if key
-                not in {*PAYLOAD_FIELDS, *(key + "_ref" for key in PAYLOAD_FIELDS), *JSON_FIELDS}
+                not in {
+                    *PAYLOAD_FIELDS,
+                    *(key + "_ref" for key in PAYLOAD_FIELDS),
+                    *JSON_FIELDS,
+                }
             }
             for field in ("inputs", "outputs", "error"):
                 value = own.get(field)
@@ -475,10 +547,16 @@ class Checker:
                 "status": run.derived["status"],
             }
             self.check(
-                8, exp, project(observed.get(str(run.identity.run_id), {}), exp), "D1 trace node"
+                8,
+                exp,
+                project(observed.get(str(run.identity.run_id), {}), exp),
+                "D1 trace node",
             )
         self.check(
-            8, cast(Json, sorted(expected_ids)), cast(Json, sorted(observed)), "D1 placeholders"
+            8,
+            cast(Json, sorted(expected_ids)),
+            cast(Json, sorted(observed)),
+            "D1 placeholders",
         )
         order: list[Json] = (
             [object_json(item).get("dotted_order") for item in items]
@@ -528,7 +606,10 @@ class Checker:
                     str(run.identity.run_id)
                     for run in sorted(
                         runs,
-                        key=lambda run: (run.identity.start_us, run.identity.run_id.bytes),
+                        key=lambda run: (
+                            run.identity.start_us,
+                            run.identity.run_id.bytes,
+                        ),
                         reverse=True,
                     )
                 ]

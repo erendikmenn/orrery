@@ -75,6 +75,37 @@ writes (requests other than reads) and, per entry point, the sequences that wrot
 to it; there E13 counts only a rename or delete, since every sequence creates its
 project.
 
+Each tracing step also counts the IO 10.3 corner it reached, from the model's own
+state (`corner-*` coverage keys): duplicate creates answered 409 or dropped, an end
+before its start, an update after an end, a second end earlier or later, an active
+clamp, ties by phase and by `seq`, an orphan child, offloaded fields, NUL and lone
+surrogates, and computed costs.
+
+Two more domain machines drive what the generated traffic could not reach. `experiment`
+(E10) runs orrery's own runner through the real eval worker against the fault stub of
+D10: `serve-worker` starts a server that supervises the worker, holds a master key it
+generates and never writes, and allows the loopback host for provider calls; the stub
+listens on the lane base + 850 and answers, throttles with a 429 once per repetition, or
+refuses with a 400, as each example's input says, and an example without the template
+variable is a target error. The model predicts the progress counts, each item's target
+run (deterministic id, project, reference example, output or error, rolled-up tokens),
+each run's evaluator feedback and the aggregates. Its worker leases every workspace's
+jobs, so `queue` and `rule` never run beside it. `evaluate` (E7) runs the LangSmith SDK's
+`evaluate()` (0.14.13, an added dependency of this package) with a local target and two
+code evaluators and predicts the experiment's root runs per example and repetition, its
+errored runs and its aggregates.
+
+`python -m orrery_oracle_live.replay_gate` replays workspaces of the archive with
+`orrery replay`, one process per workspace and many at a time, into a fresh `replay_*`
+database migrated once, and compares each workspace's live and replayed `run_events`,
+`feedback_v2 FINAL`, `run_attachments FINAL` and `runs_merged` by SHA-256 over the sorted
+rows, payload pointers by size and BLAKE3 only (a fresh replay writes its payloads under
+`replays/`). The expected replay is the live state minus what data-model 8.4 omits (the
+runs of a project deleted since) and with the moves it states (a renamed project's old
+name resolves to the later project that took it). `--reads` serves the replica with an
+`api` server and compares `GET /api/v1/runs/{id}` with the live server's answer for
+every run the contract leaves alone.
+
 Defaults follow the oracle's written gap policies. `--has-start all_starts`,
 `--missing-parent-time current_child`, and `--error-encoding raw` expose alternatives.
 Every report states the policy used. Changing policies is not a product fix.

@@ -15,7 +15,12 @@ from uuid import UUID, uuid4, uuid5
 
 from hypothesis import HealthCheck, Phase, seed, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, precondition, rule, run_state_machine_as_test
+from hypothesis.stateful import (
+    RuleBasedStateMachine,
+    precondition,
+    rule,
+    run_state_machine_as_test,
+)
 
 from orrery_oracle.model.canonical import Json, dumps, loads
 from orrery_oracle.model.events import timestamp_us
@@ -43,7 +48,15 @@ from .probes import Probes
 from .provenance import capture
 from .stack import BASE, ENDPOINT, STATE
 
-TRANSPORTS = ("single", "batch", "multipart", "gzip", "zstd", "otlp-json", "otlp-protobuf")
+TRANSPORTS = (
+    "single",
+    "batch",
+    "multipart",
+    "gzip",
+    "zstd",
+    "otlp-json",
+    "otlp-protobuf",
+)
 LANGSMITH_TRANSPORTS = ("single", "batch", "multipart", "gzip", "zstd")
 # Seeded global models the priced variant names; each must match a global row.
 GLOBAL_MODELS = ("gpt-5.4-nano", "gemini-3.5-flash-lite", "gemini-4-argon")
@@ -177,7 +190,9 @@ class TracingMachine(RuleBasedStateMachine):
         self.otel_trace = uuid5(self.namespace, "otel")
         self.directory = campaign.directory / f"sequence-{self.number:04d}"
         self.driver = Driver(
-            campaign.endpoint, self.directory / "ledger.jsonl", f"sequence-{self.number}"
+            campaign.endpoint,
+            self.directory / "ledger.jsonl",
+            f"sequence-{self.number}",
         )
         self.checker = Checker(
             self.driver,
@@ -262,14 +277,23 @@ class TracingMachine(RuleBasedStateMachine):
             }
         elif variant == 9:
             fields.update(
-                {"outputs": None, "inputs": None, "name": None, "tags": None, "error": None}
+                {
+                    "outputs": None,
+                    "inputs": None,
+                    "name": None,
+                    "tags": None,
+                    "error": None,
+                }
             )
         elif variant == 10:
             fields["run_type"] = "llm"
             extra = fields.get("extra")
             metadata = object_json(object_json(extra)["metadata"]) if extra else {}
             fields["extra"] = {"metadata": {**metadata, "ls_model_name": model}}
-            usage: dict[str, Json] = {"input_tokens": tokens[0], "output_tokens": tokens[1]}
+            usage: dict[str, Json] = {
+                "input_tokens": tokens[0],
+                "output_tokens": tokens[1],
+            }
             if tokens[2]:
                 usage["input_token_details"] = {"cache_read": min(tokens[2], tokens[0])}
             fields["outputs"] = {"usage_metadata": usage}
@@ -312,7 +336,10 @@ class TracingMachine(RuleBasedStateMachine):
                         "key": "langsmith.trace.session_id",
                         "value": {"stringValue": self.projects[workspace]},
                     },
-                    {"key": "langsmith.span.kind", "value": {"stringValue": fields["run_type"]}},
+                    {
+                        "key": "langsmith.span.kind",
+                        "value": {"stringValue": fields["run_type"]},
+                    },
                 ],
             }
             if slot:
@@ -332,7 +359,10 @@ class TracingMachine(RuleBasedStateMachine):
             attrs.extend(reported_cost(variant))
             if action.get("thread", False):
                 attrs.append(
-                    {"key": "session.id", "value": {"stringValue": "thread-" + str(self.ids[0])}}
+                    {
+                        "key": "session.id",
+                        "value": {"stringValue": "thread-" + str(self.ids[0])},
+                    }
                 )
             for field, attr in (("inputs", "input"), ("outputs", "output")):
                 if fields.get(field) is not None:
@@ -516,7 +546,12 @@ class TracingMachine(RuleBasedStateMachine):
                     "PATCH",
                     "/langsmith/sessions/" + project,
                     workspace,
-                    {"name": renamed, "description": None, "extra": None, "end_time": None},
+                    {
+                        "name": renamed,
+                        "description": None,
+                        "extra": None,
+                        "end_time": None,
+                    },
                 )
             checker.check(1, 200, changed.status, "E13 rename status")
         else:
@@ -584,6 +619,10 @@ class TracingMachine(RuleBasedStateMachine):
                 self.anchor,
             )
         self.campaign.operations += 1
+        self.campaign.coverage.update(
+            {"corner-" + name: count for name, count in self.checker.corners.items()}
+        )
+        self.checker.corners.clear()
         for signature, plan in self.checker.failures.items():
             self.campaign.findings.setdefault(signature, plan)
         self.campaign.save()
@@ -635,7 +674,13 @@ class TracingMachine(RuleBasedStateMachine):
         plan=ai_traffic.plans(),
     )
     def deliver_ai(
-        self, slot: int, workspace: int, kind: str, transport: str, skew: int, plan: dict[str, Json]
+        self,
+        slot: int,
+        workspace: int,
+        kind: str,
+        transport: str,
+        skew: int,
+        plan: dict[str, Json],
     ) -> None:
         self.perform(
             {
@@ -722,7 +767,10 @@ class TracingMachine(RuleBasedStateMachine):
             }
         )
 
-    @rule(op=st.sampled_from(("rename", "delete")), via=st.sampled_from(("api", "langsmith")))
+    @rule(
+        op=st.sampled_from(("rename", "delete")),
+        via=st.sampled_from(("api", "langsmith")),
+    )
     def project_lifecycle(self, op: str, via: str) -> None:
         """E13: a project renamed or deleted, then its old name sent again."""
         self.perform({"action": "lifecycle", "op": op, "via": via})

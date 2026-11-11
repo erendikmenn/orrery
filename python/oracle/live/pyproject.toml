@@ -8,6 +8,9 @@ dependencies = [
     "hypothesis>=6.170",
     "asyncpg>=0.32",
     "opentelemetry-proto==1.45.1",
+    # The SDK whose `evaluate()` the experiment-SDK machine drives (E7), at the
+    # version the contracts were read from (langsmith-compat.md).
+    "langsmith==0.14.13",
 ]
 
 [project.scripts]

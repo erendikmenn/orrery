@@ -21,9 +21,11 @@ from ..stack import ENDPOINT, PROJECT, ROOT, STATE
 from .annotation import AnnotationQueueMachine
 from .common import Context, Divergence
 from .datasets import DatasetMachine
+from .experiments import ExperimentMachine
 from .feedback import FeedbackMachine
 from .queue import QueueMachine
 from .rules import RuleMachine
+from .sdk_evaluate import SdkEvaluateMachine
 from .tenancy import TenancyMachine
 
 # IO 2.2: the entry point a write belongs to. Setup writes count too (a sequence that
@@ -35,7 +37,10 @@ ENTRY_POINTS = (
     (re.compile(r"^/langsmith/runs(/[^/]+)?$"), "E3"),
     (re.compile(r"^(/langsmith/otel)?/v1/traces$"), "E4"),
     (re.compile(r"^(/langsmith|/api/v1)/feedback"), "E5"),
-    (re.compile(r"^(/langsmith(/v1/platform)?/(datasets|examples)|/api/v1/datasets)"), "E6"),
+    (
+        re.compile(r"^(/langsmith(/v1/platform)?/(datasets|examples)|/api/v1/datasets)"),
+        "E6",
+    ),
     (re.compile(r"^/api/v1/(worker|jobs)"), "E8"),
     (re.compile(r"^/api/v1/(evaluators|evaluator-rules)"), "E9"),
     (re.compile(r"^/api/v1/experiments"), "E10"),
@@ -78,6 +83,8 @@ MACHINES: dict[str, Any] = {
     "rule": RuleMachine,
     "tenancy": TenancyMachine,
     "annotation": AnnotationQueueMachine,
+    "experiment": ExperimentMachine,
+    "evaluate": SdkEvaluateMachine,
 }
 
 
@@ -125,7 +132,12 @@ def execute(
         ).__name__
         c.error_info = exception_chain(exc)
         c.checks.append(
-            compare(1 if transport else 0, "sequence completes", type(exc).__name__, note=failure)
+            compare(
+                1 if transport else 0,
+                "sequence completes",
+                type(exc).__name__,
+                note=failure,
+            )
         )
     finally:
         try:
@@ -179,14 +191,22 @@ def main() -> None:
     if args.sequences < 1 or args.workers < 1 or args.max_failures < 1:
         parser.error("sequences, workers and max-failures must be positive")
     dirty = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     if dirty:
         parser.error("campaign runs require a clean committed tree")
     binary_hash = hashlib.sha256((ROOT / "target/debug/orrery").read_bytes()).hexdigest()
     args.output.mkdir(parents=True, exist_ok=True)
     commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     start = time.monotonic()
     totals: Counter[str] = Counter()
@@ -224,7 +244,7 @@ def main() -> None:
             totals["sequences"] += 1
             totals["requests"] += len(c.log)
             totals["writes"] += writes(c.log)
-            reached = entry_points(c.log)
+            reached = entry_points(c.log) | c.entry_points
             points.update(reached)
             totals["checks"] += len(c.checks)
             totals["failed" if failure else "known_divergence" if c.known else "passed"] += 1
@@ -311,7 +331,11 @@ def main() -> None:
             if totals["sequences"] % 25 == 0 or totals["sequences"] == args.sequences:
                 (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     summary["provenance"]["clean_tree_at_end"] = not subprocess.run(
-        ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps({k: v for k, v in summary.items() if k != "sequences"}), flush=True)

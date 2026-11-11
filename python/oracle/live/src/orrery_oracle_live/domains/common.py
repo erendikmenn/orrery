@@ -31,6 +31,8 @@ class Context:
         self.log: list[Any] = []
         self.checks: list[LayerCheck] = []
         self.coverage: dict[str, int] = {}
+        # Entry points a machine reached through a client other than this context's.
+        self.entry_points: set[str] = set()
         self.known: set[str] = set()
         self.error_info: list[dict[str, Any]] = []
         self.secrets: set[str] = set()
@@ -80,7 +82,11 @@ class Context:
         if headers:
             request_headers.update(headers)
         request = self.client.build_request(
-            method, path, json=body if files is None else None, files=files, headers=request_headers
+            method,
+            path,
+            json=body if files is None else None,
+            files=files,
+            headers=request_headers,
         )
         request.read()
         sent = time.time_ns() // 1000
@@ -121,12 +127,20 @@ class Context:
                 self.secrets.add(secret_name)
                 job["secret_role"] = secret_name
         record.update(acked_us=acked, status=response.status_code, response=answer)
-        self.check(method + " " + path.split("?")[0] + " status", status, response.status_code, 1)
+        self.check(
+            method + " " + path.split("?")[0] + " status",
+            status,
+            response.status_code,
+            1,
+        )
         return answer
 
     def setup(self, name: str, *, run: bool = False) -> None:
         self.workspace = self.request(
-            "POST", "/api/v1/workspaces", {"name": f"oracle-{name}-{uuid4().hex}"}, status=201
+            "POST",
+            "/api/v1/workspaces",
+            {"name": f"oracle-{name}-{uuid4().hex}"},
+            status=201,
         )["id"]
         self.project = self.request("POST", "/api/v1/projects", {"name": "oracle"}, status=201)[
             "id"

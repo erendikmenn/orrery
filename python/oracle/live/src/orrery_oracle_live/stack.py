@@ -1,8 +1,10 @@
 """Disposable stack ownership; never operate on the developer's compose project."""
 
+import base64
 import errno
 import json
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -192,7 +194,10 @@ def start_extra(count: int) -> list[str]:
 
 def _terminate(pid: int) -> None:
     command = subprocess.run(
-        ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False
+        ["ps", "-p", str(pid), "-o", "command="],
+        capture_output=True,
+        text=True,
+        check=False,
     ).stdout.strip()
     if not command:
         return
@@ -209,11 +214,58 @@ def _terminate(pid: int) -> None:
 
 
 def stop_extra() -> None:
-    path = STATE / "extra.json"
-    if path.exists():
-        for server in json.loads(path.read_text()):
-            _terminate(int(server["pid"]))
-        path.unlink()
+    for name in ("extra.json", "worker.json"):
+        path = STATE / name
+        if path.exists():
+            for server in json.loads(path.read_text()):
+                _terminate(int(server["pid"]))
+            path.unlink()
+
+
+WORKER_PORT = BASE + 590
+
+
+def start_worker_server() -> str:
+    """A server that supervises the real eval worker (ADR 0015) and may call the
+    lane's fault stub (D10): a master key only it holds, generated here and never
+    written, and the loopback host allowlisted for provider calls in local mode.
+    Its worker leases every workspace's jobs, so no scripted-worker machine (queue,
+    rule) may run beside it."""
+    if not (STATE / "server.pid").exists():
+        raise RuntimeError("start the stack first")
+    if (STATE / "worker.json").exists():
+        raise RuntimeError("the worker server already runs")
+    http, grpc = WORKER_PORT, BASE + 690
+    for port in (http, grpc):
+        refuse_occupied(port)
+    env = {
+        **environment(http, grpc),
+        "ORRERY_MIGRATE": "false",
+        "ORRERY_MASTER_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "ORRERY_LLM_ALLOWED_HOSTS": "127.0.0.1",
+        "ORRERY_WORKER_COMMAND": "exec uv run --directory python --locked --quiet orrery-worker",
+        "ORRERY_WORKER_LEASE_SECONDS": "10",
+    }
+    with (STATE / f"server-{http}.log").open("ab") as log:
+        child = subprocess.Popen(
+            [str(ROOT / "target/debug/orrery"), "--role", "all"],
+            cwd=ROOT,
+            env=env,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    del env
+    endpoint = f"http://127.0.0.1:{http}"
+    (STATE / "worker.json").write_text(
+        json.dumps([{"pid": child.pid, "endpoint": endpoint}], indent=2) + "\n"
+    )
+    try:
+        _wait_ready(endpoint, child)
+    except BaseException:
+        stop_extra()
+        raise
+    return endpoint
 
 
 def stop() -> None:
@@ -222,7 +274,10 @@ def stop() -> None:
     if pid_file.exists():
         pid = int(pid_file.read_text())
         command = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            check=False,
         ).stdout.strip()
         if command:
             if not command.startswith(str(ROOT / "target/debug/orrery") + " "):

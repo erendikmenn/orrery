@@ -17,7 +17,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["up", "down", "serve", "unserve", "capture-schema", "run", "replay", "minimize"],
+        choices=[
+            "up",
+            "down",
+            "serve",
+            "serve-worker",
+            "unserve",
+            "capture-schema",
+            "run",
+            "replay",
+            "minimize",
+        ],
     )
     parser.add_argument("plan", nargs="?", type=Path)
     parser.add_argument("--output", type=Path, default=stack.STATE / ("run-" + uuid4().hex[:8]))
@@ -45,6 +55,9 @@ def main() -> None:
         return
     if args.command == "serve":
         print(",".join(stack.start_extra(args.count)))
+        return
+    if args.command == "serve-worker":
+        print(stack.start_worker_server())
         return
     if args.command == "unserve":
         stack.stop_extra()
