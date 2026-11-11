@@ -153,6 +153,27 @@ pub(super) async fn experiments_json(
     experiments: &[Project],
     aggregates: &HashMap<ProjectId, ExperimentAggregates>,
 ) -> Result<Vec<Value>, ApiError> {
+    let runners = runner_state(state, scope, experiments).await?;
+    Ok(experiments_json_with(experiments, aggregates, &runners))
+}
+
+/// The runner rows of `experiments` and their jobs' counts.
+pub(super) struct RunnerState {
+    runners: HashMap<ProjectId, Runner>,
+    counts: HashMap<ProjectId, ExperimentJobs>,
+}
+
+/// The runner state of `experiments`, to read **before** their aggregates.
+/// An evaluation job completes only after it wrote its feedback, so an
+/// experiment read here as finished has all of it in aggregates read
+/// afterwards; read the other way round, a response could say finished with
+/// the last evaluation's feedback missing from its statistics (the volume
+/// lane's experiment machine saw it twice in 300 experiments).
+pub(super) async fn runner_state(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    experiments: &[Project],
+) -> Result<RunnerState, ApiError> {
     let ids: Vec<ProjectId> = experiments.iter().map(|e| e.id).collect();
     let runners = state
         .meta()
@@ -165,9 +186,20 @@ pub(super) async fn experiments_json(
         .experiment_stats(scope, &ids)
         .await
         .map_err(super::jobs::queue_error)?;
+    Ok(RunnerState { runners, counts })
+}
+
+/// The `Experiment` JSON of `experiments`, from their aggregates and runner
+/// state.
+pub(super) fn experiments_json_with(
+    experiments: &[Project],
+    aggregates: &HashMap<ProjectId, ExperimentAggregates>,
+    state: &RunnerState,
+) -> Vec<Value> {
+    let (runners, counts) = (&state.runners, &state.counts);
     let now = Timestamp::now();
     let empty = ExperimentAggregates::default();
-    Ok(experiments.iter().map(|project| {
+    experiments.iter().map(|project| {
         let mut value = experiment_json(project, aggregates.get(&project.id).unwrap_or(&empty), now);
         if let Value::Object(fields) = &mut value {
             fields.insert("progress".to_owned(), Value::Null);
@@ -189,7 +221,7 @@ pub(super) async fn experiments_json(
             }
         }
         value
-    }).collect())
+    }).collect()
 }
 
 /// The `progress` of an experiment of the runner. Items a deleted dataset
@@ -240,8 +272,9 @@ pub async fn list(
         .projects()
         .list(tenant.scope(), &filter, limit, query.cursor.as_deref())
         .await?;
+    let runners = runner_state(&state, tenant.scope(), &page.items).await?;
     let aggregates = aggregates(&state, tenant.scope(), &page.items, None).await?;
-    let items = experiments_json(&state, tenant.scope(), &page.items, &aggregates).await?;
+    let items = experiments_json_with(&page.items, &aggregates, &runners);
     Ok(Json(json!({"items": items, "next_cursor": page.next_cursor})).into_response())
 }
 
@@ -269,8 +302,9 @@ pub async fn get(
     let id: ProjectId = path_id(&experiment_id, "experiment")?;
     let project = experiment(&state, tenant.scope(), id).await?;
     let projects = [project];
+    let runners = runner_state(&state, tenant.scope(), &projects).await?;
     let aggregates = aggregates(&state, tenant.scope(), &projects, None).await?;
-    let mut items = experiments_json(&state, tenant.scope(), &projects, &aggregates).await?;
+    let mut items = experiments_json_with(&projects, &aggregates, &runners);
     Ok(Json(items.pop().unwrap_or(Value::Null)).into_response())
 }
 
@@ -492,6 +526,7 @@ async fn compare_in(
         limit: body.limit,
     };
     query.validate()?;
+    let runners = runner_state(state, scope, &experiments).await?;
     let storage = state.storage();
     let (aggregates, page, version) = tokio::try_join!(
         async {
@@ -539,7 +574,7 @@ async fn compare_in(
     Ok(Json(json!({
         "dataset_id": dataset_id,
         "dataset_version": version,
-        "experiments": experiments_json(state, scope, &experiments, &aggregates).await?,
+        "experiments": experiments_json_with(&experiments, &aggregates, &runners),
         "rows": rows,
         "next_cursor": page.next_cursor,
         "feedback_truncated": page.feedback_truncated,

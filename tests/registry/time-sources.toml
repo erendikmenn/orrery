@@ -215,7 +215,7 @@ sites = [
   { function = "runs_range", line = 52, code = "to: Timestamp::now()" },
   { function = "runs_range", line = 53, code = ".saturating_add(window.max_start_ahead)" },
   { function = "runs_range", line = 54, code = ".saturating_add_micros(1)," },
-  { function = "experiments_json", line = 168, code = "let now = Timestamp::now();" },
+  { function = "experiments_json_with", line = 200, code = "let now = Timestamp::now();" },
 ]
 
 [[source]]
