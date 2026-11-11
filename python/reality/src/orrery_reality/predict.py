@@ -73,19 +73,12 @@ LANGSMITH_GAPS = {
 }
 # Run type and the token rollups are not gaps: the live normalizer types a span by
 # data-model 4.2 rules 1, 3, 6 and 7, reads the tokens of section 9, and refuses an
-# attribute it does not declare rather than misread it.
+# attribute it does not declare rather than misread it. Nor are the model, provider,
+# payloads, metadata, `extra` and thread: it reads the GenAI names of section 4.1 for them
+# and offloads payloads as section 7 says.
 OTLP_GAPS = {
     **COMMON_GAPS,
-    "model": "live normalizer has no OTLP model attribute table",
-    "provider": "live normalizer has no OTLP provider attribute table",
-    "inputs": "live normalizer reads only input.value, not gen_ai.input.messages",
-    "outputs": "live normalizer reads only output.value, not gen_ai.output.messages",
-    "inputs_preview": "follows inputs",
-    "outputs_preview": "follows outputs",
-    "extra": "live normalizer has no OTLP invocation_params or metadata assembly",
-    "metadata": "live normalizer assembles no OTLP metadata",
     "attributes": "live normalizer keeps only span attributes, not resource, scope or kind",
-    "thread_id": "live normalizer reads only session.id, not gen_ai.conversation.id",
     "events": "live normalizer does not model span events",
     "links": "live normalizer does not model span links",
     "error": "live normalizer does not model span status",
@@ -94,8 +87,6 @@ OTLP_GAPS = {
     "error_preview": "follows error",
     "error_count": "follows error",
     "error_rate": "follows error",
-    "inputs_ref": "follows inputs",
-    "outputs_ref": "follows outputs",
     "usage_details": "only string and integer attributes reach the usage model",
     "total_cost": "doubles are outside the live normalizer's attribute subset",
     "prompt_cost": "doubles are outside the live normalizer's attribute subset",

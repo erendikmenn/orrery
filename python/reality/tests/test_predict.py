@@ -379,6 +379,32 @@ def test_a_run_type_or_token_rollup_difference_on_otlp_is_a_failure(field: str) 
     assert instance.gap_hits == {}
 
 
+GENAI_ON_OTLP = (
+    "model",
+    "provider",
+    "inputs",
+    "outputs",
+    "inputs_preview",
+    "outputs_preview",
+    "inputs_ref",
+    "outputs_ref",
+    "extra",
+    "metadata",
+    "thread_id",
+)
+
+
+@pytest.mark.parametrize("field", GENAI_ON_OTLP)
+def test_a_genai_field_difference_on_otlp_is_a_failure(field: str) -> None:
+    """The live normalizer reads the model, provider, messages, metadata, `extra` and thread
+    names of data-model 4.1 and offloads payloads as section 7 says, so a difference in one
+    of those fields or what follows from it is not excused as a gap."""
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(6, {field: "a"}, {field: "b"}, "V1/D2 detail")
+    assert instance.checks[0].status == "fail"
+    assert instance.gap_hits == {}
+
+
 def test_any_modeled_field_in_the_difference_keeps_the_failure() -> None:
     instance = checker({"model": "no table"})
     instance.check(3, {"model": None, "name": "a"}, {"model": "m", "name": "b"}, "note")
@@ -441,7 +467,7 @@ def test_a_run_gone_from_a_list_is_not_called_an_order() -> None:
 
 
 def test_thread_membership_is_a_gap_where_thread_id_is_one() -> None:
-    instance = checker(predict.OTLP_GAPS)
+    instance = checker({"thread_id": "no thread model"})
     instance.check(10, ["t"], [], "D5 thread membership", list_of="thread_id")
     assert instance.checks[0].status == "spec_gap"
     assert instance.gap_hits["thread_id"] == 1
