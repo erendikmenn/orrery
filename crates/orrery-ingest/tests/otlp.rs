@@ -20,7 +20,8 @@ use orrery_core::run::RunStatus;
 use orrery_core::time::Timestamp;
 use orrery_ingest::otlp::OtlpFormat;
 use orrery_ingest::testing::otlp::{
-    attributes, encode, grpc_frame, request, run_id, span, span_id, trace, trace_id,
+    InstrumentationScope, ScopeSpans, Span, attributes, encode, grpc_frame, request, run_id, span,
+    span_id, trace, trace_id,
 };
 use orrery_ingest::testing::{gzip, zstd};
 use orrery_ingest::{IngestError, OtlpRequest, OtlpTransport, RejectReason};
@@ -717,5 +718,276 @@ async fn spans_are_capped_before_they_are_decoded() {
         .await
         .unwrap();
     assert_eq!((outcome.accepted, outcome.rejected), (0, 1_000));
+    h.drop().await;
+}
+
+/// A native span of Claude Code or Codex under its own instrumentation scope.
+fn scoped(scope: &'static [u8], spans: Vec<Span>) -> ScopeSpans {
+    ScopeSpans {
+        scope: Some(InstrumentationScope {
+            name: bytes::Bytes::from_static(scope),
+            ..InstrumentationScope::default()
+        }),
+        spans,
+    }
+}
+
+/// Mapping rules 7 (data-model 4.2 rule 7, ADR 0037): Claude Code's and
+/// Codex's model calls become model runs by producer profile, and each call's
+/// tokens reach the rollups, the trace totals, the thread and the project
+/// totals once. Claude's call is priced with its cache details from the seed
+/// row; Codex's names no model and stays unpriced.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn producer_profiles_count_each_native_model_call_once() {
+    let h = Harness::new().await;
+    let (claude, codex) = (trace_id(), trace_id());
+    let (interaction, first, tool, second) = (span_id(), span_id(), span_id(), span_id());
+    let (turn, sampling, stream, call, sibling) =
+        (span_id(), span_id(), span_id(), span_id(), span_id());
+    let thread = ("session.id", json!("rl003-thread"));
+    let claude_call = |id: [u8; 8], start: i64, parts: [i64; 4]| {
+        let [input, read, write, output] = parts;
+        span(
+            claude,
+            id,
+            Some(interaction),
+            "claude_code.llm_request",
+            now_minus(start),
+            Some(now_minus(start - 1)),
+            attributes(&[
+                ("span.type", json!("llm_request")),
+                ("gen_ai.system", json!("anthropic")),
+                ("gen_ai.request.model", json!("claude-haiku-5-5")),
+                ("input_tokens", json!(input)),
+                ("cache_read_tokens", json!(read)),
+                ("cache_creation_tokens", json!(write)),
+                ("output_tokens", json!(output)),
+                ("ttft_ms", json!(662)),
+                thread.clone(),
+            ]),
+        )
+    };
+    let claude_spans = vec![
+        span(
+            claude,
+            interaction,
+            None,
+            "claude_code.interaction",
+            now_minus(10),
+            Some(now_minus(2)),
+            attributes(&[("span.type", json!("interaction")), thread.clone()]),
+        ),
+        claude_call(first, 9, [2, 1_577, 329, 205]),
+        span(
+            claude,
+            tool,
+            Some(interaction),
+            "claude_code.tool",
+            now_minus(7),
+            Some(now_minus(6)),
+            attributes(&[
+                ("span.type", json!("tool")),
+                ("tool_name", json!("Read")),
+                thread.clone(),
+            ]),
+        ),
+        claude_call(second, 5, [2, 1_906, 8_992, 369]),
+    ];
+    let codex_spans = vec![
+        span(
+            codex,
+            turn,
+            None,
+            "session_task.turn",
+            now_minus(10),
+            Some(now_minus(2)),
+            attributes(&[
+                ("model", json!("gpt-6-luna")),
+                ("codex.turn.token_usage.input_tokens", json!(17_827)),
+                ("codex.turn.token_usage.output_tokens", json!(85)),
+                ("codex.turn.token_usage.total_tokens", json!(17_912)),
+            ]),
+        ),
+        span(
+            codex,
+            sampling,
+            Some(turn),
+            "try_run_sampling_request",
+            now_minus(9),
+            Some(now_minus(3)),
+            attributes(&[("model", json!("gpt-6-luna"))]),
+        ),
+        span(
+            codex,
+            stream,
+            Some(sampling),
+            "receiving_stream",
+            now_minus(9),
+            Some(now_minus(3)),
+            attributes(&[]),
+        ),
+        span(
+            codex,
+            sibling,
+            Some(stream),
+            "handle_responses",
+            now_minus(8),
+            Some(now_minus(7)),
+            attributes(&[("codex.request.reasoning_effort", json!("low"))]),
+        ),
+        span(
+            codex,
+            call,
+            Some(stream),
+            "handle_responses",
+            now_minus(4),
+            Some(now_minus(3)),
+            attributes(&[
+                ("gen_ai.usage.input_tokens", json!(17_827)),
+                ("gen_ai.usage.cache_read.input_tokens", json!(11_392)),
+                ("gen_ai.usage.cache_write.input_tokens", json!(0)),
+                ("gen_ai.usage.output_tokens", json!(85)),
+                ("codex.usage.reasoning_output_tokens", json!(0)),
+                ("codex.usage.total_tokens", json!(17_912)),
+            ]),
+        ),
+    ];
+    let mut export = request(attributes(&[("service.name", json!("native"))]), vec![]);
+    export.resource_spans[0].scope_spans = vec![
+        scoped(b"com.anthropic.claude_code.tracing", claude_spans),
+        scoped(b"codex_exec", codex_spans),
+    ];
+    let outcome = h
+        .ingest
+        .otlp(
+            h.otlp("/v1/traces", PROTOBUF, None, None),
+            chunked(&encode(&export)),
+        )
+        .await
+        .unwrap();
+    assert_eq!((outcome.accepted, outcome.rejected), (9, 0));
+
+    let usd = |nanos| Some(orrery_core::usage::Usd::from_nanos(nanos));
+    let run_type = |detail: &orrery_core::run::RunDetail| {
+        detail
+            .summary
+            .run_type
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .to_owned()
+    };
+    // Each Claude call: input summed from its three counts, priced at the seed
+    // row's cache prices (1.25 and 0.1 times input), output at 0.5 per million.
+    for (id, tokens, cost) in [
+        (first, (1_908, 205, 2_113), (57_095, 102_500, 159_595)),
+        (
+            second,
+            (10_900, 369, 11_269),
+            (1_143_260, 184_500, 1_327_760),
+        ),
+    ] {
+        let run = h.run(run_id(claude, id)).await.unwrap();
+        assert_eq!(run_type(&run), "llm");
+        assert_eq!(
+            (
+                run.summary.tokens.prompt_tokens,
+                run.summary.tokens.completion_tokens,
+                run.summary.tokens.total_tokens
+            ),
+            (Some(tokens.0), Some(tokens.1), Some(tokens.2))
+        );
+        assert_eq!(
+            (
+                run.summary.cost.prompt_cost,
+                run.summary.cost.completion_cost,
+                run.summary.cost.total_cost
+            ),
+            (usd(cost.0), usd(cost.1), usd(cost.2))
+        );
+        assert_eq!(
+            run.summary.first_token_time,
+            Some(run.summary.start_time.saturating_add_micros(662_000))
+        );
+    }
+    assert_eq!(
+        run_type(&h.run(run_id(claude, tool)).await.unwrap()),
+        "chain"
+    );
+    // The interaction carries no usage: its rollup is its two calls, once.
+    let root = h.run(run_id(claude, interaction)).await.unwrap();
+    assert_eq!(run_type(&root), "chain");
+    assert_eq!(root.summary.tokens.total_tokens, Some(13_382));
+    assert_eq!(root.summary.cost.total_cost, usd(1_487_355));
+
+    // Codex: the usage span is the model run, unpriced; the turn that repeats
+    // its usage, the sampling request that names the model and the sibling
+    // handler stay chains, so the turn counts the call once.
+    let model_run = h.run(run_id(codex, call)).await.unwrap();
+    assert_eq!(run_type(&model_run), "llm");
+    assert_eq!(model_run.summary.model, None);
+    assert_eq!(model_run.summary.tokens.total_tokens, Some(17_912));
+    assert_eq!(model_run.summary.cost.total_cost, None);
+    for chain in [turn, sampling, stream, sibling] {
+        assert_eq!(
+            run_type(&h.run(run_id(codex, chain)).await.unwrap()),
+            "chain"
+        );
+    }
+    let turn_run = h.run(run_id(codex, turn)).await.unwrap();
+    assert_eq!(turn_run.summary.tokens.total_tokens, Some(17_912));
+    assert_eq!(
+        turn_run.summary.tokens.prompt_tokens,
+        model_run.summary.tokens.prompt_tokens
+    );
+
+    // Trace trees, the thread and the project totals agree.
+    for (trace_bytes, total) in [(claude, 13_382), (codex, 17_912)] {
+        let tree =
+            h.ch.storage
+                .get_trace(&h.scope, trace(trace_bytes))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(tree.total_tokens, Some(total));
+    }
+    let project = h.project("default").await.unwrap();
+    let range = orrery_core::query::TimeRange {
+        from: now_minus(3_600),
+        to: now_minus(-3_600),
+    };
+    let threads =
+        h.ch.storage
+            .query_threads(
+                &h.scope,
+                project,
+                &orrery_core::thread::ThreadQuery::new(range),
+            )
+            .await
+            .unwrap();
+    let claude_thread = threads
+        .items
+        .iter()
+        .find(|item| item.thread_id == "rl003-thread")
+        .unwrap();
+    assert_eq!(claude_thread.total_tokens, Some(13_382));
+    assert_eq!(claude_thread.total_cost, usd(1_487_355));
+    let totals =
+        h.ch.storage
+            .project_totals(&h.scope, project, &range, false)
+            .await
+            .unwrap();
+    assert_eq!(totals.total_tokens, 13_382 + 17_912);
+    assert_eq!(totals.prompt_tokens, 12_808 + 17_827);
+
+    // The archive records the rules that made this mapping.
+    let segments = h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap();
+    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
+    assert_eq!(records[0].envelope.mapping_rules, 7);
     h.drop().await;
 }

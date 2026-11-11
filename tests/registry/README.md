@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,605** runner-discovered cases in
-the root test suites: 1,596 Rust, 4,979 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,607** runner-discovered cases in
+the root test suites: 1,598 Rust, 4,979 pytest (including 2,509 in
 `python/security` and 841 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,877 tests and retains 4,728 with empty mappings. The UI's browser
+body review maps 3,879 tests and retains 4,728 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -293,7 +293,9 @@ CST-028 as BHV-1376 to 1378, and amends OTLP-027 for rules 6 to 8 of data-model
 4.2. It adds 13 Rust cases: twelve of the producer profiles, mapped to OTLP-050
 and OTLP-051, two of them the pydantic-ai 1.0 and ADK wrappers built from source,
 not captured; and one unmapped case, the run-type classifier that leaves a span
-no rule types to its producer.
+no rule types to its producer. Two integration cases against real stores, a
+rollup, thread and price case and a replay of rules 6, map to OTLP-050, OTLP-051
+and CST-028.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
@@ -326,7 +328,7 @@ runner identity audit make later changes require review.
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | P0 | 417 | 397 | 368 | 46 | 17 | 351 | 3 |
-| P1 | 305 | 197 | 112 | 109 | 24 | 88 | 84 |
+| P1 | 305 | 198 | 113 | 109 | 24 | 89 | 83 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the
