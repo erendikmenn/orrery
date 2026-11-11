@@ -550,7 +550,7 @@ def rolled_up(cases: list[dict[str, Any]]) -> list[str]:
             zero, six = item["layers"]["L0"]["tokens"], item["layers"]["L6"]["tokens"]
             lines.append(
                 f"{case['scenario']} on {case['source']}: {zero['prompt']:,} input tokens on the "
-                f"wire (Claude counts cached ones elsewhere), {six['prompt']:,.0f} in model runs."
+                f"wire, {six['prompt']:,.0f} in model runs."
             )
     return lines[:3]
 

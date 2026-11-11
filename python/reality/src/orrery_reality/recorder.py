@@ -189,6 +189,18 @@ def wire_spans(ledger: Path) -> list[dict[str, Any]]:
     return spans
 
 
+# The span attributes whose sum is a call's prompt on the wire. The standard name already
+# holds the cache; Claude Code names its input without it and its cache reads and writes
+# apart, so its prompt is their sum (data-model 9, producer profiles).
+PROMPT_ATTRIBUTES = (
+    "gen_ai.usage.input_tokens",
+    "input_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+)
+OUTPUT_ATTRIBUTES = ("gen_ai.usage.output_tokens", "output_tokens")
+
+
 def wire_tokens(spans: list[dict[str, Any]], names: tuple[str, ...]) -> int:
     """The sum of integer attributes a third party reported under any of these names."""
     total = 0
