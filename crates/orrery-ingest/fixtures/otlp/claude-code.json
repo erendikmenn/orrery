@@ -319,13 +319,13 @@
         {
          "key": "tool_use_id",
          "value": {
-          "stringValue": "toolu_01RxQPVmsLPefvkPVsvpUSZu"
+          "stringValue": "toolu_fixture0001"
          }
         },
         {
          "key": "gen_ai.tool.call.id",
          "value": {
-          "stringValue": "toolu_01RxQPVmsLPefvkPVsvpUSZu"
+          "stringValue": "toolu_fixture0001"
          }
         },
         {
@@ -403,13 +403,13 @@
         {
          "key": "tool_use_id",
          "value": {
-          "stringValue": "toolu_01RxQPVmsLPefvkPVsvpUSZu"
+          "stringValue": "toolu_fixture0001"
          }
         },
         {
          "key": "gen_ai.tool.call.id",
          "value": {
-          "stringValue": "toolu_01RxQPVmsLPefvkPVsvpUSZu"
+          "stringValue": "toolu_fixture0001"
          }
         },
         {
@@ -1013,13 +1013,13 @@
         {
          "key": "tool_use_id",
          "value": {
-          "stringValue": "toolu_017PMczasvepTD91tVXb3Cp2"
+          "stringValue": "toolu_fixture0002"
          }
         },
         {
          "key": "gen_ai.tool.call.id",
          "value": {
-          "stringValue": "toolu_017PMczasvepTD91tVXb3Cp2"
+          "stringValue": "toolu_fixture0002"
          }
         },
         {

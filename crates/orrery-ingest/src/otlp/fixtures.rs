@@ -610,6 +610,55 @@ fn a_claude_shaped_export_loses_identity_and_keeps_pseudonyms() {
     assert!(events.contains("accept"), "{events}");
 }
 
+/// The native exports keep no id a provider minted (RL-010,
+/// `fixtures/otlp/README.md`): every request, message, response, tool-use and
+/// call id is synthetic, and a tool span still names the tool use of the
+/// execution under it.
+#[test]
+fn native_fixtures_hold_only_synthetic_provider_ids() {
+    fn strings<'a>(value: &'a Json, found: &mut Vec<&'a str>) {
+        match value {
+            Json::String(text) => found.push(text),
+            Json::Array(items) => items.iter().for_each(|item| strings(item, found)),
+            Json::Object(map) => map.values().for_each(|item| strings(item, found)),
+            _ => {}
+        }
+    }
+    let mut minted = 0;
+    for name in ["claude-code", "codex"] {
+        let path = format!("{}/fixtures/otlp/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let raw: Json = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut found = Vec::new();
+        strings(&raw, &mut found);
+        for text in found {
+            for prefix in ["req_", "msg_", "resp_", "toolu_", "call_"] {
+                if let Some(rest) = text.strip_prefix(prefix) {
+                    assert!(rest.starts_with("fixture"), "{name}: {text}");
+                    minted += 1;
+                }
+            }
+        }
+    }
+    assert!(minted > 0);
+    let spans = spans("claude-code");
+    let tool_use = |name: &str| -> Vec<Json> {
+        spans
+            .iter()
+            .filter(|span| span.fields.name.as_deref() == Some(name))
+            .map(|span| attributes(span)["span"]["tool_use_id"].clone())
+            .collect()
+    };
+    let tools = tool_use("claude_code.tool");
+    assert_eq!(tools.len(), 2);
+    assert_ne!(tools[0], tools[1]);
+    assert_eq!(tool_use("claude_code.tool.execution"), [tools[0].clone()]);
+    let execution = named(&spans, "claude_code.tool.execution");
+    assert_eq!(
+        attributes(execution)["span"]["gen_ai.tool.call.id"],
+        tools[0]
+    );
+}
+
 /// Claude Code's native export (2.1.291 and 2.1.319): its model calls are
 /// model runs by producer profile, with the input summed from its own token
 /// names, and nothing else changes type.

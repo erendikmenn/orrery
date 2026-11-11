@@ -24,11 +24,12 @@ chosen from the native exports that the real-traffic campaign
 2026-11-06, converted from protobuf to OTLP/JSON as above, and edited so that no
 personal or linking value remains (RL-010): the `user.*`, `organization.*`,
 `session.id`, `gen_ai.conversation.id` and `anthropic.plan` attributes are
-removed; request, response, client-request, turn and conversation ids are
-replaced with synthetic ones; capture paths are cut to `/sandbox/run`; and the
-trace and span ids are replaced with others derived from them, keeping each
-parent link. Everything else, token counts and times included, is as exported.
-A Codex span whose parent was not chosen points at that parent's derived id.
+removed; request, response, client-request, tool-use, turn and conversation
+ids are replaced with synthetic ones, each tool use keeping its pairing;
+capture paths are cut to `/sandbox/run`; and the trace and span ids are
+replaced with others derived from them, keeping each parent link. Everything
+else, token counts and times included, is as exported. A Codex span whose
+parent was not chosen points at that parent's derived id.
 
 | File | Instrumentation (versions) | What the program did |
 | --- | --- | --- |
