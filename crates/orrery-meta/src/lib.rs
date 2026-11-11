@@ -158,11 +158,52 @@ pub async fn connect(config: &PostgresConfig) -> Result<PgPool, MetaError> {
     Ok(pool)
 }
 
+/// Migrations a database may record under an earlier version: `(recorded,
+/// current)`. The merge of the decisions campaign (5f27573e) moved main's
+/// migration 25, which scans a rule's ties again, to 37, behind the
+/// campaign's own 25 to 36. A database that main migrated from 2c71629e to
+/// 1dc63e75 records it as 25, and sqlx refuses that as an edited migration.
+pub const RENUMBERED_MIGRATIONS: &[(i64, i64)] = &[(25, 37)];
+
 /// Applies every pending migration of [`MIGRATOR`]. Concurrent callers are
 /// serialized by sqlx's advisory lock, so every process of a deployment
 /// may call it at startup.
+///
+/// A migration recorded under the version it had before a renumbering
+/// ([`RENUMBERED_MIGRATIONS`]) is first moved to its current version, but
+/// only when its recorded checksum is that of the current migration: then
+/// it is the same SQL, already applied, and the versions it was moved behind
+/// are applied after it.
 pub async fn migrate(pool: &PgPool) -> Result<(), MetaError> {
+    adopt_renumbered_migrations(pool).await?;
     MIGRATOR.run(pool).await?;
+    Ok(())
+}
+
+async fn adopt_renumbered_migrations(pool: &PgPool) -> Result<(), MetaError> {
+    let recorded: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if !recorded {
+        return Ok(());
+    }
+    for &(old, new) in RENUMBERED_MIGRATIONS {
+        let Some(migration) = MIGRATOR.iter().find(|m| m.version == new) else {
+            continue;
+        };
+        // A concurrent caller's update makes this one match no row.
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET version = $2, description = $3 \
+             WHERE version = $1 AND checksum = $4 \
+               AND NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $2)",
+        )
+        .bind(old)
+        .bind(new)
+        .bind(migration.description.as_ref())
+        .bind(migration.checksum.as_ref())
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 

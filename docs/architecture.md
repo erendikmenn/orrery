@@ -1207,6 +1207,11 @@ is needed: database time determines expiration when reserving or submitting.
 All Postgres migrations, the job queue's tables included, are one sqlx
 migration sequence in `crates/orrery-meta/migrations/` (`orrery-queue` owns the
 queue logic, not its DDL); ClickHouse migrations are owned by `orrery-storage`.
+An applied migration is never edited or renumbered. The one renumbering in main's
+history (its 0025, which scans a rule's ties again, became 0037 in the merge of
+5f27573e) is adopted by `orrery_meta::migrate`: a database that records it as 25
+with that SQL's checksum has the row moved to 37 before sqlx runs, so the stores
+main migrated from 2c71629e to 1dc63e75 upgrade (`RENUMBERED_MIGRATIONS`).
 Tenant rows reference each other through composite `(id, workspace_id)`
 foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema)).
 
