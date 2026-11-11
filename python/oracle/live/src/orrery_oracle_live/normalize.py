@@ -279,7 +279,8 @@ def normalize(
         if truncated:
             raw["truncated"] = {"span": sorted(truncated, key=str)}
         if removed:
-            raw["redacted"] = {"span": removed}
+            redacted: list[Json] = list(removed)
+            raw["redacted"] = {"span": redacted}
         values["attributes"] = raw
         values.update(
             otel_usage(

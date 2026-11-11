@@ -26,6 +26,51 @@ from .queue import QueueMachine
 from .rules import RuleMachine
 from .tenancy import TenancyMachine
 
+# IO 2.2: the entry point a write belongs to. Setup writes count too (a sequence that
+# ingests the run it scores does send E3 a write); E13 counts only a rename or delete,
+# since every sequence creates its project.
+ENTRY_POINTS = (
+    (re.compile(r"^/langsmith/runs/multipart$"), "E1"),
+    (re.compile(r"^/langsmith/runs/batch$"), "E2"),
+    (re.compile(r"^/langsmith/runs(/[^/]+)?$"), "E3"),
+    (re.compile(r"^(/langsmith/otel)?/v1/traces$"), "E4"),
+    (re.compile(r"^(/langsmith|/api/v1)/feedback"), "E5"),
+    (re.compile(r"^(/langsmith(/v1/platform)?/(datasets|examples)|/api/v1/datasets)"), "E6"),
+    (re.compile(r"^/api/v1/(worker|jobs)"), "E8"),
+    (re.compile(r"^/api/v1/(evaluators|evaluator-rules)"), "E9"),
+    (re.compile(r"^/api/v1/experiments"), "E10"),
+    (re.compile(r"^/api/v1/annotation-queues|^/langsmith/annotation-queues"), "E11"),
+    (re.compile(r"^/api/v1/model-prices"), "E12"),
+)
+READ_POSTS = re.compile(r"/(query|search|compare|stats)$|/items/next$|/worker/jobs/lease$")
+LIFECYCLE = re.compile(r"^(/api/v1/projects|/langsmith/sessions)/[^/]+$")
+
+
+def entry_points(log: list[Any]) -> set[str]:
+    """The IO 2.2 entry points a sequence's writes reached."""
+    result: set[str] = set()
+    for record in log:
+        method, path = record["method"], record["path"].split("?")[0]
+        if method in ("PATCH", "DELETE") and LIFECYCLE.match(path):
+            result.add("E13")
+        if method == "GET" or (method == "POST" and READ_POSTS.search(path)):
+            continue
+        for pattern, name in ENTRY_POINTS:
+            if pattern.match(path):
+                result.add(name)
+                break
+    return result
+
+
+def writes(log: list[Any]) -> int:
+    return sum(
+        1
+        for record in log
+        if record["method"] != "GET"
+        and not (record["method"] == "POST" and READ_POSTS.search(record["path"].split("?")[0]))
+    )
+
+
 MACHINES: dict[str, Any] = {
     "feedback": FeedbackMachine,
     "dataset": DatasetMachine,
@@ -146,6 +191,7 @@ def main() -> None:
     start = time.monotonic()
     totals: Counter[str] = Counter()
     coverage: Counter[str] = Counter()
+    points: Counter[str] = Counter()
     signatures: dict[str, Any] = {}
     records: list[Any] = []
     aborted = False
@@ -177,6 +223,9 @@ def main() -> None:
             c, failure, plan = future.result()
             totals["sequences"] += 1
             totals["requests"] += len(c.log)
+            totals["writes"] += writes(c.log)
+            reached = entry_points(c.log)
+            points.update(reached)
             totals["checks"] += len(c.checks)
             totals["failed" if failure else "known_divergence" if c.known else "passed"] += 1
             if totals["failed"] >= args.max_failures:
@@ -189,6 +238,8 @@ def main() -> None:
                 "known_findings": sorted(c.known),
                 "exception_chain": c.error_info,
                 "requests": len(c.log),
+                "writes": writes(c.log),
+                "entry_points": sorted(reached),
                 "checks": len(c.checks),
             }
             records.append(record)
@@ -250,6 +301,7 @@ def main() -> None:
                 "seed": args.seed,
                 "steps": args.steps,
                 "counts": dict(totals),
+                "entry_points": dict(points),
                 "coverage": dict(coverage),
                 "seconds": time.monotonic() - start,
                 "failures": signatures,

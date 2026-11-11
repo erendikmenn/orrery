@@ -42,6 +42,39 @@ simplifies their parameters while retaining the same invariant and diff paths.
 Replays allocate fresh identities and rebase producer times to the current clock;
 the relative ordering/skew and exact resends are preserved. No API key is needed.
 
+Each sequence creates its own three workspaces, each with a project, so a sequence
+is one replayable unit and a long run keeps no other sequence's archive in memory.
+Besides delivering and resending runs, a sequence may add a workspace price row
+(E12: `POST /api/v1/model-prices` for one of its own model names or a seeded global
+one, with a priority, a `valid_from` before or after its runs and a cache-read
+detail) and deliver an LLM run that states a model and tokens but no cost; the model
+prices each event with `orrery_oracle.model.pricing` over the seeded global rows,
+read once from the same API, and the rows the sequence added, so a row never prices
+an event received before it. It may also rename or delete a project through either
+API in a fourth workspace and send its old name again (E13): the earlier run keeps
+its project, the name now creates a new one, and the old project reads renamed or
+404. `summary.json` counts sent requests (`operations`), the operations they decoded
+(`decoded_operations`) and, per IO 2.2 entry point, the completed sequences that
+wrote to it (`entry_points`).
+
+Volume runs in parallel need one server per campaign process, because the C5 check
+compares that process's own counters. `serve --count N` starts N supplemental
+servers on the lane's stores (HTTP at the lane base + 500 + i, gRPC + 600 + i;
+`down` and `unserve` stop them by recorded PID), and
+
+```
+uv run --project python/oracle/live python -m orrery_oracle_live.volume \
+  --endpoints <comma-separated> --runs 200 --sequences 100 --seed 2026111100 \
+  --output python/oracle/.campaign/volume
+```
+
+runs seeded `run` campaigns, one per free server, and adds their summaries up in
+`volume-summary.json` with every divergence and the run that found it. It requires a
+clean committed tree, as the domain runner does. The domain runner's summary counts
+writes (requests other than reads) and, per entry point, the sequences that wrote
+to it; there E13 counts only a rename or delete, since every sequence creates its
+project.
+
 Defaults follow the oracle's written gap policies. `--has-start all_starts`,
 `--missing-parent-time current_child`, and `--error-encoding raw` expose alternatives.
 Every report states the policy used. Changing policies is not a product fix.

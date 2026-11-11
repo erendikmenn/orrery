@@ -172,6 +172,7 @@ class Generator:
 
     def __init__(self, workspace: str, project_id: str) -> None:
         self.campaign = SimpleNamespace(projects=[project_id], workspaces=[workspace])
+        self.workspaces, self.projects = [workspace], [project_id]
         namespace = uuid4()
         self.anchor = time.time_ns() // 1000 - 1_000_000
         self.ids = [uuid5(namespace, str(index)) for index in range(3)]

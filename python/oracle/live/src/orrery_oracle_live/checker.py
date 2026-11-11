@@ -16,6 +16,7 @@ from orrery_oracle.model.events import Event
 from orrery_oracle.model.ids import Segment, build_dotted_order, parse_dotted_order
 from orrery_oracle.model.merge import MergedRun, MergePolicy, depth, merge_all
 from orrery_oracle.model.offload import PAYLOAD_FIELDS, list_preview
+from orrery_oracle.model.pricing import Price
 from orrery_oracle.model.rollup import rollup, totals
 from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import LayerCheck, TraceReport, compare, diff
@@ -33,6 +34,7 @@ from .normalize import (
     stored,
 )
 from .policy import DEFAULT_POLICY, Policy
+from .prices import priced
 from .probes import Probes
 
 
@@ -84,6 +86,8 @@ class Checker:
         self.steps = 0
         self.plan: list[Json] = []
         self.failures: dict[str, list[Json]] = {}
+        # Price rows in force (data-model 9): the lockstep fills it; empty prices nothing.
+        self.prices: list[Price] = []
 
     def check(self, layer: int, expected: Json, observed: Json, note: str) -> None:
         self.checks.append(compare(layer, expected, observed, note=note))
@@ -161,7 +165,10 @@ class Checker:
             return self.finish(answer, workspace)
         touched: set[tuple[str, str]] = set()
         for index, op in enumerate(ops):
-            prediction = normalize(op, envelope, index, error_encoding=self.policy.error_encoding)
+            prediction = priced(
+                normalize(op, envelope, index, error_encoding=self.policy.error_encoding),
+                self.prices,
+            )
             touched.add((workspace, str(prediction.event.identity.trace_id)))
             if not duplicate[index]:
                 self.predictions.append(prediction)

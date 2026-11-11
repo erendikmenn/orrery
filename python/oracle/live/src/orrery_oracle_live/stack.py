@@ -27,9 +27,13 @@ CLICKHOUSE_PORT, POSTGRES_PORT, HTTP_PORT, GRPC_PORT = (
 )
 PORTS = (CLICKHOUSE_PORT, BASE + 900, POSTGRES_PORT, BASE + 333, HTTP_PORT, GRPC_PORT)
 ENDPOINT = f"http://127.0.0.1:{HTTP_PORT}"
+# Supplemental servers on the same stores, each its own process with its own counters,
+# so lockstep runs in parallel keep exact per-process metric deltas (C5): HTTP at
+# BASE + 500 + i, gRPC at BASE + 600 + i.
+EXTRA_LIMIT = 100
 
 
-def environment() -> dict[str, str]:
+def environment(http_port: int = HTTP_PORT, grpc_port: int = GRPC_PORT) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -49,8 +53,8 @@ def environment() -> dict[str, str]:
             "ORRERY_POSTGRES_DB": "orrery",
             "ORRERY_CLICKHOUSE_URL": f"http://127.0.0.1:{CLICKHOUSE_PORT}",
             "ORRERY_DATABASE_URL": f"postgres://orrery:orrery-dev@127.0.0.1:{POSTGRES_PORT}/orrery",
-            "ORRERY_LISTEN": f"127.0.0.1:{HTTP_PORT}",
-            "ORRERY_OTLP_GRPC_LISTEN": f"127.0.0.1:{GRPC_PORT}",
+            "ORRERY_LISTEN": f"127.0.0.1:{http_port}",
+            "ORRERY_OTLP_GRPC_LISTEN": f"127.0.0.1:{grpc_port}",
             "ORRERY_BLOB_URL": "file://" + str(STATE / "blobs"),
             "ORRERY_AUTH": "local",
             "ORRERY_ROLE": "all",
@@ -139,7 +143,81 @@ def start() -> None:
         raise
 
 
+def _wait_ready(endpoint: str, child: subprocess.Popen[bytes]) -> None:
+    with httpx.Client(trust_env=False) as client:
+        for _ in range(120):
+            if child.poll() is not None:
+                raise RuntimeError("orrery exited; inspect campaign server log")
+            try:
+                if client.get(endpoint + "/readyz").status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.5)
+    raise RuntimeError("orrery readiness deadline exceeded")
+
+
+def start_extra(count: int) -> list[str]:
+    """Start `count` supplemental servers on the stack's stores; returns their endpoints."""
+    if not (STATE / "server.pid").exists():
+        raise RuntimeError("start the stack first")
+    if not 0 < count <= EXTRA_LIMIT or (STATE / "extra.json").exists():
+        raise RuntimeError("supplemental servers already run, or count out of range")
+    servers: list[dict[str, int | str]] = []
+    try:
+        for index in range(count):
+            http, grpc = BASE + 500 + index, BASE + 600 + index
+            for port in (http, grpc):
+                if not BASE <= port <= LAST:
+                    raise RuntimeError("campaign port outside this lane")
+                refuse_occupied(port)
+            with (STATE / f"server-{http}.log").open("ab") as log:
+                child = subprocess.Popen(
+                    [str(ROOT / "target/debug/orrery"), "--role", "all"],
+                    cwd=ROOT,
+                    env={**environment(http, grpc), "ORRERY_MIGRATE": "false"},
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,
+                )
+            endpoint = f"http://127.0.0.1:{http}"
+            servers.append({"pid": child.pid, "endpoint": endpoint})
+            (STATE / "extra.json").write_text(json.dumps(servers, indent=2) + "\n")
+            _wait_ready(endpoint, child)
+    except BaseException:
+        stop_extra()
+        raise
+    return [str(server["endpoint"]) for server in servers]
+
+
+def _terminate(pid: int) -> None:
+    command = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if not command:
+        return
+    if not command.startswith(str(ROOT / "target/debug/orrery") + " "):
+        raise RuntimeError("PID ownership mismatch; refusing to signal")
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(60):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.5)
+    os.kill(pid, signal.SIGKILL)
+
+
+def stop_extra() -> None:
+    path = STATE / "extra.json"
+    if path.exists():
+        for server in json.loads(path.read_text()):
+            _terminate(int(server["pid"]))
+        path.unlink()
+
+
 def stop() -> None:
+    stop_extra()
     pid_file = STATE / "server.pid"
     if pid_file.exists():
         pid = int(pid_file.read_text())

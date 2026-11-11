@@ -115,8 +115,9 @@ def machine(tmp_path):
         seed=1,
         policy=DEFAULT_POLICY,
         revision="test",
-        workspaces=[str(UUID(int=1))],
-        projects=[SESSION],
+        # Each sequence asks the campaign for its own workspaces; offline, one answer.
+        workspace=lambda driver, index: (str(UUID(int=1)), SESSION),
+        global_prices=[],
     )
     return TracingMachine(campaign)
 
