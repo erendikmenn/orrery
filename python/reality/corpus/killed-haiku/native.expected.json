@@ -2,7 +2,7 @@
  "queries": {
   "all": 2,
   "failed": 0,
-  "model_runs": 0,
+  "model_runs": 1,
   "roots": 0,
   "search_scenario_word": 0
  },
@@ -19,18 +19,18 @@
    "total_cost": null
   },
   "4b2a45a6-d9c3-284a-c9e1-9527b0f77937": {
-   "completion_tokens": null,
-   "langsmith": "8b1f77c692c609611fe5c810b80748fab374b10e4bf4c0c5c4b32a36697903ba",
+   "completion_tokens": 87,
+   "langsmith": "a3b88e015ea2144c4b82ef7dc23e1bb6bdd9a7528f6e4fd8cf48cc8d9cb66e13",
    "name": "claude_code.llm_request",
-   "native": "7605e69b75ec100c0f3fe9651933c453029d6a37523012501bd4c7eacd75e8a7",
+   "native": "a827c7ae5914c36468d3e83987e5d9827dd777fbf2c9c0f2458bcdd76faee336",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-   "prompt_tokens": null,
-   "run_type": "chain",
+   "prompt_tokens": 8021,
+   "run_type": "llm",
    "status": "success",
-   "total_cost": null
+   "total_cost": 0.00016161
   }
  },
- "stats": "035ec5d72d03fbbbac63e7fda7995dea23dc690114c72606e2c8bed5cbac5ef2",
- "threads": "9bf8200b2b2d23adbe639df20fdfcf3f27e7a0cbe186ba6f7650cad3a2778279",
- "trees": "edc31eb3435f51ddbc8142ae92db647f31e730d3416efa52529fd3ad1da3ace8"
+ "stats": "578f49deea851aa70f83d03e25581fc99308e7b7f6485d7d364c000bc0afc492",
+ "threads": "f866d7f68605010fd1cbd52f80c7461cd00c38f280edd89fae7bff3390ee81b0",
+ "trees": "9e4d03c6893eee3c370a4260ee6681e9b9a533fcdae104e96242d77cee72bd02"
 }

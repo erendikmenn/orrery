@@ -153,6 +153,10 @@ wires and the read-back digests of all eight fixtures that follow a tag came out
 byte the same, and only `source_run` changed. They run in `just e2e` through
 `python/reality/tests/test_corpus.py`, at no model cost. Codex's native export is left out:
 it is large, and it names the tools and servers of the account that ran it.
+OTLP mapping rules 7 (RL-003) changed what the four Claude Code `native` fixtures read
+back, and their digests were refreshed with `corpus refresh`: their 11
+`claude_code.llm_request` spans are now `llm` runs with tokens and a cost, which reach
+their parents' rollups. The other 23 read back as before.
 
 ## Pilot: ground truth against orrery
 

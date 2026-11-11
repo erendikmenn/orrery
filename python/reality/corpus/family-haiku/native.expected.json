@@ -2,7 +2,7 @@
  "queries": {
   "all": 7,
   "failed": 0,
-  "model_runs": 0,
+  "model_runs": 2,
   "roots": 1,
   "search_scenario_word": 0
  },
@@ -19,26 +19,26 @@
    "total_cost": null
   },
   "75574ef4-759e-0ae6-eeb9-1a352cf376c1": {
-   "completion_tokens": null,
-   "langsmith": "d42f32ccbea3888bd674daf3534467a53c93236f23d96fc332e2575e0f15c34f",
+   "completion_tokens": 136,
+   "langsmith": "4332018f5013a0a7280bc3ba7f771754ca6cb8f525dc1441cbc6946211fd4a9c",
    "name": "claude_code.interaction",
-   "native": "4523914834ce509ace280efa35c557faf9fcb9a6bebb10502daf9cfed3b0509e",
+   "native": "83b1efee48ce861d45ae714e1e85d0d4b71f0e7fb62b8346e6ca930dd6619fe9",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-   "prompt_tokens": null,
+   "prompt_tokens": 3868,
    "run_type": "chain",
    "status": "success",
-   "total_cost": null
+   "total_cost": 0.000162355
   },
   "882226d3-ff44-092e-eeb9-1a352cf376c1": {
-   "completion_tokens": null,
-   "langsmith": "fef286c50a6a19884c077fd99d7523b0b42fbba10e3ce9e6812f652d60f56a04",
+   "completion_tokens": 103,
+   "langsmith": "bda4767333b2984ff79202e7db09acad4ef64a57d0a3b5592b2f6a166a5665ba",
    "name": "claude_code.llm_request",
-   "native": "9adfe6ab91d3e4cd22e99f91481feefc14a827b11965f86493f81bdb24d39186",
+   "native": "14ee8b128e48ea7d916c57fc5f7b42fa44615455a8b0c38b255906e67da888b3",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-   "prompt_tokens": null,
-   "run_type": "chain",
+   "prompt_tokens": 1858,
+   "run_type": "llm",
    "status": "success",
-   "total_cost": null
+   "total_cost": 0.000108095
   },
   "8acfa817-8ec2-1c50-eeb9-1a352cf376c1": {
    "completion_tokens": null,
@@ -52,26 +52,26 @@
    "total_cost": null
   },
   "8b8e070f-a22a-cca2-eeb9-1a352cf376c1": {
-   "completion_tokens": null,
-   "langsmith": "eb823dc69a4019d8961872799542ef8c8e17bd9a399557404cbb0a76b3d676f8",
+   "completion_tokens": 33,
+   "langsmith": "a45bb951f2c15f4e51cd5f106f6082f29330b390eecb181ea781738de64028f8",
    "name": "claude_code.llm_request",
-   "native": "c30b1c066c32e4964280e79f7274479f73a96af733f7984782b2b1f030b687e5",
+   "native": "44e8d00c264eaf051d4467ef4877ffc420f763772d2b01fc33d06a1e107572ed",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-   "prompt_tokens": null,
-   "run_type": "chain",
+   "prompt_tokens": 2010,
+   "run_type": "llm",
    "status": "success",
-   "total_cost": null
+   "total_cost": 5.426e-05
   },
   "b6188b9f-cffe-bb9e-eeb9-1a352cf376c1": {
-   "completion_tokens": null,
-   "langsmith": "baecfb3d62d6fec24105828d6dd4da479dcf01af4fabfc648e23ad1b284a6cd5",
+   "completion_tokens": 136,
+   "langsmith": "3c06906e5193e99a8f078e07fab7dbd869647e4ce1ffc8f20fe2706781b96927",
    "name": "orchestrator",
-   "native": "46f957b4b0cfbbcb360f3ecd520362a93854c01ec8b115723bfc3d14c8ecab59",
+   "native": "786ec18b3a7c905fdf37cc4cfc1b890f6d82d4fff0ef80ab6dd8fb4599093709",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-   "prompt_tokens": null,
+   "prompt_tokens": 3868,
    "run_type": "chain",
    "status": "success",
-   "total_cost": null
+   "total_cost": 0.000162355
   },
   "bacf0fe7-30d5-f58b-eeb9-1a352cf376c1": {
    "completion_tokens": null,
@@ -85,7 +85,7 @@
    "total_cost": null
   }
  },
- "stats": "ac149ac2745077d4007caf2b8dda94a7a2fa71013354ec018871472d92febe10",
+ "stats": "d5eb9bee194aac5abf64df175df4a43479f2a1e625495dc47b1b5694e2912645",
  "threads": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd",
- "trees": "23bae46eba69862ee9355a98f0d92f6258bd82b74098b1d66166f2a45b42ce18"
+ "trees": "1b4079523f978fb99f6b95022104756fb85346be67cf3c851e1c41e4a9ff2769"
 }
