@@ -187,6 +187,19 @@ def test_a_difference_in_an_unmodeled_field_is_a_gap_not_a_pass() -> None:
     assert instance.gap_hits["model"] == 1
 
 
+MODELED_ON_OTLP = ("run_type", "prompt_tokens", "completion_tokens", "total_tokens")
+
+
+@pytest.mark.parametrize("field", MODELED_ON_OTLP)
+def test_a_run_type_or_token_rollup_difference_on_otlp_is_a_failure(field: str) -> None:
+    """The live normalizer models run types and token rollups (data-model 4.2 rules 1, 3, 6
+    and 7, section 9), so a difference there is not excused as a gap."""
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(6, {field: "llm"}, {field: "chain"}, "K3 rollup")
+    assert instance.checks[0].status == "fail"
+    assert instance.gap_hits == {}
+
+
 def test_any_modeled_field_in_the_difference_keeps_the_failure() -> None:
     instance = checker({"model": "no table"})
     instance.check(3, {"model": None, "name": "a"}, {"model": "m", "name": "b"}, "note")
