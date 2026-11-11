@@ -66,6 +66,7 @@ NOT_A_PORT = {
     "python/tools/tests/test_lab_budget.py": {50000},
     "scripts/security.sh": {40000},
     # Token counts the real-traffic corpus recorded.
+    "crates/orrery-ingest/fixtures/otlp/codex.json": {46848, 53840, 54044},
     "python/reality/corpus/big-output-luna/langsmith.expected.json": {55921},
     "python/reality/corpus/big-output-luna/otel.expected.json": {55921},
     "python/reality/corpus/cannot-fix-terra/langsmith.expected.json": {36347},

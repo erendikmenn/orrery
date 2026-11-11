@@ -192,7 +192,7 @@ queries), **D** = `trace_runs` (trace and run detail).
 | `parent_run_id` | `Nullable(UUID)` | L D | `parent_run_id` | parent span id ([3.3](#33-otel-ids-and-langsmith-ids)) |
 | `dotted_order` | `Nullable(String)` | L D | `dotted_order` | none; derived at read time ([section 6](#6-dotted_order)) |
 | `end_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | `end_time` (ISO 8601 or epoch ms) | `end_time_unix_nano` (0, an open span: not provided) |
-| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds, else plus `ai.response.msToFirstChunk` milliseconds |
+| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds, else plus `ai.response.msToFirstChunk` milliseconds, else, on a Claude Code span of [4.2](#42-run-types) rule 7, plus `ttft_ms` milliseconds |
 | `reference_example_id` | `Nullable(UUID)` | L D | `reference_example_id` | `langsmith.reference_example_id`, `orrery.reference_example_id` |
 | `thread_id` | `Nullable(String)` | L D | [section 7](#7-threads) | [section 7](#7-threads) |
 | `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `langsmith.metadata.ls_model_name`, `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name`; on the model calls of [4.2](#42-run-types) rule 6, `ai.response.model`, `ai.model.id` |
@@ -250,23 +250,28 @@ queries), **D** = `trace_runs` (trace and run detail).
 - The raw OTel attribute map is kept in `attributes`, except redacted keys
   ([4.4](#44-personal-data)), whatever the mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
-  protocol (`otlp::MAPPING_RULES`); an event's rule version is recorded
-  in the archive envelope, so replay can use either the recorded or the
-  current rules, under the replay rule in [8.4](#84-raw-event-archive).
+  protocol (`otlp::MAPPING_RULES`, 7); an event's rule version is recorded
+  in the archive envelope, and replay applies it, under the replay rule in
+  [8.4](#84-raw-event-archive). Replaying old records under later rules is not
+  implemented ([section 14](#14-open-items)).
   Explicit OpenInference attributes win over values inferred from
   `gen_ai.*`, and LangSmith's (the SDK's own values) over both. The rules from
   version 5 on read the Vercel AI SDK's `ai.*` attributes, which rank last; a
   record of an earlier version replays without them. Version 6 removes redacted
   keys before mapping ([4.4](#44-personal-data)); a binary older than version 6
-  skips such a record rather than restore their values.
+  skips such a record rather than restore their values. The rules from version 7
+  on apply the producer profiles of [4.2](#42-run-types) rule 7 and
+  [section 9](#9-tokens-and-cost); a record of an earlier version replays without
+  them.
 - Attribute values are read from the span; repeated keys keep their last
   value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
   JSON alike), so one bad string never refuses a request.
 - The rules were checked against exports captured from the instrumentations
   themselves (`crates/orrery-ingest/fixtures/otlp/`: the OpenTelemetry
   OpenAI instrumentation with the latest GenAI conventions, OpenInference,
-  Langfuse 5, Traceloop 0.62 (OpenAI and Ollama) and the langsmith SDK's
-  OTel mode).
+  Langfuse 5, Traceloop 0.62 (OpenAI and Ollama), the langsmith SDK's
+  OTel mode, and the native exports of Claude Code 2.1.291 and 2.1.319 and
+  Codex 0.166.0-alpha.6 and 0.167.0, with personal values removed).
 - Run fields not listed (LangSmith `manifest_id`, `app_path`, `in_dataset`,
   `child_run_ids`) are derived or not stored.
 
@@ -301,7 +306,24 @@ For OTLP spans the first rule that applies wins:
    `tool`. The operations around them (`ai.generateText` and so on) repeat
    their calls' usage as `ai.usage.*` and stay `chain`, so they count nothing
    twice.
-7. Otherwise `chain`.
+7. A producer profile (mapping rules 7 on): a span that no earlier rule typed
+   and that matches a row below is `llm`.
+
+   | Producer | A span matches when |
+   | --- | --- |
+   | Claude Code | its instrumentation scope is `com.anthropic.claude_code.tracing` and `span.type` is `llm_request` |
+   | Codex | `codex.usage.total_tokens` holds a count ([section 9](#9-tokens-and-cost)) |
+
+   Usage or a model name alone never makes a model call, because a wrapper can
+   carry both: pydantic-ai 1.0's `agent run` sets its calls' summed
+   `gen_ai.usage.*` with no operation name or agent attribute, and ADK's legacy
+   `call_llm` carries usage and a model around a `generate_content` span that
+   carries them too. Ingest cannot see a span's children, so counting such a
+   span would silently double its tokens. A row is added only from a captured
+   export that shows the span's nesting, under a new rules version
+   ([ADR 0037](../adr/0037-producer-profiles-for-model-calls.md)). An earlier
+   rule wins, so a row retires itself when its producer adopts operation names.
+8. Otherwise `chain`.
 
 ### 4.3 Full-text search
 
@@ -380,7 +402,10 @@ because the client states each field and the SDK has its own hiding options.
 
 `keep_keys` may name only `default_redacted` keys. `drop_keys` holds at most 64
 keys of at most 128 bytes and may not name a `reserved` key: those carry project
-routing, identity, experiment links, model, provider and usage. Only an admin
+routing, identity, experiment links, model, provider and usage. The names the
+producer profiles of [4.2](#42-run-types) rule 7 read are not reserved, since they
+are generic (`span.type`, `input_tokens`); a policy that drops one leaves what it
+gives unknown. Only an admin
 principal changes a policy, and every change is kept with who made it. A change
 applies to requests received afterwards, within 10 seconds while the metadata
 store is reachable, and never alters stored rows. When the store is unreachable,
@@ -1104,6 +1129,23 @@ boundary checks are engine conformance, not an independent matching oracle.
       (`gen_ai.usage.reasoning.output_tokens`, Traceloop's
       `gen_ai.usage.reasoning_tokens` and `llm.usage.reasoning_tokens`,
       `llm.token_count.completion_details.reasoning`).
+    - Producer profiles (mapping rules 7 on), on a span that matches a row of
+      [4.2](#42-run-types) rule 7, whichever rule typed it. Each fills a count
+      only where the attributes above, Langfuse's objects included, give none:
+      - Claude Code: input is the checked sum of `input_tokens`,
+        `cache_read_tokens` and `cache_creation_tokens`, because its
+        `input_tokens` leaves out cached tokens while `prompt_tokens` and the
+        pricing budget include them. All three must hold a valid count: this
+        producer sends a cache count of 0 as 0, so an absent part is unknown.
+        Otherwise, and on overflow, input stays absent and the valid counts
+        remain. Output is `output_tokens`; the `cache_read` and
+        `cache_creation` details are `cache_read_tokens` and
+        `cache_creation_tokens`.
+      - Codex: the `reasoning` detail is `codex.usage.reasoning_output_tokens`.
+        Its span names no model, so it is not priced, and its duration is its
+        stream handler's, not the model call's.
+      - `codex.turn.token_usage.*` repeats a turn's calls on
+        `session_task.turn` and is never read.
     - `usage_details` holds the result in the shape of LangSmith's
       `usage_metadata` (`input_tokens`, `output_tokens`, `total_tokens`,
       `input_token_details` with `cache_read`, `cache_creation`, `audio`,
@@ -1174,7 +1216,11 @@ boundary checks are engine conformance, not an independent matching oracle.
     `completion_cost` when `completion_tokens` is, and `total_cost` is the
     sum of the parts set; with only `total_tokens` known nothing is
     computed. Prices that change above a prompt size (tiers) are not
-    modeled: the row's price applies to every token.
+    modeled: the row's price applies to every token. A cache write is priced
+    at the row's one `cache_creation` price, whatever its lifetime: neither the
+    row nor a span without the split tells a five-minute write from a one-hour
+    one, and Anthropic charges them 1.25 and 2 times input, so such a cost can
+    read low. A workspace row can set another price.
   - Without a matching row the costs stay NULL: unknown, never 0. The
     event that provides the token counts must also provide the model and
     run type: both SDKs repeat `run_type` and a non-empty `extra` (with
@@ -1697,8 +1743,14 @@ reads retain their complete payloads.
   instrumentation emits the current GenAI attributes while its Ollama
   instrumentation still emits the indexed `gen_ai.prompt.{i}.*` form). A
   correction is a new rule version, not a schema change.
-- Prices that depend on the prompt size (tiers) and per-request charges
-  are not modeled; the base per-token price applies.
+- Prices that depend on the prompt size (tiers) or a cache write's lifetime,
+  and per-request charges, are not modeled; the base per-token price applies.
+- Replaying old records under later rules is not implemented: `orrery replay`
+  applies each record's recorded rules. It needs an explicit version
+  (`--rules N`, never "current", whose meaning changes with the binary), a
+  fresh target, and a per-workspace record of the rules applied, which every
+  later replay of that workspace honors; without that record a later replay
+  would restore the old mapping under the same merge keys.
 - A read that looks for rootless traces ([5.7](#57-traces-without-a-root): a
   `root_state` filter without `present`, the rootless counts, threads) skips a
   trace with a root row in its projects and range. A losing identity

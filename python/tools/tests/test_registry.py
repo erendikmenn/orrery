@@ -272,10 +272,10 @@ def test_active_chaos_needs_a_numeric_recovery_deadline() -> None:
 def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> None:
     data = storage.read_registry(REPO / "tests/registry")
     model.validate(data)
-    assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 415, "P1": 304, "P2": 34}
+    assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 417, "P1": 305, "P2": 34}
     sources = [s for row in data["rows"] for s in row["sources"]]
     assert Counter(s["id"].split(":")[0] for s in sources) == {
-        "AC": 774,
+        "AC": 777,
         "DEC": 1,
         "IO": 184,
         "SC": 342,
@@ -292,18 +292,18 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
     assert cli.main(["report", "--output", str(tmp_path)]) == 0
     report = json.loads((tmp_path / "matrix.json").read_text())
     assert report["counts"] == {
-        "criteria": 753,
-        "source_rows": 1550,
-        "registry_rows": 1506,
-        "distinct_behaviours": 1341,
+        "criteria": 756,
+        "source_rows": 1553,
+        "registry_rows": 1509,
+        "distinct_behaviours": 1344,
         "conformance": 111,
         "volume": 40,
         "excluded": 14,
         "establishes": 23,
         "passing_behaviours": 0,
     }
-    assert len(report["uncovered"]["P0"]) == 415
-    assert len(report["uncovered"]["P1"]) == 304
+    assert len(report["uncovered"]["P0"]) == 417
+    assert len(report["uncovered"]["P1"]) == 305
     assert report["counts"]["passing_behaviours"] == 0
     assert (tmp_path / "summary.md").is_file()
     before = (tmp_path / "matrix.json").read_bytes()
@@ -388,7 +388,7 @@ def test_split_dedup_roundtrip_and_deterministic_serialization(tmp_path: Path) -
     storage.write_dedup(tmp_path, data)
     assert storage.read_dedup(tmp_path) == data
     assert len(data["groups"]) == 28
-    assert len(data["amendments"]) == 15
+    assert len(data["amendments"]) == 16
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     data["groups"].reverse()
     storage.write_dedup(tmp_path, data)

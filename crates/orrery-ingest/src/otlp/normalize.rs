@@ -16,15 +16,16 @@
 use orrery_core::ids::{ExampleId, OtelSpanId, OtelTraceId, ProjectId, RunId, TraceId};
 use orrery_core::run::{
     EventKind, InferredRunType, OFFLOAD_PREVIEW_BYTES, Payload, RunFields, RunType,
-    infer_otlp_run_type, metadata_index, truncate_utf8,
+    classify_otlp_run_type, metadata_index, truncate_utf8,
 };
 use orrery_core::thread::{thread_id_from_metadata, thread_id_from_otel};
 use orrery_core::time::Timestamp;
-use orrery_core::usage::{ExtractedUsage, usage_from_otel_with};
+use orrery_core::usage::{ExtractedUsage, ProfileCounts, usage_from_otel_profiled};
 use serde_json::{Map, Value as Json};
 
 use super::messages::{self, EventView, parse_text};
 use super::metadata;
+use super::profile::{self, Producer};
 use super::proto::{
     self, ExportTraceServiceRequest, InstrumentationScope, Resource, STATUS_CODE_ERROR, Span,
 };
@@ -190,8 +191,10 @@ impl ResourceContext {
     }
 }
 
-/// What every span of a scope shares: its raw form.
+/// What every span of a scope shares: its name and its raw form.
 struct ScopeContext {
+    /// The instrumentation scope's name, which a producer profile may read.
+    name: String,
     json: Map<String, Json>,
     truncated: Vec<String>,
     /// The keys redaction removed.
@@ -224,6 +227,7 @@ impl ScopeContext {
             }
         }
         Self {
+            name: scope.map_or_else(String::new, |scope| proto::text(&scope.name).into_owned()),
             json,
             truncated,
             redacted,
@@ -644,13 +648,23 @@ fn add_langsmith_metadata(
 }
 
 /// The span's run type, and whether it is a model or tool call of the Vercel
-/// AI SDK, under the rules in force.
-fn span_run_type(attributes: &Attributes) -> (InferredRunType, bool) {
+/// AI SDK, under the rules in force: the type the attribute rules name, else
+/// a model call when the span matches a producer profile, else `chain`
+/// (`docs/contracts/data-model.md` section 4.2).
+fn span_run_type(attributes: &Attributes, producer: Option<Producer>) -> (InferredRunType, bool) {
     let ai_sdk = messages::ai_sdk_rules();
-    let inferred = infer_otlp_run_type(|name| {
+    let inferred = classify_otlp_run_type(|name| {
         (ai_sdk || name != "ai.operationId")
             .then(|| attributes.str(name))
             .flatten()
+    })
+    .unwrap_or_else(|| InferredRunType {
+        run_type: RunType::new(if producer.is_some() {
+            RunType::LLM
+        } else {
+            RunType::CHAIN
+        }),
+        is_agent: false,
     });
     let call = ai_sdk
         && attributes.str("ai.operationId").is_some()
@@ -680,9 +694,14 @@ fn model_and_provider(
 }
 
 /// The span's usage. An embedding of the Vercel AI SDK reports its tokens,
-/// all of them input, in an attribute of its own.
-fn span_usage(attributes: &Attributes, ai_sdk_embedding: bool) -> ExtractedUsage {
-    usage_from_otel_with(
+/// all of them input, in an attribute of its own; a producer profile's counts
+/// rank after every other source.
+fn span_usage(
+    attributes: &Attributes,
+    ai_sdk_embedding: bool,
+    profile: &ProfileCounts,
+) -> ExtractedUsage {
+    usage_from_otel_profiled(
         |name| match name {
             "gen_ai.usage.input_tokens" if ai_sdk_embedding => attributes
                 .get(name)
@@ -691,6 +710,7 @@ fn span_usage(attributes: &Attributes, ai_sdk_embedding: bool) -> ExtractedUsage
         },
         crate::json::count_policy(),
         crate::json::cost_policy(),
+        profile,
     )
 }
 
@@ -723,7 +743,8 @@ fn normalize_span(
         .map(|(name, attributes)| EventView { name, attributes })
         .collect();
 
-    let (inferred, ai_sdk_call) = span_run_type(&attributes);
+    let producer = profile::producer(&scope.name, &attributes);
+    let (inferred, ai_sdk_call) = span_run_type(&attributes, producer);
     let name = attributes
         .first_str(NAME_ATTRIBUTES)
         .or_else(|| {
@@ -753,6 +774,7 @@ fn normalize_span(
     let usage = span_usage(
         &attributes,
         ai_sdk_call && inferred.run_type.as_str() == RunType::EMBEDDING,
+        &profile::counts(producer, &attributes),
     );
     let fields = RunFields {
         name: Some(name),
@@ -760,7 +782,8 @@ fn normalize_span(
         parent_run_id,
         dotted_order: None,
         end_time,
-        first_token_time: first_token_time(&attributes, start_time),
+        first_token_time: first_token_time(&attributes, start_time)
+            .or_else(|| profile::first_token_time(producer, &attributes, start_time)),
         reference_example_id: EXAMPLE_ATTRIBUTES
             .iter()
             .find_map(|name| attributes.str(name)?.trim().parse::<ExampleId>().ok()),
