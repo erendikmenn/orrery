@@ -1,0 +1,50 @@
+# The compat matrix (RB 6.1 to 6.3, RC-7): what `python -m tools.compat` runs.
+# Every cell runs its core suite against this tree's orrery on the lane's stores,
+# in an environment of its own under target/compat (nothing here is a lockfile of
+# the repository). Versions were read from PyPI and npm on 2026-11-11: the last
+# patch of each minor, the pinned contract versions and the latest. pnpm's minimum
+# release age keeps a release younger than a day out of the latest JS cell.
+
+[python]
+pinned = "0.14.13"
+python = "3.12"
+# The latest, then the last patch of every minor down to 0.3 (the floor the current
+# langchain-core accepts is 0.3.45).
+versions = ["0.14.17", "0.13.0", "0.12.6", "0.11.2", "0.10.18", "0.9.8", "0.8.18",
+            "0.7.38", "0.6.9", "0.5.2", "0.4.60", "0.3.45"]
+# Every other Python on the pinned and the latest SDK.
+pythons = ["3.10", "3.11", "3.13", "3.14"]
+pythons_sdk = ["0.14.13", "0.14.17"]
+
+# Variants of the pinned SDK: an environment variable or an extra each.
+[python.variants]
+uncompressed = { env = { LANGSMITH_DISABLE_RUN_COMPRESSION = "true" } }
+pyo3 = { extra = "langsmith-pyo3" }
+otel-hybrid = { extra = "otel", env = { LANGSMITH_OTEL_ENABLED = "true" } }
+
+[js]
+pinned = "0.11.2"
+node = "26"
+versions = ["0.11.8", "0.10.13", "0.9.0", "0.8.12", "0.7.17", "0.6.3", "0.5.26", "0.4.12",
+            "0.3.87"]
+nodes = ["22", "24"]
+nodes_sdk = ["0.11.2", "0.11.8"]
+
+[otel_python]
+python = "3.12"
+# pinned, latest, and the langsmith[otel] floor.
+versions = ["1.45.1", "1.45.2", "1.30.0"]
+exporters = ["http-proto", "grpc", "http-json"]
+
+[otel_js]
+node = "26"
+exporters = ["http-proto", "http-json", "grpc"]
+
+# Reasoned expected failures, at most ten cells (RC-7). A key is a cell id, or a
+# cell id and a check after `/`; the value says why. An xfail that passes fails
+# the matrix, so the map stays true.
+[xfail]
+"otel-py-1.30.0-http-json" = """No OTLP JSON exporter exists for the 1.30 SDK line: \
+opentelemetry-exporter-otlp-json-http's first release (0.66b0, 2026-09-25) requires \
+opentelemetry-sdk ~= 1.45.0, so the cell cannot install. JSON over HTTP is covered by \
+otel-py-1.45.1-http-json, otel-py-1.45.2-http-json and otel-js-http-json."""

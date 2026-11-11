@@ -200,6 +200,10 @@ cursor's token version). Store rows are compared on the columns both sides have.
 | B-08 | a backup from before a shred, restored: the shred is applied again (D17) |
 | B-09 | seven incremental ClickHouse backups, the last one restored |
 
+The compat matrix of RB 6 (SDK versions of both languages, Python and Node
+versions, SDK variants, OpenTelemetry SDKs and exporters) runs with
+`scripts/compat.sh`; [python/compat](../../python/compat/README.md) describes it.
+
 ## Load comparison
 
 ```sh

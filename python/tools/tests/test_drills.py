@@ -135,3 +135,60 @@ def test_migrations_are_recorded_with_the_checksum_sqlx_computes() -> None:
     if not sql.exists():
         sql = sorted((sql.parent).glob("0001_*.sql"))[0]
     assert len(hashlib.sha384(sql.read_bytes()).hexdigest()) == 96
+
+
+def test_the_matrix_expands_every_axis_and_the_xfail_map_decides_each_check() -> None:
+    from drills.compat import Cell, cells, classify, split_spec
+
+    matrix = {
+        "python": {
+            "pinned": "0.14.13",
+            "python": "3.12",
+            "versions": ["0.3.45"],
+            "pythons": ["3.10"],
+            "pythons_sdk": ["0.14.13"],
+            "variants": {"uncompressed": {"env": {"X": "1"}}, "pyo3": {"extra": "p"}},
+        },
+        "js": {
+            "pinned": "0.11.2",
+            "node": "26",
+            "versions": [],
+            "nodes": ["22"],
+            "nodes_sdk": ["0.11.2"],
+        },
+        "otel_python": {"python": "3.12", "versions": ["1.30.0"], "exporters": ["http-json"]},
+        "otel_js": {"node": "26", "exporters": ["grpc"]},
+    }
+    ids = [c.id for c in cells(matrix)]
+    assert ids == [
+        "py-0.14.13-py3.12",
+        "py-0.3.45-py3.12",
+        "py-0.14.13-py3.10",
+        "py-0.14.13-py3.12-uncompressed",
+        "py-0.14.13-py3.12-pyo3",
+        "js-0.11.2-node26",
+        "js-0.11.2-node22",
+        "otel-py-1.30.0-http-json",
+        "otel-js-grpc",
+    ]
+    variant = cells(matrix)[4]
+    assert variant.packages == ["langsmith[p]==0.14.13"]
+    assert split_spec("@opentelemetry/api") == ("@opentelemetry/api", "latest")
+    assert split_spec("langsmith@0.11.2") == ("langsmith", "0.11.2")
+    cell = Cell("py-x", "python", "3.12", [])
+    report = {
+        "checks": {
+            "a": {"status": "passed"},
+            "b": {"status": "failed", "error": "e"},
+            "c": {"status": "unsupported", "missing": "m"},
+        }
+    }
+    plain = classify(cell, report, {})
+    assert plain["passed"] == ["a"]
+    assert sorted(plain["failed"]) == ["b", "c"]
+    listed = classify(cell, report, {"py-x/b": "why", "py-x/c": "why", "py-x/a": "stale"})
+    assert listed["failed"] == {}
+    assert sorted(listed["xfail"]) == ["b", "c"]
+    assert listed["xpassed"] == ["a"]
+    whole = classify(cell, {"status": "failed", "error": "pnpm"}, {"py-x": "no build"})
+    assert whole["xfail"] == {"suite": "no build"}
