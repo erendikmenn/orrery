@@ -37,9 +37,89 @@ def test_earlier_run_type_rules_win_and_other_operations_fall_through():
     assert mapping.run_type({**model_call, "gen_ai.operation.name": "execute_tool"}) == "tool"
 
 
-def test_invoke_agent_is_refused_because_its_agent_marker_is_not_modelled():
-    with pytest.raises(ValueError, match="invoke_agent"):
-        mapping.run_type({"gen_ai.operation.name": "invoke_agent"})
+def test_invoke_agent_is_a_chain_that_marks_an_agent_in_the_metadata():
+    agent = {"gen_ai.operation.name": "invoke_agent"}
+    assert mapping.run_type(agent) == "chain"
+    assert mapping.metadata(agent) == {"ls_agent": "true"}
+    named = {**agent, "gen_ai.request.model": "m", "gen_ai.provider.name": "p"}
+    assert mapping.metadata(named) == {"ls_model_name": "m", "ls_provider": "p", "ls_agent": "true"}
+    # Rule 3 comes before rule 6, so an `ai.operationId` does not take the mark away.
+    assert mapping.run_type({**agent, "ai.operationId": "ai.generateText.doGenerate"}) == "chain"
+    assert mapping.metadata({"gen_ai.operation.name": "execute_tool"}) == {}
+
+
+def test_an_agent_the_contract_gives_no_answer_for_is_refused():
+    agent = {"gen_ai.operation.name": "invoke_agent"}
+    # Rule 1 types it first: whether the agent mark stays is not said.
+    with pytest.raises(ValueError, match="invoke_agent typed by rule 1"):
+        mapping.run_type({**agent, "langsmith.span.kind": "llm"})
+    # "Unless sent" is said of the model's keys, not of `ls_agent`.
+    with pytest.raises(ValueError, match="ls_agent sent by an agent"):
+        mapping.metadata({**agent, "ai.telemetry.metadata.ls_agent": "false"})
+
+
+def test_the_genai_provider_name_ranks_above_the_system():
+    both = {"gen_ai.provider.name": "anthropic", "gen_ai.system": "system"}
+    assert mapping.provider(both) == "anthropic"
+    assert mapping.provider({**both, "gen_ai.provider.name": ""}) == "system"
+    call = {"ai.operationId": "ai.generateText.doGenerate", "ai.model.provider": "vendor"}
+    assert mapping.provider({**call, "gen_ai.provider.name": "anthropic"}) == "anthropic"
+
+
+def test_genai_messages_are_a_list_of_messages_even_an_empty_one():
+    assert mapping.inputs({"gen_ai.input.messages": '[{"role":"user","content":"hi"}]'}) == {
+        "messages": [{"role": "user", "content": "hi"}]
+    }
+    assert mapping.inputs({"gen_ai.input.messages": "[]"}) == {"messages": []}
+    assert mapping.outputs({"gen_ai.output.messages": '[{"role":"assistant"}]'}) == {
+        "messages": [{"role": "assistant"}]
+    }
+    assert mapping.inputs({"gen_ai.input.messages": ""}) is None
+
+
+@pytest.mark.parametrize("text", ['{"role":"user"}', '"text"', "not json"])
+def test_genai_messages_that_are_not_a_list_are_refused(text):
+    with pytest.raises(ValueError, match=r"gen_ai\.input\.messages"):
+        mapping.inputs({"gen_ai.input.messages": text})
+
+
+def test_genai_sources_rank_above_the_ai_ones_in_contract_order():
+    attributes = {
+        "gen_ai.input.messages": '[{"role":"user"}]',
+        "gen_ai.tool.call.arguments": '{"path":"a.py"}',
+        "ai.prompt": '{"from":"ai"}',
+    }
+    assert mapping.inputs(attributes) == {"messages": [{"role": "user"}]}
+    del attributes["gen_ai.input.messages"]
+    assert mapping.inputs(attributes) == {"path": "a.py"}
+    results = {
+        "gen_ai.output.messages": '[{"role":"assistant"}]',
+        "gen_ai.tool.call.result": "5\n",
+        "ai.response.text": "ai",
+    }
+    assert mapping.outputs(results) == {"messages": [{"role": "assistant"}]}
+    del results["gen_ai.output.messages"]
+    # Data-model 4.1: JSON text is parsed, so a tool that printed `5` reads back as 5.
+    assert mapping.outputs(results) == {"output": 5}
+    assert mapping.outputs({**results, "gen_ai.tool.call.result": "done"}) == {"output": "done"}
+
+
+def test_the_genai_names_real_exporters_send_are_declared_and_the_rest_refused():
+    mapping.declare(
+        [
+            "gen_ai.provider.name",
+            "gen_ai.input.messages",
+            "gen_ai.output.messages",
+            "gen_ai.tool.call.arguments",
+            "gen_ai.tool.call.result",
+            "gen_ai.usage.cache_creation.input_tokens",
+            "gen_ai.usage.reasoning.output_tokens",
+        ]
+    )
+    # Ranked between the messages and the tool call: read by a rule, and not modelled here.
+    for name in ("gen_ai.system_instructions", "gen_ai.prompt", "traceloop.entity.input"):
+        with pytest.raises(ValueError, match=name):
+            mapping.declare([name])
 
 
 def test_model_sources_rank_and_read_ai_names_on_model_calls_only():
