@@ -244,6 +244,31 @@ def test_a_stored_snapshot_narrows_to_what_a_sample_read() -> None:
     assert snapshot.narrowed(full, sampled) == sampled
 
 
+def comparison(home: Path, kinds: dict[str, str]) -> None:
+    """Case files of a comparison under `home`, one per label, of the given kind."""
+    (home / "cases").mkdir(parents=True)
+    for label, kind in kinds.items():
+        (home / "cases" / f"{label}.json").write_text(json.dumps({"case": {"kind": kind}}))
+
+
+def test_the_real_cases_of_a_finished_campaign_are_the_ones_its_index_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(matrix, "COMPARE", tmp_path)
+    comparison(tmp_path / "done", {"a": "real", "b": "real", "twin": "mock"})
+    (tmp_path / "done" / "index.json").write_text(json.dumps({"cases": ["a", "twin"]}))
+    assert corpus.real_labels("done") == ["a"]
+
+
+def test_a_replay_that_was_never_finished_proves_every_real_case_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`campaign-finish` writes the index and runs the judges; a no-cost replay skips both."""
+    monkeypatch.setattr(matrix, "COMPARE", tmp_path)
+    comparison(tmp_path / "replay", {"b": "real", "a": "real", "twin": "mock"})
+    assert corpus.real_labels("replay") == ["a", "b"]
+
+
 def proved_campaign(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Two cases of a comparison, whose stack calls only say that they happened."""
     monkeypatch.setattr(corpus, "PROOFS", tmp_path)

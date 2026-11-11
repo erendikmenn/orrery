@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,634** runner-discovered cases in
-the root test suites: 1,602 Rust, 5,002 pytest (including 2,509 in
-`python/security` and 864 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,752 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **8,636** runner-discovered cases in
+the root test suites: 1,602 Rust, 5,004 pytest (including 2,509 in
+`python/security` and 866 in `python/reality`), 108 Node e2e and 1922 UI tests. The
+body review maps 3,882 tests and retains 4,754 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -311,7 +311,9 @@ real-traffic cases: names no rule reads are dropped and counted, and the OTel
 adapter's spans reach the oracle without a refusal. One existing case, which lists
 the attributes narrowing removes by value kind, now sends names a rule reads, since
 the names it sent are dropped before their kind is asked; its assertions name the
-new keys and are otherwise unchanged.
+new keys and are otherwise unchanged. Two more unmapped real-traffic cases name the
+real cases a corpus proof takes: those a finished campaign's index names, and every
+one a replay holds that was never finished.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
