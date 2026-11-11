@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,618** runner-discovered cases in
-the root test suites: 1,602 Rust, 4,986 pytest (including 2,509 in
-`python/security` and 848 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,736 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **8,621** runner-discovered cases in
+the root test suites: 1,602 Rust, 4,989 pytest (including 2,509 in
+`python/security` and 851 in `python/reality`), 108 Node e2e and 1922 UI tests. The
+body review maps 3,882 tests and retains 4,739 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -300,10 +300,11 @@ unit and one integration case mapped to it. The live oracle reads OTLP rules 7, 
 real-traffic package's unmapped case of an unread OTLP version moves from 7 to 6 and 8.
 The RL-003 review adds two Rust cases: a guard that the native fixtures hold no
 provider-minted id, unmapped, and one mapped to OTLP-051, in which a standard
-first-token source wins over `ttft_ms`; and six unmapped real-traffic cases:
+first-token source wins over `ttft_ms`; and nine unmapped real-traffic cases:
 two in which a native prompt on the wire counts Claude Code's cache tokens,
-and four in which a run-type or token-rollup difference on OTLP is a failure,
-not an oracle gap.
+four in which a run-type or token-rollup difference on OTLP is a failure, not
+an oracle gap, and three in which a span's instrumentation scope survives the
+narrowing to the oracle.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
