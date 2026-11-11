@@ -220,6 +220,11 @@ pub struct Metrics {
     pub ingest_priced_events: Counter,
     /// LangSmith patches whose empty `extra` provided nothing.
     pub ingest_ignored_empty_extras: Counter,
+    /// Live OTLP spans that report a token count and reach the last run-type
+    /// rule (`chain`): a prompt to look for a missing producer profile, not a
+    /// count of lost tokens. No labels: a scope or a producer would be
+    /// unbounded.
+    pub ingest_unmapped_usage_spans: Counter,
     /// The size of each memory budget.
     pub budget_bytes: Family<BudgetLabels, Gauge>,
     /// Bytes reserved from each memory budget.
@@ -341,6 +346,7 @@ impl Metrics {
             ingest_deferred_updates: Gauge::default(),
             ingest_priced_events: Counter::default(),
             ingest_ignored_empty_extras: Counter::default(),
+            ingest_unmapped_usage_spans: Counter::default(),
             budget_bytes: Family::default(),
             budget_reserved_bytes: Family::default(),
             budget_rejections: Family::default(),
@@ -458,6 +464,11 @@ impl Metrics {
             "ingest_ignored_empty_extras",
             "LangSmith patches whose empty extra provided nothing",
             metrics.ingest_ignored_empty_extras.clone(),
+        );
+        registry.register(
+            "ingest_unmapped_usage_spans",
+            "Live OTLP spans that report a token count and reach the chain default",
+            metrics.ingest_unmapped_usage_spans.clone(),
         );
         registry.register_with_unit(
             "memory_budget",

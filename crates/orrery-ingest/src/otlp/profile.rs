@@ -450,6 +450,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_tokens_that_reach_the_chain_default_are_unmapped_usage() {
+        let usage = ("gen_ai.usage.input_tokens", json!(3));
+        // A wrapper's usage reaches the default: the counter's case.
+        assert!(one("pydantic-ai", std::slice::from_ref(&usage)).unmapped_usage);
+        // A span an earlier rule types, a chain answer included, is not.
+        for typed in [
+            ("gen_ai.operation.name", json!("chat")),
+            ("langfuse.observation.type", json!("span")),
+            ("ai.operationId", json!("ai.generateText")),
+        ] {
+            assert!(
+                !one("x", &[typed.clone(), usage.clone()]).unmapped_usage,
+                "{typed:?}"
+            );
+        }
+        // Nor is a producer row's span, nor a default span without a count:
+        // Claude's own names outside its scope are no token count.
+        assert!(!one(CLAUDE_SCOPE, &claude(&[])).unmapped_usage);
+        assert!(!one("x", &claude(&[])).unmapped_usage);
+        assert!(!one("x", &[("gen_ai.usage.input_tokens", json!(-3))]).unmapped_usage);
+        // Records of earlier rules never are.
+        let old =
+            crate::json::with_mapping_rules(6, || one("pydantic-ai", std::slice::from_ref(&usage)));
+        assert!(!old.unmapped_usage);
+    }
+
     /// Not captured: built from pydantic-ai 1.0.0's source, where `agent run`
     /// sets only `model_name`, `agent_name` and `logfire.msg` and, at its end,
     /// the summed `gen_ai.usage.*` of its `chat` calls.

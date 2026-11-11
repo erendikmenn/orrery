@@ -48,7 +48,9 @@ Earlier rules win, so a row retires itself when its producer adopts operation
 names, and a profile's token names apply whichever rule typed the span, each
 only where the standard names give none. A row is added only from a captured
 export that shows the span's nesting, under a new rules version. Every other
-exporter keeps exactly the behaviour of rules 6. A cache write is priced at a price row's
+exporter keeps exactly the behaviour of rules 6. A live span that reports a
+token count and reaches the `chain` default is counted in
+`ingest_unmapped_usage_spans_total`, with no labels. A cache write is priced at a price row's
 one `cache_creation` price whatever its lifetime.
 
 Records keep the rules they were archived under: a record of rules 6 or earlier
@@ -58,7 +60,8 @@ under later rules is not built.
 ## Consequences
 
 - Unknown exporters keep today's behaviour and show 0 rolled-up tokens until a
-  row exists for them; the real-traffic campaign shows where.
+  row exists for them; the counter, when they use standard token names, and the
+  real-traffic campaign show where.
 - Claude Code's calls get their type, tokens and an estimated cost. Codex's get
   type and tokens but no cost, since the usage span names no model, and their
   duration is the stream handler's, not the model call's (RL-019).
@@ -66,7 +69,8 @@ under later rules is not built.
   twice the input price against 1.25 times for five-minute ones, while the span
   does not say which it was (RL-020). A workspace price row can set another
   price.
-- A vendor rename returns its calls to `chain` and shows in the campaign,
+- A vendor rename returns its calls to `chain` and shows in the campaign (and
+  in the counter, for a producer whose spans carry standard token names),
   instead of producing an `llm` run that reads as a real zero.
 - The table must be maintained per producer, and each row needs a capture.
 

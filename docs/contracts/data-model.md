@@ -323,7 +323,10 @@ For OTLP spans the first rule that applies wins:
    export that shows the span's nesting, under a new rules version
    ([ADR 0037](../adr/0037-producer-profiles-for-model-calls.md)). An earlier
    rule wins, so a row retires itself when its producer adopts operation names.
-8. Otherwise `chain`.
+8. Otherwise `chain`. A live span that reaches this rule with a token count
+   ([section 9](#9-tokens-and-cost)) is counted in
+   `ingest_unmapped_usage_spans_total`; its usage stays in `usage_details` and
+   no total changes. A replay counts nothing.
 
 ### 4.3 Full-text search
 

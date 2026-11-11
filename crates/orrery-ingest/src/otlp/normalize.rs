@@ -105,6 +105,10 @@ pub struct NormalizedSpan {
     pub project: SpanProject,
     /// The fields its event provides.
     pub fields: RunFields,
+    /// The span reports a token count and reached the last run-type rule,
+    /// `chain` (mapping rules 7 on, `docs/contracts/data-model.md` section
+    /// 4.2 rule 8).
+    pub unmapped_usage: bool,
 }
 
 /// A span that cannot be stored.
@@ -650,15 +654,20 @@ fn add_langsmith_metadata(
 /// The span's run type, and whether it is a model or tool call of the Vercel
 /// AI SDK, under the rules in force: the type the attribute rules name, else
 /// a model call when the span matches a producer profile, else `chain`
-/// (`docs/contracts/data-model.md` section 4.2).
-fn span_run_type(attributes: &Attributes, producer: Option<Producer>) -> (InferredRunType, bool) {
+/// (`docs/contracts/data-model.md` section 4.2); and whether it reached that
+/// last default.
+fn span_run_type(
+    attributes: &Attributes,
+    producer: Option<Producer>,
+) -> (InferredRunType, bool, bool) {
     let ai_sdk = messages::ai_sdk_rules();
-    let inferred = classify_otlp_run_type(|name| {
+    let classified = classify_otlp_run_type(|name| {
         (ai_sdk || name != "ai.operationId")
             .then(|| attributes.str(name))
             .flatten()
-    })
-    .unwrap_or_else(|| InferredRunType {
+    });
+    let defaulted = classified.is_none() && producer.is_none();
+    let inferred = classified.unwrap_or_else(|| InferredRunType {
         run_type: RunType::new(if producer.is_some() {
             RunType::LLM
         } else {
@@ -669,7 +678,7 @@ fn span_run_type(attributes: &Attributes, producer: Option<Producer>) -> (Inferr
     let call = ai_sdk
         && attributes.str("ai.operationId").is_some()
         && inferred.run_type != RunType::chain();
-    (inferred, call)
+    (inferred, call, defaulted)
 }
 
 /// The span's model and provider.
@@ -744,7 +753,7 @@ fn normalize_span(
         .collect();
 
     let producer = profile::producer(&scope.name, &attributes);
-    let (inferred, ai_sdk_call) = span_run_type(&attributes, producer);
+    let (inferred, ai_sdk_call, defaulted) = span_run_type(&attributes, producer);
     let name = attributes
         .first_str(NAME_ATTRIBUTES)
         .or_else(|| {
@@ -776,6 +785,7 @@ fn normalize_span(
         ai_sdk_call && inferred.run_type.as_str() == RunType::EMBEDDING,
         &profile::counts(producer, &attributes),
     );
+    let unmapped_usage = defaulted && profile::producer_profile_rules() && !usage.tokens.is_empty();
     let fields = RunFields {
         name: Some(name),
         run_type: Some(RunType::new(inferred.run_type.as_str())),
@@ -819,6 +829,7 @@ fn normalize_span(
         },
         project,
         fields,
+        unmapped_usage,
     })
 }
 
