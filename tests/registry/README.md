@@ -330,6 +330,9 @@ rules 8 with their assertions otherwise unchanged.
 The fix of P3 (OTLP mapping rules 9: an AI SDK embedding's `ai.usage.tokens` ranks after
 the other input counts) adds one Rust unit case mapped to OTLP-037, and the two
 integration cases expect rules 9.
+The live oracle then reads OTLP rules 9: the real-traffic case of a reviewed version
+moves from 8 to 9 and the unread one from 7 to 8, and three real-traffic cases deliver at
+rules 9 with their assertions otherwise unchanged.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

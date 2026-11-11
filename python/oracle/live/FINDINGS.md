@@ -58,8 +58,9 @@ them, project and bucket totals included.
 uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/ai-usage-tokens-rank.json --strict
 ```
 
-Open. Fixing it changes what a span maps to, so it needs the rules version the
-coordinator is settling.
+Fixed by OTLP mapping rules 9 (data-model 4.1 and 9): `ai.usage.tokens` stands in
+only when the three named input sources give no count, and records of rules 8 or
+earlier replay with the old reading.
 
 ### P4 — A first chunk of whole milliseconds lands a microsecond early
 
