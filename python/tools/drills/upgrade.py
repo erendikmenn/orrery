@@ -49,10 +49,20 @@ SERVER_TABLES = frozenset(
 VOLATILE_COLUMNS = frozenset({"last_used_at", "heartbeat_at", "updated_at"})
 
 
-def _rows(ctx: Context, deployment: Deployment) -> dict[str, Any]:
+#: Migration bookkeeping changes by design across an upgrade (new versions, and
+#: the renumbered rule-tie migration moved from 25 to 37); `_compare` reports it
+#: apart from the data.
+BOOKKEEPING = frozenset({"_sqlx_migrations", "orrery_schema_migrations"})
+
+
+def _rows(
+    ctx: Context, deployment: Deployment, like: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Store rows; ClickHouse rows hashed over the columns `like` hashed, if given."""
+    columns = {t: v["hashed"] for t, v in like["ch"].items()} if like else None
     return {
         "pg": ctx.stores.pg_rows(deployment.pg_database),
-        "ch": ctx.stores.ch_rows(deployment.ch_database),
+        "ch": ctx.stores.ch_rows(deployment.ch_database, columns),
     }
 
 
@@ -60,7 +70,8 @@ def _compare(
     ctx: Context, before: dict[str, Any], after: dict[str, Any], *, grown: bool = False
 ) -> dict[str, Any]:
     """Rows on common columns; `grown` when the drill wrote more since `before`, so
-    every table only has to keep its earlier rows."""
+    every table only has to keep its earlier rows. Migration bookkeeping is listed
+    under `migrations`, not compared."""
     from .stores import compare_rows
 
     def drop(rows: dict[str, Any]) -> dict[str, Any]:
@@ -70,8 +81,25 @@ def _compare(
                 "rows": data["rows"],
             }
             for table, data in rows.items()
+            if table not in BOOKKEEPING
         }
 
+    def data(rows: dict[str, Any]) -> dict[str, Any]:
+        return {t: v for t, v in rows.items() if t not in BOOKKEEPING}
+
+    migrations = {
+        "pg_rows": [
+            len(before["pg"].get("_sqlx_migrations", {}).get("rows", [])),
+            len(after["pg"].get("_sqlx_migrations", {}).get("rows", [])),
+        ],
+        "pg_versions_after": sorted(
+            int(r["version"]) for r in after["pg"].get("_sqlx_migrations", {}).get("rows", [])
+        ),
+        "ch_rows": [
+            len(before["ch"].get("orrery_schema_migrations", {}).get("hashes", [])),
+            len(after["ch"].get("orrery_schema_migrations", {}).get("hashes", [])),
+        ],
+    }
     return {
         "pg": compare_rows(
             drop(before["pg"]),
@@ -79,12 +107,11 @@ def _compare(
             superset_tables=frozenset(after["pg"]) if grown else SERVER_TABLES,
         ),
         "ch": compare_rows(
-            before["ch"],
-            after["ch"],
-            superset_tables=frozenset(after["ch"])
-            if grown
-            else frozenset({"orrery_schema_migrations"}),
+            data(before["ch"]),
+            data(after["ch"]),
+            superset_tables=frozenset(after["ch"]) if grown else frozenset(),
         ),
+        "migrations": migrations,
     }
 
 
@@ -187,7 +214,7 @@ def upgrade(ctx: Context, drill: str) -> dict[str, Any]:
         ctx.save("snapshot-both", s1)
     new.stop()
     ctx.processes.remove(new)
-    rows1 = _rows(ctx, dep)
+    rows1 = _rows(ctx, dep, rows0)
     result["rows"] = _compare(ctx, rows0, rows1, grown=drill == "U-02")
     checks["rows_kept"] = result["rows"]["pg"]["equal"] and result["rows"]["ch"]["equal"]
     if drill in ("U-02", "U-03"):
@@ -342,6 +369,9 @@ def _cross_cursors(prev_api: Process, cur_api: Process, project: str) -> dict[st
     return out
 
 
+#: `orrery_meta::RENUMBERED_MIGRATIONS`: (recorded version, current version).
+RENUMBERED = ((25, 37),)
+
 REFUSAL = re.compile(rb"(does not know|missing in the resolved migrations|newer schema)")
 
 
@@ -365,7 +395,7 @@ def downgrade(ctx: Context) -> dict[str, Any]:
     result["serve_exit"] = process.popen.poll()
     process.stop()
     ctx.processes.remove(process)
-    rows1 = _rows(ctx, dep)
+    rows1 = _rows(ctx, dep, rows0)
     result["rows"] = _compare(ctx, rows0, rows1)
     after = ctx.start(dep, cur, "after", migrate=False)
     s1 = stable_snapshot(after.port)
@@ -396,20 +426,36 @@ def crash_migration(ctx: Context) -> dict[str, Any]:
     code, _ = ctx.run(reference, cur, "reference-migrate", "migrate")
     ref_schema = _pg_schema(ctx, reference.pg_database)
     ref_ch = _ch_schema(ctx, reference.ch_database)
-    applied = {
-        int(v)
-        for v in ctx.stores.psql(base.pg_database, "SELECT version FROM _sqlx_migrations").split()
-    }
-    pending = [
-        p
-        for p in sorted((ctx.current.source / "crates/orrery-meta/migrations").glob("*.sql"))
-        if int(p.name.split("_")[0]) not in applied
-    ]
+    files = sorted((ctx.current.source / "crates/orrery-meta/migrations").glob("*.sql"))
+    recorded = dict(
+        line.split("|")
+        for line in ctx.stores.psql(
+            base.pg_database, "SELECT version, encode(checksum, 'hex') FROM _sqlx_migrations"
+        ).split()
+    )
+    applied = {int(v) for v in recorded}
+    # A base that records a renumbered migration under its earlier version (main
+    # from 2c71629e to 1dc63e75): N adopts it first, so it counts as applied at its
+    # current version, and every trial after the first starts from the adoption.
+    renumbered: list[tuple[int, int]] = []
+    for old, new in RENUMBERED:
+        moved = next(f for f in files if int(f.name.split("_")[0]) == new)
+        if recorded.get(str(old)) == hashlib.sha384(moved.read_bytes()).hexdigest():
+            renumbered.append((old, new))
+            applied = (applied - {old}) | {new}
+    result["renumbered"] = renumbered
+    pending = [p for p in files if int(p.name.split("_")[0]) not in applied]
     checks: dict[str, bool] = {"reference_migrate": code == 0}
     for index, migration in enumerate(pending):
         trial = _trial_copy(ctx, base)
         # Bring the copy to just before this migration the way sqlx would, then
         # let N's migrate run this one's statements and block on recording it.
+        if index:
+            for old, new in renumbered:
+                ctx.stores.psql(
+                    trial.pg_database,
+                    f"UPDATE _sqlx_migrations SET version = {new} WHERE version = {old}",
+                )
         for earlier in pending[:index]:
             _apply_like_sqlx(ctx, trial.pg_database, earlier)
         release = _lock(ctx, trial.pg_database, "_sqlx_migrations", mode="SHARE")
@@ -424,19 +470,24 @@ def crash_migration(ctx: Context) -> dict[str, Any]:
         process.send_signal(signal.SIGKILL)
         process.wait(30)
         release()
-        recorded = {
-            int(v)
-            for v in ctx.stores.psql(
-                trial.pg_database, "SELECT version FROM _sqlx_migrations"
+        # Recorded with this migration's own checksum: a renumbered row under the
+        # same version is the earlier migration, not this one.
+        after_kill = dict(
+            line.split("|")
+            for line in ctx.stores.psql(
+                trial.pg_database,
+                "SELECT version, encode(checksum, 'hex') FROM _sqlx_migrations",
             ).split()
-        }
+        )
         version = int(migration.name.split("_")[0])
+        own = hashlib.sha384(migration.read_bytes()).hexdigest()
         code, _ = ctx.run(trial, cur, f"rerun-{migration.stem}", "migrate")
-        rows = _rows(ctx, trial)
+        rows = _rows(ctx, trial, rows0)
         entry = {
             "migration": migration.name,
             "blocked_on_record": reached,
-            "recorded_after_kill": version in recorded,
+            "recorded_after_kill": after_kill.get(str(version)) == own,
+            "held_at": "renumbering adoption" if renumbered and not index else "recording",
             "rerun_exit": code,
             "schema_equal": _pg_schema(ctx, trial.pg_database) == ref_schema,
             "rows_kept": _compare(ctx, rows0, rows)["pg"]["equal"],
@@ -474,7 +525,7 @@ def crash_migration(ctx: Context) -> dict[str, Any]:
             "rerun_exit": code,
             "ch_schema_equal": _ch_schema(ctx, trial.ch_database) == ref_ch,
             "pg_schema_equal": _pg_schema(ctx, trial.pg_database) == ref_schema,
-            "rows_kept": _compare(ctx, rows0, _rows(ctx, trial))["ch"]["equal"],
+            "rows_kept": _compare(ctx, rows0, _rows(ctx, trial, rows0))["ch"]["equal"],
         }
         result["clickhouse"].append(entry)
         checks[f"random:{index}"] = (

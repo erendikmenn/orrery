@@ -188,31 +188,29 @@ class Stores:
         )
         return {row["name"]: row for row in map(json.loads, out.splitlines())}
 
-    def ch_rows(self, database: str, tables: list[str] | None = None) -> dict[str, dict[str, Any]]:
-        """Raw rows of the base tables (no views), unmerged parts included as stored."""
+    def ch_rows(
+        self, database: str, columns: dict[str, list[str]] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Each base table's rows (no views, unmerged parts as stored) as one hash per
+        row over `columns[table]` (default: all of its columns now). Payload columns
+        hold arbitrary bytes, so rows are hashed in ClickHouse, never shipped as text.
+        """
         result: dict[str, dict[str, Any]] = {}
         for name, row in sorted(self.ch_tables(database).items()):
-            if tables is not None and name not in tables:
-                continue
             if "View" in row["engine"]:
                 continue
-            columns = [
-                c["name"]
-                for c in map(
-                    json.loads,
-                    self.ch(
-                        f"SELECT name FROM system.columns WHERE database = currentDatabase() "
-                        f"AND table = '{identifier(name)}' ORDER BY position FORMAT JSONEachRow",
-                        database=database,
-                    ).splitlines(),
-                )
-            ]
+            present = self.ch(
+                "SELECT name FROM system.columns WHERE database = currentDatabase() "
+                f"AND table = '{identifier(name)}' ORDER BY position FORMAT TSV",
+                database=database,
+            ).split()
+            chosen = [c for c in (columns or {}).get(name, present) if c in present]
+            listed = ", ".join(f"`{identifier(c)}`" for c in chosen)
             out = self.ch(
-                f"SELECT * FROM {identifier(name)} FORMAT JSONEachRow "
-                "SETTINGS output_format_json_quote_64bit_integers = 1",
+                f"SELECT toString(cityHash64(tuple({listed}))) FROM {identifier(name)} FORMAT TSV",
                 database=database,
             )
-            result[name] = {"columns": columns, "rows": [json.loads(x) for x in out.splitlines()]}
+            result[name] = {"columns": present, "hashed": chosen, "hashes": sorted(out.split())}
         return result
 
     def parts(self, database: str) -> dict[str, list[str]]:
@@ -252,8 +250,14 @@ def compare_rows(
     for table in sorted(set(before) & set(after)):
         old, new = before[table], after[table]
         common = [c for c in old["columns"] if c in new["columns"]]
-        old_keys = sorted(row_key(r, common) for r in old["rows"])
-        new_keys = sorted(row_key(r, common) for r in new["rows"])
+        if "hashes" in old:
+            # Hashed rows compare only over the same column list.
+            if old["hashed"] != new["hashed"]:
+                raise ValueError(f"{table}: rows hashed over different columns")
+            old_keys, new_keys = old["hashes"], new["hashes"]
+        else:
+            old_keys = sorted(row_key(r, common) for r in old["rows"])
+            new_keys = sorted(row_key(r, common) for r in new["rows"])
         entry: dict[str, Any] = {
             "rows_before": len(old_keys),
             "rows_after": len(new_keys),
@@ -267,7 +271,7 @@ def compare_rows(
         else:
             missing = _multiset_minus(old_keys, new_keys)
             entry["missing_rows"] = len(missing)
-            entry["missing_sample"] = [json.loads(k) for k in missing[:3]]
+            entry["missing_sample"] = [k if "hashes" in old else json.loads(k) for k in missing[:3]]
             if not missing and table in superset_tables:
                 entry["verdict"] = "superset"
             else:

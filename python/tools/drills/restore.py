@@ -219,7 +219,7 @@ def quiesced(ctx: Context) -> dict[str, Any]:
     blobs1 = blob_reads(restored.port, s1)
     restored.stop()
     ctx.processes.remove(restored)
-    rows1 = _rows(ctx, dep)
+    rows1 = _rows(ctx, dep, rows0)
     result.update(
         timings={k: round(v, 3) for k, v in timings.items()},
         api_diff=diff(s0, s1),
@@ -1113,7 +1113,7 @@ def stores_upgrade(ctx: Context) -> dict[str, Any]:
     reads1 = blob_reads(after.port, s1)
     after.stop()
     ctx.processes.remove(after)
-    rows1 = _rows(ctx, dep)
+    rows1 = _rows(ctx, dep, rows0)
     result.update(
         images={"before": STORES_BEFORE, "after": STORES_AFTER},
         versions_before=versions_before,
