@@ -92,8 +92,15 @@ impl InferredRunType {
 }
 
 /// Infers the run type of an OTLP span from its string attributes
-/// (`attribute(name)` returns a non-empty string value or `None`). The first
-/// rule that applies wins:
+/// (`attribute(name)` returns a non-empty string value or `None`): the type
+/// [`classify_otlp_run_type`] names, otherwise `chain`.
+pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> InferredRunType {
+    classify_otlp_run_type(attribute).unwrap_or_else(|| InferredRunType::plain(RunType::CHAIN))
+}
+
+/// The run type the attribute rules of an OTLP span name, or `None` when no
+/// rule answers (`attribute(name)` returns a non-empty string value or
+/// `None`). The first rule that applies wins:
 ///
 /// 1. `langsmith.span.kind`, as is;
 /// 2. `openinference.span.kind` (`AGENT` is a `chain` marked as an agent,
@@ -103,30 +110,35 @@ impl InferredRunType {
 /// 4. `traceloop.span.kind`, then Traceloop's `llm.request.type` (which its
 ///    model instrumentations set instead of `gen_ai.operation.name`);
 /// 5. `langfuse.observation.type`;
-/// 6. `ai.operationId` (the Vercel AI SDK's model and tool calls);
-/// 7. otherwise `chain`.
-pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> InferredRunType {
+/// 6. `ai.operationId` (the Vercel AI SDK's model and tool calls; any other
+///    operation it names is a `chain`).
+///
+/// A span none of them types is left to the caller, which may know its
+/// producer (`docs/contracts/data-model.md` section 4.2).
+pub fn classify_otlp_run_type<'a>(
+    attribute: impl Fn(&str) -> Option<&'a str>,
+) -> Option<InferredRunType> {
     let get = |name: &str| attribute(name).filter(|value| !value.is_empty());
 
     if let Some(kind) = get("langsmith.span.kind") {
-        return InferredRunType::plain(kind);
+        return Some(InferredRunType::plain(kind));
     }
     if let Some(kind) = get("openinference.span.kind") {
-        return if kind.eq_ignore_ascii_case("AGENT") {
+        return Some(if kind.eq_ignore_ascii_case("AGENT") {
             InferredRunType {
                 run_type: RunType::chain(),
                 is_agent: true,
             }
         } else {
             InferredRunType::plain(&kind.to_ascii_lowercase())
-        };
+        });
     }
     if let Some(operation) = get("gen_ai.operation.name") {
         if operation == "invoke_agent" {
-            return InferredRunType {
+            return Some(InferredRunType {
                 run_type: RunType::chain(),
                 is_agent: true,
-            };
+            });
         }
         let run_type = match operation {
             "chat" | "text_completion" | "generate_content" => Some(RunType::LLM),
@@ -137,7 +149,7 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
             _ => None,
         };
         if let Some(run_type) = run_type {
-            return InferredRunType::plain(run_type);
+            return Some(InferredRunType::plain(run_type));
         }
     }
     if let Some(kind) = get("traceloop.span.kind") {
@@ -147,7 +159,7 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
             _ => None,
         };
         if let Some(run_type) = run_type {
-            return InferredRunType::plain(run_type);
+            return Some(InferredRunType::plain(run_type));
         }
     }
     if let Some(request) = get("llm.request.type") {
@@ -158,7 +170,7 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
             _ => None,
         };
         if let Some(run_type) = run_type {
-            return InferredRunType::plain(run_type);
+            return Some(InferredRunType::plain(run_type));
         }
     }
     if let Some(kind) = get("langfuse.observation.type") {
@@ -169,20 +181,18 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
             "retriever" => RunType::RETRIEVER,
             _ => RunType::CHAIN,
         };
-        return InferredRunType::plain(run_type);
+        return Some(InferredRunType::plain(run_type));
     }
-    let run_type = match get("ai.operationId") {
-        Some(
-            "ai.generateText.doGenerate"
-            | "ai.streamText.doStream"
-            | "ai.generateObject.doGenerate"
-            | "ai.streamObject.doStream",
-        ) => RunType::LLM,
-        Some("ai.embed.doEmbed" | "ai.embedMany.doEmbed") => RunType::EMBEDDING,
-        Some("ai.toolCall") => RunType::TOOL,
+    let run_type = match get("ai.operationId")? {
+        "ai.generateText.doGenerate"
+        | "ai.streamText.doStream"
+        | "ai.generateObject.doGenerate"
+        | "ai.streamObject.doStream" => RunType::LLM,
+        "ai.embed.doEmbed" | "ai.embedMany.doEmbed" => RunType::EMBEDDING,
+        "ai.toolCall" => RunType::TOOL,
         _ => RunType::CHAIN,
     };
-    InferredRunType::plain(run_type)
+    Some(InferredRunType::plain(run_type))
 }
 
 #[cfg(test)]
@@ -385,5 +395,39 @@ mod tests {
                 "chain"
             );
         }
+    }
+
+    #[test]
+    fn only_a_span_no_rule_types_is_left_unclassified() {
+        let classify = |attributes: &[(&str, &str)]| {
+            let map: HashMap<&str, &str> = attributes.iter().copied().collect();
+            classify_otlp_run_type(|name| map.get(name).copied())
+        };
+        for unanswered in [
+            &[][..],
+            &[("gen_ai.operation.name", "teleport")][..],
+            &[("traceloop.span.kind", "unknown")][..],
+            &[("llm.request.type", "unknown")][..],
+            &[("langsmith.span.kind", "")][..],
+        ] {
+            assert_eq!(classify(unanswered), None, "{unanswered:?}");
+        }
+        // A rule that answers `chain` is an answer: an unlisted Vercel AI SDK
+        // operation and any other Langfuse observation type stay chains.
+        for answered in [
+            ("ai.operationId", "ai.unknown"),
+            ("langfuse.observation.type", "span"),
+            ("gen_ai.operation.name", "plan"),
+        ] {
+            assert_eq!(
+                classify(&[answered]),
+                Some(InferredRunType::plain("chain")),
+                "{answered:?}"
+            );
+        }
+        assert_eq!(
+            classify(&[("gen_ai.operation.name", "chat")]),
+            Some(InferredRunType::plain("llm"))
+        );
     }
 }

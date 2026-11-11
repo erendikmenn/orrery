@@ -21,6 +21,6 @@ pub use payload::{
     BlobPointer, BlobPointerError, LIST_PREVIEW_CHARS, OFFLOAD_PREVIEW_BYTES,
     OFFLOAD_THRESHOLD_BYTES, Payload, PayloadField, truncate_chars, truncate_utf8,
 };
-pub use run_type::{InferredRunType, RunType, infer_otlp_run_type};
+pub use run_type::{InferredRunType, RunType, classify_otlp_run_type, infer_otlp_run_type};
 pub use selection::{IdentityPreference, identity_preference};
 pub use view::{Attachment, RunAttachment, RunDetail, RunSummary, list_preview};
