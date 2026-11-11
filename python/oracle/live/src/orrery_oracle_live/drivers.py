@@ -229,6 +229,12 @@ def otlp(spans: list[dict[str, Json]], *, protobuf: bool) -> Request:
     )
 
 
+def retry_after(headers: dict[str, str]) -> float | None:
+    """A `Retry-After` of whole seconds, at most 5, else none."""
+    value = {key.lower(): item for key, item in headers.items()}.get("retry-after", "")
+    return min(float(value), 5.0) if value.isdigit() else None
+
+
 @dataclass(frozen=True)
 class Answer:
     req: str
@@ -246,6 +252,9 @@ class Driver:
         self.client = httpx.Client(base_url=endpoint, timeout=30, trust_env=False)
         self.ledger = ledger
         self.scenario = scenario
+        # Reads answered 503 with `Retry-After` and sent again (the read deadline of a
+        # loaded trace store, architecture 5.1): an availability count, not a result.
+        self.unavailable = 0
         ledger.parent.mkdir(parents=True, exist_ok=True)
 
     def close(self) -> None:
@@ -325,16 +334,29 @@ class Driver:
         return answer
 
     def api(self, method: str, path: str, workspace: str = "", body: Json = None) -> Answer:
-        return self.send(
-            Request(
-                method,
-                path,
-                wire_json(body) if body is not None else b"",
-                "read" if method == "GET" else "metadata",
-                {"content-type": "application/json"},
-            ),
-            workspace,
+        request = Request(
+            method,
+            path,
+            wire_json(body) if body is not None else b"",
+            "read" if method == "GET" else "metadata",
+            {"content-type": "application/json"},
         )
+        answer = self.send(request, workspace)
+        # A read the trace store could not answer in time is a 503 with `Retry-After`,
+        # which a client sends again after that wait (a run query is a read too). The
+        # same bytes go again as the next attempt of the same send; only reads are
+        # resent, and only three times.
+        read = method == "GET" or path.split("?")[0].endswith("/runs/query")
+        attempt = 1
+        while read and answer.status == 503 and attempt < 4:
+            wait = retry_after(answer.headers)
+            if wait is None:
+                break
+            self.unavailable += 1
+            time.sleep(wait)
+            attempt += 1
+            answer = self.send(request, workspace, req=answer.req, attempt=attempt)
+        return answer
 
     def detail(self, workspace: str, run_id: str, *, native: bool) -> Answer:
         return self.api(

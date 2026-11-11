@@ -106,6 +106,11 @@ name resolves to the later project that took it). `--reads` serves the replica w
 `api` server and compares `GET /api/v1/runs/{id}` with the live server's answer for
 every run the contract leaves alone.
 
+A read answered 503 with `Retry-After` (the trace store's read deadline under load,
+architecture 5.1) is sent again after that wait, at most three times, as the next attempt
+of the same send in the ledger, and counted as `read-503-retried`; an ingest request or
+another write is never resent, so its 503 stays a divergence.
+
 Defaults follow the oracle's written gap policies. `--has-start all_starts`,
 `--missing-parent-time current_child`, and `--error-encoding raw` expose alternatives.
 Every report states the policy used. Changing policies is not a product fix.

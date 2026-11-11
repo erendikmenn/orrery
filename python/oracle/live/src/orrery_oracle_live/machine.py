@@ -811,6 +811,7 @@ class TracingMachine(RuleBasedStateMachine):
             )
             raise
         finally:
+            self.campaign.coverage["read-503-retried"] += self.driver.unavailable
             self.driver.close()
             self.campaign.probes.forget([*self.workspaces, *filter(None, [self.lifecycle])])
         super().teardown()
