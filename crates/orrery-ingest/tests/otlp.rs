@@ -741,6 +741,8 @@ fn scoped(scope: &'static [u8], spans: Vec<Span>) -> ScopeSpans {
 #[ignore = "needs containers: just test-integration"]
 async fn producer_profiles_count_each_native_model_call_once() {
     let h = Harness::new().await;
+    // The seed rows price Claude's calls; nothing is priced before they load.
+    assert!(h.ingest.reload_prices().await.unwrap() > 0);
     let (claude, codex) = (trace_id(), trace_id());
     let (interaction, first, tool, second) = (span_id(), span_id(), span_id(), span_id());
     let (turn, sampling, stream, call, sibling) =

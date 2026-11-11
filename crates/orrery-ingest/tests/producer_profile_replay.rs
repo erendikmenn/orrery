@@ -32,6 +32,8 @@ async fn replayed(h: &Harness, records: &[ArchiveRecord], version: u32) -> TestC
             ..IngestConfig::default()
         },
     );
+    // Each process loads the prices before it prices anything.
+    assert!(replay.reload_prices().await.unwrap() > 0);
     for record in records {
         let mut recorded = record.clone();
         recorded.envelope.mapping_rules = version;
@@ -48,6 +50,7 @@ async fn replayed(h: &Harness, records: &[ArchiveRecord], version: u32) -> TestC
 #[ignore = "needs containers: just test-integration"]
 async fn a_records_version_decides_whether_a_native_call_is_a_model_run() {
     let h = Harness::new().await;
+    assert!(h.ingest.reload_prices().await.unwrap() > 0);
     let now = Timestamp::now();
     let at = |seconds: i64| now.saturating_add_micros(-seconds * 1_000_000);
     let trace_bytes = trace_id();
