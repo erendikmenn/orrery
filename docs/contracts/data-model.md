@@ -1071,11 +1071,17 @@ live wrote, so it goes to fresh tables (the replay rule below).
 
 Replay only reads the metadata store: it never creates a project. A
 `session_name` (or OTLP project name) resolves as of the record's
-`received_at`, to the earliest project of that name not deleted by then, so an
-operation that named a project deleted since is dropped like one naming its
-id, however the name was reused later. A name no project ever held at that time
-(a project renamed since: renames keep no history) drops the operation as well,
-counted in the `unknown_project` drops and logged.
+`received_at`, to the earliest project that has that name now and was not
+deleted by then, so an operation that named a project deleted since is dropped
+like one naming its id, however the name was reused later. That project may be
+younger than the record, since the record's own request may have created it.
+Renames keep no history, so replay cannot tell that project from one created
+later under a name a rename freed: an operation that named a project renamed
+since resolves to the earliest later project that took the old name, and moves
+there from the project live ingest gave it (its run, in the replayed tables, is
+in that project). With no such project the name is one no project holds, and
+the operation is dropped, counted in the `unknown_project` drops and logged.
+Operations naming a project by id are unaffected.
 
 **Replay rule.** Replay has two modes. Replaying **in place** (`--allow-existing`)
 writes into tables that already hold the original events: because a replayed
