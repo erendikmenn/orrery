@@ -42,7 +42,7 @@ and `existing_coverage.priorities`.
 | Measure | Result |
 | --- | --- |
 | Named scenarios | 180: 170 exercised, 9 partly, 1 not exercised |
-| P0 criteria with an assertion | 412 of 415: 349 both polarities, 46 positive only, 17 negative only |
+| P0 criteria with an assertion | 414 of 417: 351 both polarities, 46 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
 ```sh
@@ -140,7 +140,7 @@ skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 No existing tests are tagged or edited. The separate existing-test inventory
 below measures reviewed assertion presence. JUnit/result adapters remain a
 later step. Without explicit passing campaign results, the stricter acceptance
-gate still lacks evidence for all 415 P0 and 304 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
+gate still lacks evidence for all 417 P0 and 306 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,592** runner-discovered cases in
-the root test suites: 1,583 Rust, 4,979 pytest (including 2,509 in
-`python/security` and 841 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,865 tests and retains 4,727 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **8,632** runner-discovered cases in
+the root test suites: 1,602 Rust, 5,000 pytest (including 2,509 in
+`python/security` and 862 in `python/reality`), 108 Node e2e and 1922 UI tests. The
+body review maps 3,882 tests and retains 4,750 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -288,6 +288,24 @@ The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 The fixes of what the fuzz targets found add 24 unmapped Rust cases. The
 targets themselves live in `fuzz/`, outside this inventory.
+RL-003 (ADR 0037) adds three criteria with their rows, OTLP-050, OTLP-051 and
+CST-028 as BHV-1376 to 1378, and amends OTLP-027 for rules 6 to 8 of data-model
+4.2. It adds 13 Rust cases: twelve of the producer profiles, mapped to OTLP-050
+and OTLP-051, two of them the pydantic-ai 1.0 and ADK wrappers built from source,
+not captured; and one unmapped case, the run-type classifier that leaves a span
+no rule types to its producer. Two integration cases against real stores, a
+rollup, thread and price case and a replay of rules 6, map to OTLP-050, OTLP-051
+and CST-028. Its counter of unmapped usage adds OTLP-052 as BHV-1379, with one
+unit and one integration case mapped to it. The live oracle reads OTLP rules 7, and the
+real-traffic package's unmapped case of an unread OTLP version moves from 7 to 6 and 8.
+The RL-003 review adds two Rust cases: a guard that the native fixtures hold no
+provider-minted id, unmapped, and one mapped to OTLP-051, in which a standard
+first-token source wins over `ttft_ms`; and 20 unmapped real-traffic cases:
+two in which a native prompt on the wire counts Claude Code's cache tokens,
+four in which a run-type or token-rollup difference on OTLP is a failure, not
+an oracle gap, three in which a span's instrumentation scope survives the
+narrowing to the oracle, and eleven more of the RL-003 finding rule, whose one
+case becomes four: only a native difference with no real model run is RL-003.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
@@ -319,8 +337,8 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 415 | 395 | 366 | 46 | 17 | 349 | 3 |
-| P1 | 304 | 197 | 112 | 109 | 24 | 88 | 83 |
+| P0 | 417 | 397 | 368 | 46 | 17 | 351 | 3 |
+| P1 | 306 | 199 | 114 | 109 | 24 | 90 | 83 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the

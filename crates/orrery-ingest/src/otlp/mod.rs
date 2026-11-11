@@ -11,7 +11,8 @@
 //!   mapping rules of [`MAPPING_RULES`] (ids, times, status, events,
 //!   links, raw attributes, and the attributes of the LangSmith,
 //!   OpenInference, `gen_ai`, Langfuse, Traceloop and Vercel AI SDK
-//!   conventions: [`messages`], [`metadata`]).
+//!   conventions: [`messages`], [`metadata`]; the producer profiles of
+//!   exporters that name their model calls their own way: [`profile`]).
 
 #[cfg(test)]
 mod fixtures;
@@ -19,6 +20,7 @@ pub mod json;
 pub mod messages;
 pub mod metadata;
 pub mod normalize;
+pub mod profile;
 pub mod proto;
 pub mod redact;
 pub mod response;
@@ -30,8 +32,9 @@ pub mod value;
 /// is a new version (`docs/contracts/data-model.md` sections 4.1 and 8.4).
 /// Version 6 also says a record's `redacted_keys` were removed before
 /// mapping (ADR 0034), so a binary older than it skips the record rather
-/// than restore their values on replay.
-pub const MAPPING_RULES: u32 = 6;
+/// than restore their values on replay. Version 7 adds the producer profiles
+/// ([`profile`], ADR 0037).
+pub const MAPPING_RULES: u32 = 7;
 
 /// The first version of the mapping rules that reads the Vercel AI SDK's
 /// `ai.*` attributes.
@@ -40,6 +43,10 @@ pub(crate) const AI_SDK_RULES: u32 = 5;
 /// The first version of the mapping rules that keeps a reported cost's source
 /// number in `usage_details`.
 pub(crate) const SOURCE_COST_RULES: u32 = 6;
+
+/// The first version of the mapping rules that applies the producer profiles
+/// of [`profile`].
+pub(crate) const PRODUCER_PROFILE_RULES: u32 = 7;
 
 /// How an OTLP/HTTP body is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

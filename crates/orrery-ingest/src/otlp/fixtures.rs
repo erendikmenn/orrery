@@ -2,6 +2,7 @@
 //! instrumentations (`fixtures/otlp/README.md`): one test per convention.
 
 use orrery_core::run::{EventKind, Payload};
+use orrery_core::usage::{CostUsage, TokenUsage};
 use serde_json::{Value as Json, json};
 
 use super::json;
@@ -607,4 +608,246 @@ fn a_claude_shaped_export_loses_identity_and_keeps_pseudonyms() {
     let events = llm.fields.events.as_ref().unwrap().text.clone();
     assert!(!events.contains("example.invalid"), "{events}");
     assert!(events.contains("accept"), "{events}");
+}
+
+/// The native exports keep no id a provider minted (RL-010,
+/// `fixtures/otlp/README.md`): every request, message, response, tool-use and
+/// call id is synthetic, and a tool span still names the tool use of the
+/// execution under it.
+#[test]
+fn native_fixtures_hold_only_synthetic_provider_ids() {
+    fn strings<'a>(value: &'a Json, found: &mut Vec<&'a str>) {
+        match value {
+            Json::String(text) => found.push(text),
+            Json::Array(items) => items.iter().for_each(|item| strings(item, found)),
+            Json::Object(map) => map.values().for_each(|item| strings(item, found)),
+            _ => {}
+        }
+    }
+    let mut minted = 0;
+    for name in ["claude-code", "codex"] {
+        let path = format!("{}/fixtures/otlp/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let raw: Json = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut found = Vec::new();
+        strings(&raw, &mut found);
+        for text in found {
+            for prefix in ["req_", "msg_", "resp_", "toolu_", "call_"] {
+                if let Some(rest) = text.strip_prefix(prefix) {
+                    assert!(rest.starts_with("fixture"), "{name}: {text}");
+                    minted += 1;
+                }
+            }
+        }
+    }
+    assert!(minted > 0);
+    let spans = spans("claude-code");
+    let tool_use = |name: &str| -> Vec<Json> {
+        spans
+            .iter()
+            .filter(|span| span.fields.name.as_deref() == Some(name))
+            .map(|span| attributes(span)["span"]["tool_use_id"].clone())
+            .collect()
+    };
+    let tools = tool_use("claude_code.tool");
+    assert_eq!(tools.len(), 2);
+    assert_ne!(tools[0], tools[1]);
+    assert_eq!(tool_use("claude_code.tool.execution"), [tools[0].clone()]);
+    let execution = named(&spans, "claude_code.tool.execution");
+    assert_eq!(
+        attributes(execution)["span"]["gen_ai.tool.call.id"],
+        tools[0]
+    );
+}
+
+/// Claude Code's native export (2.1.291 and 2.1.319): its model calls are
+/// model runs by producer profile, with the input summed from its own token
+/// names, and nothing else changes type.
+#[test]
+fn claude_code_model_calls_are_model_runs_by_profile() {
+    let spans = spans("claude-code");
+    assert_eq!(spans.len(), 9);
+    let calls: Vec<&NormalizedSpan> = spans
+        .iter()
+        .filter(|span| span.fields.name.as_deref() == Some("claude_code.llm_request"))
+        .collect();
+    assert_eq!(calls.len(), 3);
+    let mut tokens = Vec::new();
+    for call in &calls {
+        assert_eq!(run_type(call), "llm");
+        assert_eq!(call.fields.model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(call.fields.provider.as_deref(), Some("anthropic"));
+        let details = usage(call);
+        tokens.push((
+            call.fields.tokens.prompt_tokens,
+            call.fields.tokens.completion_tokens,
+            call.fields.tokens.total_tokens,
+            details["input_token_details"].clone(),
+        ));
+        // `ttft_ms` after the span's start.
+        let first = call.fields.first_token_time.unwrap();
+        assert!(first > call.start_time);
+        assert!(first < call.fields.end_time.unwrap());
+    }
+    assert_eq!(
+        tokens,
+        [
+            // 2.1.291: 2 + 1,577 + 329 in, 205 out.
+            (
+                Some(1_908),
+                Some(205),
+                Some(2_113),
+                json!({"cache_read": 1_577, "cache_creation": 329})
+            ),
+            // 2 + 1,906 + 8,992 in, 369 out.
+            (
+                Some(10_900),
+                Some(369),
+                Some(11_269),
+                json!({"cache_read": 1_906, "cache_creation": 8_992})
+            ),
+            // 2.1.319 sends a cache read of 0 as 0: the sum holds.
+            (
+                Some(2_357),
+                Some(95),
+                Some(2_452),
+                json!({"cache_read": 0, "cache_creation": 2_355})
+            ),
+        ]
+    );
+    assert_eq!(
+        calls[0].fields.first_token_time,
+        Some(calls[0].start_time.saturating_add_micros(662_000))
+    );
+    // The interaction carries no usage and stays a chain; 2.1.319 names it an
+    // agent and its tools by operation, which earlier rules read as before.
+    for span in &spans {
+        let name = span.fields.name.as_deref().unwrap();
+        if name != "claude_code.llm_request" {
+            assert_ne!(run_type(span), "llm", "{name}");
+            assert!(span.fields.tokens.is_empty(), "{name}");
+        }
+    }
+    let raw = attributes(calls[2]);
+    assert_eq!(raw["scope"]["name"], "com.anthropic.claude_code.tracing");
+    assert_eq!(raw["resource"]["service.version"], "2.1.319");
+    let tools: Vec<&str> = spans
+        .iter()
+        .filter(|span| span.fields.name.as_deref() == Some("claude_code.tool"))
+        .map(run_type)
+        .collect();
+    assert_eq!(tools, ["chain", "tool"]);
+}
+
+/// Codex's native export (0.166.0-alpha.6 and 0.167.0): the span with
+/// `codex.usage.total_tokens` is the model run; its sibling handlers, the
+/// sampling request that names the model and the turn that repeats the usage
+/// stay chains, so the turn's tokens count once.
+#[test]
+fn codex_usage_spans_are_model_runs_by_profile() {
+    let spans = spans("codex");
+    assert_eq!(spans.len(), 11);
+    let calls: Vec<&NormalizedSpan> = spans
+        .iter()
+        .filter(|span| run_type(span) == "llm")
+        .collect();
+    assert_eq!(calls.len(), 3);
+    for call in &calls {
+        assert_eq!(call.fields.name.as_deref(), Some("handle_responses"));
+        // The usage span names no model, so it is not priced.
+        assert_eq!(call.fields.model, None);
+        assert_eq!(call.fields.cost, CostUsage::default());
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| (
+                call.fields.tokens.prompt_tokens,
+                call.fields.tokens.completion_tokens,
+                usage(call)["input_token_details"].clone(),
+                usage(call).get("output_token_details").cloned(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                Some(17_827),
+                Some(85),
+                json!({"cache_read": 11_392, "cache_creation": 0}),
+                Some(json!({"reasoning": 0}))
+            ),
+            (
+                Some(13_809),
+                Some(6),
+                json!({"cache_read": 11_392, "cache_creation": 0}),
+                Some(json!({"reasoning": 0}))
+            ),
+            (
+                Some(18_106),
+                Some(129),
+                json!({"cache_read": 17_152, "cache_creation": 0}),
+                Some(json!({"reasoning": 108}))
+            ),
+        ]
+    );
+    let sampling = named(&spans, "try_run_sampling_request");
+    assert_eq!(run_type(sampling), "chain");
+    assert_eq!(sampling.fields.tokens, TokenUsage::default());
+    let turn = named(&spans, "session_task.turn");
+    assert_eq!(run_type(turn), "chain");
+    // `codex.turn.token_usage.*` repeats the turn's calls and is never read.
+    assert_eq!(turn.fields.tokens, TokenUsage::default());
+    assert_eq!(turn.fields.usage_details, None);
+    let siblings: Vec<&NormalizedSpan> = spans
+        .iter()
+        .filter(|span| {
+            span.fields.name.as_deref() == Some("handle_responses") && run_type(span) != "llm"
+        })
+        .collect();
+    assert_eq!(siblings.len(), 1);
+    assert_eq!(run_type(siblings[0]), "chain");
+    assert_eq!(siblings[0].fields.usage_details, None);
+    // The model run is a child of its stream, in the sampling request.
+    let stream = named(&spans, "receiving_stream");
+    assert_child(calls[0], stream);
+    assert_child(stream, sampling);
+}
+
+/// Records archived under rules 6 replay without the producer table: the
+/// calls stay chains and Claude's own token names read nothing.
+#[test]
+fn records_of_earlier_rules_replay_without_the_producer_profiles() {
+    for (name, call) in [
+        ("claude-code", "claude_code.llm_request"),
+        ("codex", "handle_responses"),
+    ] {
+        let path = format!("{}/fixtures/otlp/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let decoded = json::decode(&std::fs::read(path).unwrap()).unwrap();
+        let spans: Vec<NormalizedSpan> = crate::json::with_mapping_rules(6, || {
+            normalize(&decoded.request)
+                .into_iter()
+                .map(|span| span.unwrap())
+                .collect()
+        });
+        assert!(spans.iter().all(|span| run_type(span) != "llm"), "{name}");
+        let calls: Vec<&NormalizedSpan> = spans
+            .iter()
+            .filter(|span| span.fields.name.as_deref() == Some(call))
+            .collect();
+        assert!(!calls.is_empty());
+        if name == "claude-code" {
+            for call in calls {
+                assert!(call.fields.tokens.is_empty());
+                assert_eq!(call.fields.usage_details, None);
+                assert_eq!(call.fields.first_token_time, None);
+            }
+        } else {
+            // Rules 6 read Codex's standard names already, without the
+            // reasoning detail.
+            let call = calls
+                .iter()
+                .find(|span| span.fields.usage_details.is_some())
+                .unwrap();
+            assert_eq!(call.fields.tokens.prompt_tokens, Some(17_827));
+            assert!(usage(call).get("output_token_details").is_none());
+        }
+    }
 }

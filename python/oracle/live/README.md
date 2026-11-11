@@ -49,7 +49,7 @@ Every report states the policy used. Changing policies is not a product fix.
 ## Reviewed mapping rules
 
 Each protocol family counts its own versions, and `normalize.REVIEWED_RULES` names
-the one this model was read against: LangSmith 5, OTLP 6. A new version is refused
+the one this model was read against: LangSmith 5, OTLP 7. A new version is refused
 until it has been read and added here; `capture-schema` is the same kind of review.
 Read is not compared: the table says what the model does with each version.
 
@@ -61,6 +61,7 @@ Read is not compared: the table says what the model does with each version.
 | LangSmith 5 | A patch with an empty `extra` provides nothing (section 5.3) | `normalize` drops it, and every provided `extra` sets the map, empty without a `metadata` key |
 | OTLP 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | [span_mapping.py](src/orrery_oracle_live/span_mapping.py) models them from sections 4.1, 4.2, 7 and 9, and the lockstep's `deliver_ai` rule sends them through both OTLP encodings |
 | OTLP 6 | A reported OTLP cost keeps its source number in `usage_details` (section 9) | `model.usage` keeps the source number in `detail` and rounds only the typed cost; the usage variant of an OTLP span reports `llm.cost.total` = `0.023993399999999998`, and OTLP numbers compare by binary64 value |
+| OTLP 7 | Producer profiles: a span no earlier rule types is `llm` on a Claude Code or Codex row, and section 9 reads the row's own token names, each only where the standard names give none (sections 4.1, 4.2 rule 7 and 9) | `span_mapping.producer` reads the two rows from the contract's table, with the scope an `Operation` now carries from its request; `model.usage.profile_counts` gives Claude's checked input sum and Codex's reasoning detail, ranked after every other source; `codex.turn.token_usage.*` is declared and read by nothing. The lockstep sends no producer span, since its `otlp` driver names no scope: unit tests in `test_span_mapping.py` and `test_normalize.py` cover the rows |
 
 `span_mapping` declares the OTLP attributes it reads. It refuses any other name a rule
 reads, and any `ai.*` name the contract does not mention only reaches the raw attributes.

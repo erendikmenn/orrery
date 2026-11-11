@@ -17,6 +17,7 @@ use bytes::{Buf as _, Bytes};
 use futures_util::Stream;
 use orrery_blob::ArchiveProtocol;
 use orrery_core::ids::{EventId, ProjectId};
+use orrery_core::metrics::metrics;
 use orrery_core::redaction::KeySet;
 use orrery_core::run::{EventSource, RunEvent, RunIdentity, event_time};
 use orrery_core::seq::SeqBlock;
@@ -296,6 +297,16 @@ impl Inner {
         })
         .await?;
         request.removed_keys = decoded.removed.clone();
+        if !request.replay {
+            let unmapped = decoded
+                .spans
+                .iter()
+                .filter(|span| span.as_ref().is_ok_and(|span| span.unmapped_usage))
+                .count();
+            metrics()
+                .ingest_unmapped_usage_spans
+                .inc_by(u64::try_from(unmapped).unwrap_or(u64::MAX));
+        }
         let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
         let total = decoded.spans.len() + json_rejected;
         if total == 0 {

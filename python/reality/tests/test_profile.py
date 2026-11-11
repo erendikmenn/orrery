@@ -8,7 +8,8 @@ import pytest
 from orrery_oracle_live.drivers import Operation, langsmith, otlp
 
 from orrery_oracle.ledger import encode, request_record
-from orrery_reality import profile, snapshot
+from orrery_reality import profile, recorder, snapshot
+from orrery_reality.budget import ROOT
 
 
 def ledger_of(path: Path, operations: list[Operation], transport: Any = "batch") -> Path:
@@ -190,3 +191,37 @@ def test_snapshot_differences_are_pointers(left: Any, right: Any, paths: list[st
 
 def test_a_digest_ignores_key_order() -> None:
     assert snapshot.digest(json.loads('{"a":1,"b":2}')) == snapshot.digest({"b": 2, "a": 1})
+
+
+NATIVE_FIXTURES = ROOT / "crates/orrery-ingest/fixtures/otlp"
+
+
+@pytest.mark.parametrize(
+    ("name", "prompt", "output"),
+    [("claude-code", 1_908 + 10_900 + 2_357, 205 + 369 + 95), ("codex", 49_742, 220)],
+)
+def test_a_native_prompt_on_the_wire_counts_claude_codes_cache(
+    tmp_path: Path, name: str, prompt: int, output: int
+) -> None:
+    """Claude Code names its input without the cache and its cache reads and writes apart;
+    its prompt is their sum, as orrery stores it. Codex's standard name holds the cache."""
+    body = (NATIVE_FIXTURES / f"{name}.json").read_bytes()
+    record = request_record(
+        "11111111-1111-4111-8111-111111111111",
+        1,
+        method="POST",
+        path="/v1/traces",
+        body=body,
+        sent_at_us=1_000,
+        protocol="otlp-http-json",
+        workspace="w",
+        scenario="s",
+        headers={"content-type": "application/json"},
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(encode([record]), encoding="utf-8")
+    spans = recorder.wire_spans(ledger)
+    assert recorder.wire_tokens(spans, recorder.PROMPT_ATTRIBUTES) == prompt
+    assert recorder.wire_tokens(spans, recorder.OUTPUT_ATTRIBUTES) == output
+    tokens = profile.wire(ledger)["L0"]["tokens"]
+    assert (tokens["prompt"], tokens["output"]) == (prompt, output)

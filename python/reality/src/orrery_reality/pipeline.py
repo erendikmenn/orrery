@@ -20,8 +20,6 @@ from .stack import ENDPOINT
 from .transcript import Completed, NativeOtlp, RunRecord
 
 CHANNELS = ("langsmith", "otel", "native")
-PROMPT_ATTRIBUTES = ("gen_ai.usage.input_tokens", "input_tokens")
-OUTPUT_ATTRIBUTES = ("gen_ai.usage.output_tokens", "output_tokens")
 
 
 def revision() -> str:
@@ -93,8 +91,8 @@ def native_summary(
         "truth_prompt_tokens": tokens["prompt_tokens"],
         "stored_output_tokens": stored_output,
         "truth_output_tokens": tokens["output_tokens"],
-        "wire_prompt_tokens": recorder.wire_tokens(spans, PROMPT_ATTRIBUTES),
-        "wire_output_tokens": recorder.wire_tokens(spans, OUTPUT_ATTRIBUTES),
+        "wire_prompt_tokens": recorder.wire_tokens(spans, recorder.PROMPT_ATTRIBUTES),
+        "wire_output_tokens": recorder.wire_tokens(spans, recorder.OUTPUT_ATTRIBUTES),
     }
 
 

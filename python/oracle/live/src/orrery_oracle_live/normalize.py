@@ -37,7 +37,7 @@ from .drivers import Operation, object_json
 # The mapping rules this model was read against, per protocol family. Any other version
 # stops at the archive boundary, so nobody runs the model on rules nobody read; README.md
 # says what each version changed and how the model answers it.
-REVIEWED_RULES = {"langsmith": 5, "otlp": 6}
+REVIEWED_RULES = {"langsmith": 5, "otlp": 7}
 
 SCALARS = (
     "name",
@@ -232,7 +232,7 @@ def normalize(
         values.update(
             {
                 "name": fields.get("name", ""),
-                "run_type": span_mapping.run_type(attributes),
+                "run_type": span_mapping.run_type(attributes, op.scope),
                 "parent_run_id": str(parent) if parent else None,
                 "metadata": metadata_index(assembled),
                 "extra": {"metadata": assembled},
@@ -241,7 +241,10 @@ def normalize(
         for field, value in (
             ("model", span_mapping.model(attributes)),
             ("provider", span_mapping.provider(attributes)),
-            ("first_token_time", span_mapping.first_token_time(attributes, identity.start_us)),
+            (
+                "first_token_time",
+                span_mapping.first_token_time(attributes, identity.start_us, op.scope),
+            ),
             ("thread_id", span_mapping.thread_id(attributes, assembled)),
         ):
             if value is not None:
@@ -278,7 +281,13 @@ def normalize(
         if removed:
             raw["redacted"] = {"span": removed}
         values["attributes"] = raw
-        values.update(otel_usage(attributes, embedding=span_mapping.is_embedding(attributes)))
+        values.update(
+            otel_usage(
+                attributes,
+                embedding=span_mapping.is_embedding(attributes),
+                producer=span_mapping.producer(attributes, op.scope),
+            )
+        )
     kind = event_kind(source, create=op.kind == "post", has_end=values.get("end_time") is not None)
     # Construct identity/event id before deriving the offload key.
     preliminary = make_event(identity, envelope, index, kind, source, values)

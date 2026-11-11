@@ -70,9 +70,11 @@ LANGSMITH_GAPS = {
     "prompt_cost": "live normalizer applies no price table",
     "completion_cost": "live normalizer applies no price table",
 }
+# Run type and the token rollups are not gaps: the live normalizer types a span by
+# data-model 4.2 rules 1, 3, 6 and 7, reads the tokens of section 9, and refuses an
+# attribute it does not declare rather than misread it.
 OTLP_GAPS = {
     **COMMON_GAPS,
-    "run_type": "live normalizer reads only langsmith.span.kind, not gen_ai.operation.name",
     "model": "live normalizer has no OTLP model attribute table",
     "provider": "live normalizer has no OTLP provider attribute table",
     "inputs": "live normalizer reads only input.value, not gen_ai.input.messages",
@@ -97,9 +99,6 @@ OTLP_GAPS = {
     "total_cost": "doubles are outside the live normalizer's attribute subset",
     "prompt_cost": "doubles are outside the live normalizer's attribute subset",
     "completion_cost": "doubles are outside the live normalizer's attribute subset",
-    "prompt_tokens": "rollups count model runs, which the oracle cannot recognize here",
-    "completion_tokens": "rollups count model runs, which the oracle cannot recognize here",
-    "total_tokens": "rollups count model runs, which the oracle cannot recognize here",
 }
 
 
@@ -146,7 +145,7 @@ def narrow_span(op: Operation, project_id: str) -> tuple[Operation, list[str]]:
         removed.append("project named outside the span, resolved by the bridge")
     fields["attributes"] = kept
     removed += [f"span field {key}" for key in fields if key in ("events", "links", "status")]
-    return Operation("span", fields), removed
+    return Operation("span", fields, op.scope), removed
 
 
 def field_of(pointer: str) -> str:

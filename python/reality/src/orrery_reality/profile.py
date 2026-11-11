@@ -24,7 +24,7 @@ from orrery_oracle.ledger import attempts, decode
 from orrery_oracle.model.canonical import Json
 
 from .predict import RUN_PROTOCOLS
-from .recorder import operations_of
+from .recorder import OUTPUT_ATTRIBUTES, PROMPT_ATTRIBUTES, operations_of
 
 Layers = dict[str, dict[str, dict[str, Any]]]
 DIMENSIONS = (
@@ -290,9 +290,9 @@ def wire(ledger: Path) -> Layers:
             attributes.update(values)
             payloads.extend(values.values())
             for name, value in values.items():
-                if name in ("gen_ai.usage.input_tokens", "input_tokens"):
+                if name in PROMPT_ATTRIBUTES:
                     prompt += int(value)
-                if name in ("gen_ai.usage.output_tokens", "output_tokens"):
+                if name in OUTPUT_ATTRIBUTES:
                     output += int(value)
                 if any(word in name for word in USAGE_ATTRIBUTE_WORDS):
                     usage.add(name)

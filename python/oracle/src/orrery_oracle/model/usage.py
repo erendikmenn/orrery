@@ -97,14 +97,50 @@ def _json_object(value: Json) -> dict[str, Json]:
     return _object(value)
 
 
-def otel_usage(attributes: dict[str, Json], *, embedding: bool = False) -> dict[str, Json]:
+CLAUDE_CODE = "claude_code"
+CODEX = "codex"
+
+
+def profile_counts(attributes: dict[str, Json], producer: str | None) -> dict[str, int | None]:
+    """The counts a producer profile gives, by the target they fill (mapping 7 on).
+
+    Claude Code's input is the checked sum of its three input counts, and only when all
+    three are valid counts: the producer sends a cache count of 0 as 0, so an absent part
+    is unknown, and a sum past 2^64-1 is absent too. Codex gives its reasoning detail.
+
+    Spec: data-model.md#9-tokens-and-cost
+    """
+    if producer == CLAUDE_CODE:
+        parts = [
+            token_count(attributes.get(name))
+            for name in ("input_tokens", "cache_read_tokens", "cache_creation_tokens")
+        ]
+        known = [part for part in parts if part is not None]
+        whole = len(known) == 3 and sum(known) < 2**64
+        return {
+            "prompt_tokens": sum(known) if whole else None,
+            "completion_tokens": token_count(attributes.get("output_tokens")),
+            "cache_read": parts[1],
+            "cache_creation": parts[2],
+        }
+    if producer == CODEX:
+        return {"reasoning": token_count(attributes.get("codex.usage.reasoning_output_tokens"))}
+    return {}
+
+
+def otel_usage(
+    attributes: dict[str, Json], *, embedding: bool = False, producer: str | None = None
+) -> dict[str, Json]:
     """Normalize the token/cost attribute families named in data-model 9.
 
     `embedding` says the span is an embedding of data-model 4.2 rule 6, the one place
     an `ai.usage.*` attribute counts: its `ai.usage.tokens` is the last input source.
+    `producer` names the producer profile row of data-model 4.2 rule 7 the span matches;
+    each of its counts fills only where the names above it give none.
 
     Spec: data-model.md#9-tokens-and-cost
     """
+    profile = profile_counts(attributes, producer)
     fallback = _json_object(attributes.get("langfuse.observation.usage_details"))
     result: dict[str, Json] = {}
     detail: dict[str, Json] = {}
@@ -145,6 +181,10 @@ def otel_usage(attributes: dict[str, Json], *, embedding: bool = False) -> dict[
             if count is not None:
                 result[target] = detail[detail_name] = count
                 break
+        else:
+            count = profile.get(target)
+            if count is not None:
+                result[target] = detail[detail_name] = count
     _fill_total(result)
     if "total_tokens" in result:
         detail["total_tokens"] = result["total_tokens"]
@@ -199,6 +239,10 @@ def otel_usage(attributes: dict[str, Json], *, embedding: bool = False) -> dict[
                 if count is not None:
                     counts[name] = count
                     break
+            else:
+                count = profile.get(name)
+                if count is not None:
+                    counts[name] = count
         if counts:
             detail[group] = counts
     cost_fallback = _json_object(attributes.get("langfuse.observation.cost_details"))

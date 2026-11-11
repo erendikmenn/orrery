@@ -364,6 +364,35 @@ pub fn usage_from_otel_with<'a>(
     policy: CountPolicy,
     cost_policy: CostPolicy,
 ) -> ExtractedUsage {
+    usage_from_otel_profiled(attribute, policy, cost_policy, &ProfileCounts::default())
+}
+
+/// The counts a producer profile supplies for one span
+/// (`docs/contracts/data-model.md` section 9, mapping rules 7 on). Each is
+/// used only where the attributes of [`otel_names`] and Langfuse's objects
+/// give none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProfileCounts {
+    /// Input (prompt) tokens.
+    pub input: Option<u64>,
+    /// Output (completion) tokens.
+    pub output: Option<u64>,
+    /// Input tokens read from a prompt cache.
+    pub cache_read: Option<u64>,
+    /// Input tokens written to a prompt cache.
+    pub cache_creation: Option<u64>,
+    /// Reasoning output tokens.
+    pub reasoning: Option<u64>,
+}
+
+/// Like [`usage_from_otel_with`], with the counts of a producer profile
+/// ranked after every other source of the same count.
+pub fn usage_from_otel_profiled<'a>(
+    attribute: impl Fn(&str) -> Option<&'a Value>,
+    policy: CountPolicy,
+    cost_policy: CostPolicy,
+    profile: &ProfileCounts,
+) -> ExtractedUsage {
     let lenient_count = |value| policy.otel(value);
     let first_count = |names: &[&str]| names.iter().find_map(|name| lenient_count(attribute(name)));
     let first_cost = |names: &[&str]| names.iter().find_map(|name| reported(attribute(name)));
@@ -378,9 +407,11 @@ pub fn usage_from_otel_with<'a>(
 
     let tokens = TokenUsage {
         prompt_tokens: first_count(&otel_names::INPUT_TOKENS)
-            .or_else(|| langfuse_count(&LANGFUSE_INPUT)),
+            .or_else(|| langfuse_count(&LANGFUSE_INPUT))
+            .or(profile.input),
         completion_tokens: first_count(&otel_names::OUTPUT_TOKENS)
-            .or_else(|| langfuse_count(&LANGFUSE_OUTPUT)),
+            .or_else(|| langfuse_count(&LANGFUSE_OUTPUT))
+            .or(profile.output),
         total_tokens: first_count(&otel_names::TOTAL_TOKENS)
             .or_else(|| langfuse_count(&LANGFUSE_TOTAL)),
     }
@@ -412,12 +443,13 @@ pub fn usage_from_otel_with<'a>(
         &mut input_details,
         "cache_read",
         first_count(&otel_names::CACHE_READ_TOKENS)
-            .or_else(|| langfuse_detail("prompt_tokens_details", "cached_tokens")),
+            .or_else(|| langfuse_detail("prompt_tokens_details", "cached_tokens"))
+            .or(profile.cache_read),
     );
     put(
         &mut input_details,
         "cache_creation",
-        first_count(&otel_names::CACHE_WRITE_TOKENS),
+        first_count(&otel_names::CACHE_WRITE_TOKENS).or(profile.cache_creation),
     );
     put(
         &mut input_details,
@@ -429,7 +461,8 @@ pub fn usage_from_otel_with<'a>(
         &mut output_details,
         "reasoning",
         first_count(&otel_names::REASONING_TOKENS)
-            .or_else(|| langfuse_detail("completion_tokens_details", "reasoning_tokens")),
+            .or_else(|| langfuse_detail("completion_tokens_details", "reasoning_tokens"))
+            .or(profile.reasoning),
     );
     put(
         &mut output_details,
@@ -438,18 +471,7 @@ pub fn usage_from_otel_with<'a>(
             .or_else(|| langfuse_detail("completion_tokens_details", "audio_tokens")),
     );
 
-    let mut details = serde_json::Map::new();
-    put(&mut details, "input_tokens", tokens.prompt_tokens);
-    put(&mut details, "output_tokens", tokens.completion_tokens);
-    put(&mut details, "total_tokens", tokens.total_tokens);
-    for (key, map) in [
-        ("input_token_details", input_details),
-        ("output_token_details", output_details),
-    ] {
-        if !map.is_empty() {
-            details.insert(key.to_owned(), Value::Object(map));
-        }
-    }
+    let mut details = token_details(&tokens, input_details, output_details);
     for (key, amount, source) in [
         ("input_cost", costs.prompt_cost, input_cost),
         ("output_cost", costs.completion_cost, output_cost),
@@ -467,6 +489,33 @@ pub fn usage_from_otel_with<'a>(
         cost: costs,
         details: (!details.is_empty()).then_some(Value::Object(details)),
     }
+}
+
+/// The token counts of `usage_details`, with the detail objects that hold any.
+fn token_details(
+    tokens: &TokenUsage,
+    input_details: serde_json::Map<String, Value>,
+    output_details: serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut details = serde_json::Map::new();
+    for (key, count) in [
+        ("input_tokens", tokens.prompt_tokens),
+        ("output_tokens", tokens.completion_tokens),
+        ("total_tokens", tokens.total_tokens),
+    ] {
+        if let Some(count) = count {
+            details.insert(key.to_owned(), Value::from(count));
+        }
+    }
+    for (key, map) in [
+        ("input_token_details", input_details),
+        ("output_token_details", output_details),
+    ] {
+        if !map.is_empty() {
+            details.insert(key.to_owned(), Value::Object(map));
+        }
+    }
+    details
 }
 
 /// A JSON object given as an object or as JSON text.
@@ -673,6 +722,72 @@ mod tests {
         assert_eq!(details["input_token_details"], json!({"audio": 1}));
         assert_eq!(details["output_token_details"], json!({"reasoning": 2}));
         assert_eq!(details["input_cost"], json!(0.000_01));
+    }
+
+    #[test]
+    fn profile_counts_rank_after_every_other_source() {
+        let profile = ProfileCounts {
+            input: Some(100),
+            output: Some(10),
+            cache_read: Some(60),
+            cache_creation: Some(30),
+            reasoning: Some(4),
+        };
+        let profiled = |attributes: &Value| {
+            usage_from_otel_profiled(
+                |name| attributes.get(name),
+                CountPolicy::Exact,
+                CostPolicy::Source,
+                &profile,
+            )
+        };
+        // Alone, the profile fills every count, and the total is derived.
+        let alone = profiled(&json!({}));
+        assert_eq!(
+            alone.tokens,
+            TokenUsage {
+                prompt_tokens: Some(100),
+                completion_tokens: Some(10),
+                total_tokens: Some(110),
+            }
+        );
+        assert_eq!(
+            alone.details,
+            Some(json!({
+                "input_tokens": 100, "output_tokens": 10, "total_tokens": 110,
+                "input_token_details": {"cache_read": 60, "cache_creation": 30},
+                "output_token_details": {"reasoning": 4},
+            }))
+        );
+        // A standard name, or Langfuse's object, wins each count it gives; an
+        // invalid one gives none.
+        let ranked = profiled(&json!({
+            "gen_ai.usage.input_tokens": 7,
+            "gen_ai.usage.output_tokens": -1,
+            "gen_ai.usage.cache_read.input_tokens": 2,
+            "langfuse.observation.usage_details":
+                r#"{"completion_tokens_details": {"reasoning_tokens": 1}}"#,
+        }));
+        assert_eq!(ranked.tokens.prompt_tokens, Some(7));
+        assert_eq!(ranked.tokens.completion_tokens, Some(10));
+        assert_eq!(
+            ranked.details.as_ref().unwrap()["input_token_details"],
+            json!({"cache_read": 2, "cache_creation": 30})
+        );
+        assert_eq!(
+            ranked.details.unwrap()["output_token_details"],
+            json!({"reasoning": 1})
+        );
+        // Without a profile nothing changes.
+        assert_eq!(
+            usage_from_otel_profiled(
+                |_| None,
+                CountPolicy::Exact,
+                CostPolicy::Source,
+                &ProfileCounts::default()
+            ),
+            ExtractedUsage::default()
+        );
     }
 
     #[test]

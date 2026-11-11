@@ -1892,7 +1892,10 @@ plus blob lifecycle rules).
     `ingest_feedback_total`, `ingest_deferred_updates`,
     `ingest_priced_events_total` (run events whose cost ingest computed
     from model prices), `ingest_ignored_empty_extras_total` (patches whose
-    empty `extra` provided nothing);
+    empty `extra` provided nothing), `ingest_unmapped_usage_spans_total`
+    (live OTLP spans that report a token count and reach the last run-type
+    rule, `chain`; a prompt to look for a missing producer profile, not a
+    count of lost tokens, since correct wrappers count too);
   - memory budgets: `memory_budget_bytes{budget}`,
     `memory_budget_reserved_bytes{budget}`,
     `memory_budget_rejections_total{budget}` (`ingest`, `read`);

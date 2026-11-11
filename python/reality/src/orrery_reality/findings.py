@@ -89,6 +89,11 @@ def category(row: Row) -> str:
     return SCENARIOS[row.scenario].category
 
 
+def no_model_runs(row: Row) -> bool:
+    """The real side has no model run, no run type llm and no token in a rollup (RL-003)."""
+    return not any(row.values)
+
+
 def in_categories(*names: str) -> Callable[[Row], bool]:
     def check(row: Row) -> bool:
         return category(row) in names
@@ -185,19 +190,19 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         NATIVE
-        + r"(L0\.fields\.attributes:(gen_ai\.operation\.name|gen_ai\.usage|gen_ai\.system|"
-        + r"input_tokens|output_tokens|cache_|codex\.turn\.token_usage|codex\.usage)"
-        + r"|L0\.tokens|L(3|5|6|7|10)\.fields\.[a-z_]+:("
+        + r"(L(3|5|6|7|10)\.fields\.[a-z_]+:("
         + TOKEN_FIELDS
-        + r")|L6\.fields\.keys_(llm|tool)|L7\.fields\.keys_(llm|tool)|L6\.shape\.run_types"
-        + r"|L6\.tokens|L8\.tokens|L9\.search\.model_runs)",
+        + r")|L6\.shape\.run_types\.llm|L6\.tokens|L8\.tokens|L9\.search\.model_runs)",
         CONTRACT_GAP,
         "RL-003: a real exporter's model calls are not model runs",
-        "The lab assumes spans say gen_ai.operation.name. Claude and Codex do not, so run-type "
-        "rule 6 of data-model 4.2 makes every span a chain and no token reaches a rollup, while "
-        "the tokens are right there on the wire.",
-        "Decide how model spans without an operation name are classified, and map Claude's "
-        "input_tokens and cache_read_tokens. Then the lab twin should drop the operation name.",
+        "Claude and Codex send no gen_ai.operation.name, so before OTLP mapping rules 7 the "
+        "last run-type rule of data-model 4.2 made every span a chain and no token reached a "
+        "rollup, while the tokens were right there on the wire.",
+        "Resolved by ADR 0037: from mapping rules 7 a producer profile makes these calls model "
+        "runs, with Claude's input summed from its own token names. A campaign captured before "
+        "that still shows this. Only a real side with no model run and no rolled-up token is "
+        "this finding; any other difference in these fields is not.",
+        when=no_model_runs,
     ),
     Rule(
         NATIVE
@@ -550,7 +555,7 @@ def rolled_up(cases: list[dict[str, Any]]) -> list[str]:
             zero, six = item["layers"]["L0"]["tokens"], item["layers"]["L6"]["tokens"]
             lines.append(
                 f"{case['scenario']} on {case['source']}: {zero['prompt']:,} input tokens on the "
-                f"wire (Claude counts cached ones elsewhere), {six['prompt']:,.0f} in model runs."
+                f"wire, {six['prompt']:,.0f} in model runs."
             )
     return lines[:3]
 

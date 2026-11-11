@@ -65,6 +65,13 @@ def test_span_attributes_outside_the_subset_are_listed() -> None:
     assert "span field status" in removed
 
 
+def test_narrowing_keeps_a_spans_instrumentation_scope() -> None:
+    """Data-model 4.2 rule 7 reads the scope, so narrowing must not drop it."""
+    op = Operation("span", {"attributes": []}, "com.anthropic.claude_code.tracing")
+    narrowed, _ = predict.narrow_span(op, "p")
+    assert narrowed.scope == "com.anthropic.claude_code.tracing"
+
+
 def test_a_project_outside_the_span_is_declared_as_resolved_by_the_bridge() -> None:
     narrowed, removed = predict.narrow_span(Operation("span", {"attributes": []}), "p")
     assert narrowed.fields["attributes"] == [
@@ -142,7 +149,7 @@ SPAN = recorded(
 
 @pytest.mark.parametrize(
     ("protocol", "rules", "row"),
-    [("langsmith-run", 5, RUN), ("otlp-http-json", 6, SPAN)],
+    [("langsmith-run", 5, RUN), ("otlp-http-json", 7, SPAN)],
     ids=("langsmith", "otlp"),
 )
 def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
@@ -154,6 +161,48 @@ def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
     assert archive.status == "pass"
 
 
+def claude_call(scope: str) -> dict[str, Any]:
+    """One Claude Code model call as its native export sends it, under `scope`."""
+    counts = {
+        "input_tokens": 2,
+        "output_tokens": 205,
+        "cache_read_tokens": 1577,
+        "cache_creation_tokens": 329,
+    }
+    span = {
+        "traceId": "0" * 31 + "1",
+        "spanId": "0" * 15 + "1",
+        "name": "claude_code.llm_request",
+        "startTimeUnixNano": "1000000000",
+        "endTimeUnixNano": "2000000000",
+        "attributes": [
+            {"key": "span.type", "value": {"stringValue": "llm_request"}},
+            *({"key": key, "value": {"intValue": str(value)}} for key, value in counts.items()),
+        ],
+    }
+    return recorded(
+        "/v1/traces",
+        {"resourceSpans": [{"scopeSpans": [{"scope": {"name": scope}, "spans": [span]}]}]},
+    )
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("com.anthropic.claude_code.tracing", ("llm", 1908, 205, 2113)),
+        ("claude_code", ("chain", None, None, None)),
+    ],
+    ids=("claude-code", "other-scope"),
+)
+def test_a_recorded_claude_code_call_reaches_the_oracle_with_its_scope(
+    scope: str, expected: tuple[Any, ...]
+) -> None:
+    """Rule 7 recognizes the call only in its own scope, which comes from the request."""
+    values = delivered("otlp-http-json", 7, claude_call(scope)).predictions[0].event.values
+    names = ("run_type", "prompt_tokens", "completion_tokens", "total_tokens")
+    assert tuple(values.get(name) for name in names) == expected
+
+
 @pytest.mark.parametrize(
     ("protocol", "rules", "row"),
     [
@@ -162,9 +211,10 @@ def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
         ("langsmith-run", 6, RUN),
         ("otlp-http-json", 1, SPAN),
         ("otlp-http-json", 4, SPAN),
-        ("otlp-http-json", 7, SPAN),
+        ("otlp-http-json", 6, SPAN),
+        ("otlp-http-json", 8, SPAN),
     ],
-    ids=("langsmith-1", "langsmith-4", "langsmith-6", "otlp-1", "otlp-4", "otlp-7"),
+    ids=("langsmith-1", "langsmith-4", "langsmith-6", "otlp-1", "otlp-4", "otlp-6", "otlp-8"),
 )
 def test_a_rules_version_nobody_read_is_still_refused_by_the_oracle(
     protocol: str, rules: int, row: dict[str, Any]
@@ -184,6 +234,19 @@ def test_a_difference_in_an_unmodeled_field_is_a_gap_not_a_pass() -> None:
     instance.check(3, {"model": None}, {"model": "m"}, "note")
     assert instance.checks[0].status == "spec_gap"
     assert instance.gap_hits["model"] == 1
+
+
+MODELED_ON_OTLP = ("run_type", "prompt_tokens", "completion_tokens", "total_tokens")
+
+
+@pytest.mark.parametrize("field", MODELED_ON_OTLP)
+def test_a_run_type_or_token_rollup_difference_on_otlp_is_a_failure(field: str) -> None:
+    """The live normalizer models run types and token rollups (data-model 4.2 rules 1, 3, 6
+    and 7, section 9), so a difference there is not excused as a gap."""
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(6, {field: "llm"}, {field: "chain"}, "K3 rollup")
+    assert instance.checks[0].status == "fail"
+    assert instance.gap_hits == {}
 
 
 def test_any_modeled_field_in_the_difference_keeps_the_failure() -> None:

@@ -4,10 +4,11 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from orrery_oracle_live.drivers import Operation
+from orrery_oracle_live.drivers import Operation, Request
 from orrery_oracle_live.machine import reported_cost
 from orrery_oracle_live.normalize import normalize, reviewed_rules, stored
 
+from orrery_oracle.model.canonical import dumps, loads
 from orrery_oracle.model.events import Envelope
 from orrery_oracle.model.ids import Segment, build_dotted_order, uuid7
 
@@ -42,10 +43,11 @@ def test_complete_json_preview_preserves_accepted_d1_number_spelling():
         ("post", 3),
         ("post", 4),
         ("post", 6),
+        ("span", 6),
         ("patch", 4),
         ("span", 1),
         ("span", 5),
-        ("span", 7),
+        ("span", 8),
     ],
 )
 def test_only_the_reviewed_mapping_rules_of_a_family_are_read(kind, rules):
@@ -61,8 +63,8 @@ def test_only_the_reviewed_mapping_rules_of_a_family_are_read(kind, rules):
         ("langsmith-run", 5),
         ("langsmith-batch", 5),
         ("langsmith-multipart", 5),
-        ("otlp-http-json", 6),
-        ("otlp-http-protobuf", 6),
+        ("otlp-http-json", 7),
+        ("otlp-http-protobuf", 7),
     ],
 )
 def test_each_protocol_family_expects_its_own_reviewed_version(protocol, rules):
@@ -89,7 +91,7 @@ def span(*attributes):
 
 def predict(*attributes):
     rid = UUID("00000000-0000-4000-8000-000000000001")
-    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=6)
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=7)
     return normalize(span(*attributes), env, 0).row()
 
 
@@ -224,7 +226,7 @@ def test_a_default_redacted_key_is_removed_before_the_declared_set_is_asked():
 
 def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
     rid = UUID("00000000-0000-4000-8000-000000000001")
-    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=6)
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=7)
     fields = {
         "traceId": "0" * 31 + "1",
         "spanId": "0" * 15 + "1",
@@ -250,3 +252,63 @@ def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
         assert stored(row)[key] == stored(product)[key]
     # A LangSmith payload keeps its token: there the spelling is compared.
     assert stored({"usage_details": '{"c":1e-6}'}) != stored({"usage_details": '{"c":0.000001}'})
+
+
+def integer(key, value):
+    return {"key": key, "value": {"intValue": str(value)}}
+
+
+def claude_span(scope):
+    fields = span(
+        text("span.type", "llm_request"),
+        text("gen_ai.request.model", "claude-haiku-5-5"),
+        integer("input_tokens", 2),
+        integer("cache_read_tokens", 1_906),
+        integer("cache_creation_tokens", 8_992),
+        integer("output_tokens", 369),
+        integer("ttft_ms", 1_508),
+    ).fields
+    return Operation("span", fields, scope)
+
+
+def test_a_claude_code_span_under_its_scope_is_a_model_run_of_rules_seven():
+    rid = UUID("00000000-0000-4000-8000-000000000001")
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=7)
+    row = normalize(claude_span("com.anthropic.claude_code.tracing"), env, 0).row()
+    assert row["run_type"] == "llm"
+    assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (
+        10_900,
+        369,
+        11_269,
+    )
+    assert loads(row["usage_details"])["input_token_details"] == {
+        "cache_read": 1_906,
+        "cache_creation": 8_992,
+    }
+    assert row["first_token_time"] == 1_000_000 + 1_508_000
+    # The same span under another scope matches no row: a chain whose own token
+    # names read nothing.
+    other = normalize(claude_span("claude_code"), env, 0).row()
+    assert other["run_type"] == "chain"
+    assert (other["prompt_tokens"], other["usage_details"], other["first_token_time"]) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_an_otlp_request_hands_each_span_its_scope():
+    body = dumps(
+        {
+            "resourceSpans": [
+                {
+                    "scopeSpans": [
+                        {"scope": {"name": "com.anthropic.claude_code.tracing"}, "spans": [{}]},
+                        {"spans": [{}]},
+                    ]
+                }
+            ]
+        }
+    ).encode()
+    ops = Request("POST", "/v1/traces", body, "otlp-http-json", {}).operations()
+    assert [op.scope for op in ops] == ["com.anthropic.claude_code.tracing", ""]

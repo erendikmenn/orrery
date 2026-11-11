@@ -51,6 +51,7 @@ current design as a whole is described in
 | [0034](0034-personal-data-redaction-and-erasure.md) | Personal data, attribute redaction and trace erasure | Accepted; amends 0006 |
 | [0035](0035-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
 | [0036](0036-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
+| [0037](0037-producer-profiles-for-model-calls.md) | Recognize model calls by producer profile, never by evidence | Accepted |
 
 ## Writing a new ADR
 

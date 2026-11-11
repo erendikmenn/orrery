@@ -5,6 +5,8 @@ Read from data-model 4.1, 4.2, 7 and 9, never from the product. The Vercel AI SD
 here also holds the higher sources the traffic sends beside them. An attribute a rule
 reads but this file does not declare is refused rather than ignored: only `ai.*` names
 the contract does not mention are declared to change nothing but the raw attributes.
+Mapping rules 7 added the producer profiles of 4.2 rule 7: a span's row needs its
+instrumentation scope, which an operation carries beside its fields.
 """
 
 import math
@@ -13,6 +15,7 @@ from contextlib import suppress
 from decimal import Decimal
 
 from orrery_oracle.model.canonical import Json, loads
+from orrery_oracle.model.usage import CLAUDE_CODE, CODEX, token_count
 
 MODEL_CALLS = frozenset(
     {
@@ -52,6 +55,20 @@ OUTPUT_SOURCES = (
 KEPT_AS_TEXT = frozenset({"ai.response.text"})
 METADATA_PREFIX = "ai.telemetry.metadata."
 THREAD_KEYS = ("thread_id", "session_id", "conversation_id")
+# Section 4.2 rule 7: Claude Code's row needs this scope and `span.type`.
+CLAUDE_CODE_SCOPE = "com.anthropic.claude_code.tracing"
+# Section 9: the names the profiles read, and a turn's repeat that is never read.
+PROFILE_NAMES = (
+    "span.type",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "ttft_ms",
+    "codex.usage.total_tokens",
+    "codex.usage.reasoning_output_tokens",
+)
+NEVER_READ_PREFIX = "codex.turn.token_usage."
 
 DECLARED = frozenset(
     {
@@ -70,6 +87,9 @@ DECLARED = frozenset(
         "gen_ai.usage.prompt_tokens",
         "gen_ai.usage.output_tokens",
         "llm.token_count.prompt",
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.cache_write.input_tokens",
+        *PROFILE_NAMES,
         *MODEL_SOURCES,
         *PROVIDER_SOURCES,
     }
@@ -109,6 +129,8 @@ def value_of(attribute: Json) -> Json:
 
 def declare(attributes: Iterable[str]) -> None:
     for key in attributes:
+        if key.startswith(NEVER_READ_PREFIX):
+            continue
         if not key.startswith("ai.") and key not in DECLARED:
             raise ValueError("outside declared OTLP attribute subset: " + key)
 
@@ -130,7 +152,16 @@ def is_embedding(attributes: dict[str, Json]) -> bool:
     return attributes.get("ai.operationId") in EMBEDDINGS
 
 
-def run_type(attributes: dict[str, Json]) -> str:
+def producer(attributes: dict[str, Json], scope: str) -> str | None:
+    """Section 4.2 rule 7: the producer profile row a span matches, if any."""
+    if scope == CLAUDE_CODE_SCOPE and attributes.get("span.type") == "llm_request":
+        return CLAUDE_CODE
+    if token_count(attributes.get("codex.usage.total_tokens")) is not None:
+        return CODEX
+    return None
+
+
+def run_type(attributes: dict[str, Json], scope: str = "") -> str:
     """Section 4.2: the first rule that applies wins."""
     explicit = attributes.get("langsmith.span.kind")
     if isinstance(explicit, str):
@@ -146,6 +177,10 @@ def run_type(attributes: dict[str, Json]) -> str:
         return "embedding"
     if attributes.get("ai.operationId") == TOOL_CALL:
         return "tool"
+    if isinstance(attributes.get("ai.operationId"), str) and attributes["ai.operationId"]:
+        return "chain"
+    if producer(attributes, scope) is not None:
+        return "llm"
     return "chain"
 
 
@@ -238,11 +273,14 @@ def _offset_us(value: Json, unit_us: int) -> int | None:
     return int(offset)
 
 
-def first_token_time(attributes: dict[str, Json], start_us: int) -> int | None:
-    """Section 4.1: the start plus seconds, else plus the SDK's milliseconds."""
+def first_token_time(attributes: dict[str, Json], start_us: int, scope: str = "") -> int | None:
+    """Section 4.1: the start plus seconds, else plus the SDK's milliseconds, else, on a
+    Claude Code span of 4.2 rule 7, plus `ttft_ms` milliseconds."""
+    claude = producer(attributes, scope) == CLAUDE_CODE
     for name, unit_us in (
         ("gen_ai.response.time_to_first_chunk", 1_000_000),
         ("ai.response.msToFirstChunk", 1_000),
+        *((("ttft_ms", 1_000),) if claude else ()),
     ):
         offset = _offset_us(attributes.get(name), unit_us)
         if offset is not None:
