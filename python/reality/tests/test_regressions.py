@@ -95,9 +95,8 @@ def test_an_error_that_is_json_text_keeps_its_bytes(endpoint: str) -> None:
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(strict=True, reason="RL-002: seconds are truncated; the contract names no rule")
 def test_time_to_first_chunk_keeps_the_stated_microsecond(endpoint: str) -> None:
-    """data-model 4.1 says start plus the attribute's seconds, and names no rounding."""
+    """data-model 4.1, OTLP mapping rules 8: the seconds are the decimal the double spells."""
     with httpx.Client(base_url=endpoint, trust_env=False, timeout=30) as client:
         name = "rl-002-" + uuid4().hex[:8]
         workspace = client.post("/api/v1/workspaces", json={"name": name}).json()["id"]

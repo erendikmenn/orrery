@@ -250,7 +250,7 @@ queries), **D** = `trace_runs` (trace and run detail).
 - The raw OTel attribute map is kept in `attributes`, except redacted keys
   ([4.4](#44-personal-data)), whatever the mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
-  protocol (`otlp::MAPPING_RULES`, 7); an event's rule version is recorded
+  protocol (`otlp::MAPPING_RULES`, 8); an event's rule version is recorded
   in the archive envelope, and replay applies it, under the replay rule in
   [8.4](#84-raw-event-archive). Replaying old records under later rules is not
   implemented ([section 14](#14-open-items)).
@@ -262,7 +262,13 @@ queries), **D** = `trace_runs` (trace and run detail).
   skips such a record rather than restore their values. The rules from version 7
   on apply the producer profiles of [4.2](#42-run-types) rule 7 and
   [section 9](#9-tokens-and-cost); a record of an earlier version replays without
-  them.
+  them. From version 8 on a delay in seconds or milliseconds
+  (`gen_ai.response.time_to_first_chunk`, `ai.response.msToFirstChunk`, `ttft_ms`)
+  is the decimal number its value spells, the shortest form that reads back as
+  the same binary64, truncated to whole microseconds: 1001 ms and 1.001 s are
+  1,001,000 µs. Earlier versions multiplied in binary64 and truncated, which put
+  95 of the whole milliseconds below 5 s, such as 1001, one microsecond short; a
+  record of an earlier version replays with that arithmetic.
 - Attribute values are read from the span; repeated keys keep their last
   value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
   JSON alike), so one bad string never refuses a request.

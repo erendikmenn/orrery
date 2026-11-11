@@ -572,7 +572,7 @@ criterion_ids = ["OTLP-035"]
 controls = "Compute first-token time from explicit completion time or start plus TTFT seconds."
 test_control = "Span attributes and start time are inputs; no clock."
 sites = [
-  { function = "first_token_time", line = 601, code = "Some(start_time.saturating_add_micros(micros))" },
+  { function = "first_token_time", line = 609, code = "Some(start_time.saturating_add_micros(micros))" },
 ]
 
 [[source]]

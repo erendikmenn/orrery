@@ -584,21 +584,58 @@ fn first_token_time(attributes: &Attributes, start_time: Timestamp) -> Option<Ti
             return Some(time);
         }
     }
-    let ai_sdk_seconds = || {
+    // Each source as (value, its unit in powers of ten of a microsecond, seconds).
+    let ai_sdk = || {
         messages::ai_sdk_rules()
             .then(|| attributes.get("ai.response.msToFirstChunk"))
             .flatten()
             .and_then(Json::as_f64)
-            .map(|milliseconds| milliseconds / 1e3)
+            .map(|milliseconds| (milliseconds, 3, milliseconds / 1e3))
     };
-    let seconds = attributes
+    let (value, exponent, seconds) = attributes
         .get("gen_ai.response.time_to_first_chunk")
         .and_then(Json::as_f64)
-        .or_else(ai_sdk_seconds)
-        .filter(|s| s.is_finite() && *s >= 0.0 && *s < 1e9)?;
-    #[allow(clippy::cast_possible_truncation)]
-    let micros = (seconds * 1e6) as i64;
+        .map(|seconds| (seconds, 6, seconds))
+        .or_else(ai_sdk)
+        .filter(|(_, _, s)| s.is_finite() && *s >= 0.0 && *s < 1e9)?;
+    let micros = if decimal_delay_rules() {
+        delay_micros(value, exponent)
+    } else {
+        // Rules 7 and earlier, kept for replay: binary64 arithmetic, truncated.
+        #[allow(clippy::cast_possible_truncation)]
+        let micros = (seconds * 1e6) as i64;
+        micros
+    };
     Some(start_time.saturating_add_micros(micros))
+}
+
+/// Whether the rules in force read a first-chunk delay in decimal.
+pub(crate) fn decimal_delay_rules() -> bool {
+    crate::json::mapping_rules() >= super::DECIMAL_DELAY_RULES
+}
+
+/// A delay of `value` units of 10^`exponent` microseconds (6 for seconds, 3
+/// for milliseconds) in whole microseconds, read as the decimal number the
+/// value spells (its shortest round-trip form) and truncated: 1001 ms and
+/// 1.001 s are both 1,001,000 µs, where binary64 arithmetic lands a
+/// microsecond short (data-model 4.1, mapping rules 8). `value` is finite and
+/// nonnegative, and callers bound it so the result fits; a larger one
+/// saturates.
+pub(crate) fn delay_micros(value: f64, exponent: usize) -> i64 {
+    // `Display` writes a finite binary64 as its shortest round-trip decimal,
+    // without an exponent.
+    let text = value.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let digits: String = whole
+        .chars()
+        .chain(
+            fraction
+                .chars()
+                .chain(std::iter::repeat('0'))
+                .take(exponent),
+        )
+        .collect();
+    digits.parse().unwrap_or(i64::MAX)
 }
 
 /// `extra.invocation_params`.
@@ -1347,6 +1384,73 @@ mod tests {
                 None,
                 "{bad}"
             );
+        }
+    }
+
+    /// P4 of the live oracle: binary64 cannot hold 1001 ms or 1.001 s, so
+    /// arithmetic in it truncates them a microsecond short. Mapping rules 8
+    /// read the decimal each value spells; a record of rules 7 replays with
+    /// the arithmetic it was stored with.
+    #[test]
+    fn a_first_chunk_delay_is_the_decimal_it_spells_from_rules_8() {
+        let start = Timestamp::parse("2026-10-27T10:00:00Z").unwrap();
+        let delay = |pairs: &[(&str, Json)]| {
+            let traced = span(pairs);
+            first_token_time(&Attributes::new(&traced.attributes), start)
+                .map(|time| time.micros_since(start))
+        };
+        let cases = [
+            (
+                "ai.response.msToFirstChunk",
+                json!(1001),
+                1_001_000,
+                1_000_999,
+            ),
+            ("ai.response.msToFirstChunk", json!(4.1), 4_100, 4_099),
+            (
+                "gen_ai.response.time_to_first_chunk",
+                json!(1.001),
+                1_001_000,
+                1_000_999,
+            ),
+            (
+                "gen_ai.response.time_to_first_chunk",
+                json!(1.5),
+                1_500_000,
+                1_500_000,
+            ),
+            // Below a microsecond the delay is truncated, as before.
+            (
+                "gen_ai.response.time_to_first_chunk",
+                json!(0.000_001_5),
+                1,
+                1,
+            ),
+            ("gen_ai.response.time_to_first_chunk", json!(0), 0, 0),
+        ];
+        for (name, value, decimal, binary) in cases {
+            assert_eq!(super::super::MAPPING_RULES, 8);
+            assert_eq!(
+                delay(&[(name, value.clone())]),
+                Some(decimal),
+                "{name} {value}"
+            );
+            assert_eq!(
+                crate::json::with_mapping_rules(7, || delay(&[(name, value.clone())])),
+                Some(binary),
+                "{name} {value} under rules 7"
+            );
+        }
+        // Every whole millisecond below 5 s and every whole microsecond of
+        // seconds below 0.1 s is exact.
+        for milliseconds in 0..5000_u32 {
+            assert_eq!(
+                delay_micros(f64::from(milliseconds), 3),
+                i64::from(milliseconds) * 1000
+            );
+        }
+        for micros in 0..100_000_u32 {
+            assert_eq!(delay_micros(f64::from(micros) / 1e6, 6), i64::from(micros));
         }
     }
 
