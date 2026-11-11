@@ -77,9 +77,48 @@ def test_a_ground_truth_miss_of_any_other_kind_stays_unclassified(said: tuple[st
     assert difference.classify([item], findings.RULES)[1] == [item]
 
 
-def test_tokens_that_never_reach_a_rollup_are_the_contract_gap() -> None:
-    item = row("L6.tokens.prompt", "lab-raw-otel", 14, {"m": [0, 0]})
-    assert classify(item)[1].startswith("RL-003")
+@pytest.mark.parametrize(
+    ("key", "mock", "real", "item"),
+    [
+        ("L6.tokens.prompt", 14, {"m": [0, 0]}, ""),
+        ("L9.search.model_runs", 1, {"m": [0], "n": [0]}, ""),
+        ("L6.shape.run_types.llm", 2, {"m": [None, None]}, ""),
+        ("L6.fields.keys_llm", True, {"m": [False, False]}, "prompt_tokens"),
+    ],
+)
+def test_tokens_that_never_reach_a_rollup_are_the_contract_gap(
+    key: str, mock: Any, real: dict[str, list[Any]], item: str
+) -> None:
+    """A campaign captured before OTLP mapping rules 7: no real model run, no token."""
+    assert classify(row(key, "lab-raw-otel", mock, real, item))[1].startswith("RL-003")
+
+
+@pytest.mark.parametrize(
+    ("key", "mock", "real", "item"),
+    [
+        ("L6.tokens.prompt", 14, {"m": [12_813, 9_400]}, ""),
+        ("L8.tokens.total", 21, {"m": [40_120], "n": [38_004]}, ""),
+        ("L9.search.model_runs", 1, {"m": [3, 3]}, ""),
+        ("L6.shape.run_types.llm", 2, {"m": [3, 4]}, ""),
+        ("L6.fields.keys_llm", True, {"m": [False, False]}, "inputs"),
+        ("L0.fields.attributes", True, {"m": [False]}, "gen_ai.operation.name"),
+        ("L0.tokens.prompt", 14, {"m": [12_813, 12_813]}, ""),
+    ],
+)
+def test_a_native_difference_once_model_runs_exist_is_not_rl_003(
+    key: str, mock: Any, real: dict[str, list[Any]], item: str
+) -> None:
+    """RL-003 is resolved by mapping rules 7: a later token, run or wire difference on the
+    native channel is explained by another rule or by none, never as RL-003."""
+    found, _ = difference.classify([row(key, "lab-raw-otel", mock, real, item)], findings.RULES)
+    assert not any(finding.title.startswith("RL-003") for finding in found)
+
+
+def test_the_wire_vocabulary_of_a_real_exporter_is_not_rl_003() -> None:
+    item = row(
+        "L0.fields.attributes", "lab-raw-otel", True, {"m": [False]}, "gen_ai.operation.name"
+    )
+    assert classify(item) == (MOCK_UNREALISTIC, "A real exporter speaks its own vocabulary")
 
 
 def test_an_email_on_a_span_is_a_decision_to_make() -> None:
