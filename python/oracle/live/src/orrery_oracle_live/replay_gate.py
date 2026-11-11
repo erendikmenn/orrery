@@ -17,6 +17,7 @@ for every run expected back, compared with the live server's answer (R3).
 import argparse
 import base64
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import random
@@ -290,12 +291,18 @@ SETUP = ("/api/v1/workspaces", "/api/v1/projects")
 def tracing_sequences(directory: Path) -> list[tuple[str, list[str]]]:
     """Each completed lockstep sequence under a volume or run directory, with the
     workspaces its ledger wrote to; a sequence that sent nothing but its setup is not
-    a completed one."""
+    a completed one. A ledger may be gzip-compressed (`ledger.jsonl.gz`)."""
     result = []
-    for ledger in sorted(directory.rglob("sequence-*/ledger.jsonl")):
+    ledgers = [
+        *directory.rglob("sequence-*/ledger.jsonl"),
+        *directory.rglob("sequence-*/ledger.jsonl.gz"),
+    ]
+    for ledger in sorted(ledgers):
         workspaces: list[str] = []
         sent = False
-        for line in ledger.read_text().splitlines():
+        raw = ledger.read_bytes()
+        text = (gzip.decompress(raw) if ledger.suffix == ".gz" else raw).decode()
+        for line in text.splitlines():
             record = json.loads(line)
             if record.get("kind") != "request":
                 continue

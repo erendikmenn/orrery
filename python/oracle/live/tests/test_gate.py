@@ -1,12 +1,13 @@
 """The replay gate's expectation and the runner's fault stub, offline."""
 
+import gzip
 import json
 import threading
 from http.server import ThreadingHTTPServer
 
 import httpx
 from orrery_oracle_live.domains.experiments import _Stub, reply, tokens
-from orrery_oracle_live.replay_gate import comparable, expectation, total
+from orrery_oracle_live.replay_gate import comparable, expectation, total, tracing_sequences
 
 BLAKE = "a" * 64
 
@@ -96,3 +97,26 @@ def test_the_fault_stub_answers_throttles_and_refuses():
         assert call("refuse r1 7 2 x").status_code == 400
     finally:
         server.shutdown()
+
+
+def test_a_compressed_ledger_is_read_like_a_plain_one(tmp_path):
+    def record(path, workspace):
+        return json.dumps({"kind": "request", "data": {"path": path, "workspace": workspace}})
+
+    lines = [
+        record("/api/v1/workspaces", ""),
+        record("/api/v1/projects", "w1"),
+        record("/langsmith/runs", "w1"),
+        record("/api/v1/projects", "w2"),
+    ]
+    plain = tmp_path / "run-00000/sequence-0001"
+    packed = tmp_path / "run-00000/sequence-0002"
+    setup = tmp_path / "run-00000/sequence-0003"
+    for directory in (plain, packed, setup):
+        directory.mkdir(parents=True)
+    (plain / "ledger.jsonl").write_text("\n".join(lines) + "\n")
+    (packed / "ledger.jsonl.gz").write_bytes(gzip.compress(("\n".join(lines) + "\n").encode()))
+    (setup / "ledger.jsonl").write_text(record("/api/v1/projects", "w3") + "\n")
+    found = dict(tracing_sequences(tmp_path))
+    # A sequence that sent only its setup did not complete.
+    assert found == {str(plain): ["w1", "w2"], str(packed): ["w1", "w2"]}
