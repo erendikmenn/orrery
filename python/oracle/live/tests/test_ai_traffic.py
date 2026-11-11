@@ -43,7 +43,7 @@ def request(plan, *, protobuf):
 @given(ai_traffic.plans())
 def test_a_plan_survives_replay_and_both_otlp_encodings(plan):
     replayed = loads(dumps(plan))
-    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=7)
+    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=8)
     rows = [
         normalize(op, env, 0).row()
         for protobuf in (False, True)
@@ -101,7 +101,7 @@ def test_the_model_reads_a_rendered_plan_without_a_span_helper():
     plan = {**ai_traffic.EMPTY_PLAN, "operation": "ai.embed.doEmbed", "tokens": 3.0}
     (op,) = request(plan, protobuf=True).operations()
     assert isinstance(op, Operation)
-    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=7)
+    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=8)
     row = normalize(op, env, 0).row()
     assert (row["run_type"], row["prompt_tokens"]) == ("embedding", 3)
 
@@ -285,7 +285,7 @@ def test_the_traffic_reaches_the_edges_the_unit_tests_name():
     )
     assert ai_traffic.settled(plan) == {**plan, "models": [], "tokens": None}
     (op,) = request(plan, protobuf=False).operations()
-    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=7)
+    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=8)
     row = normalize(op, env, 0).row()
     assert row["run_type"] == "embedding"
     assert (row["inputs"], row["outputs"]) == ('{"text":"plain"}', '{"text":"plain"}')
@@ -320,7 +320,7 @@ def test_the_traffic_sends_first_chunks_that_truncating_a_double_gets_wrong():
             "first_chunk": value,
         }
         (op,) = request(plan, protobuf=True).operations()
-        env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=7)
+        env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=8)
         assert normalize(op, env, 0).row()["first_token_time"] == 1_000_000 + offset
 
 

@@ -47,7 +47,8 @@ def test_complete_json_preview_preserves_accepted_d1_number_spelling():
         ("patch", 4),
         ("span", 1),
         ("span", 5),
-        ("span", 8),
+        ("span", 7),
+        ("span", 9),
     ],
 )
 def test_only_the_reviewed_mapping_rules_of_a_family_are_read(kind, rules):
@@ -63,8 +64,8 @@ def test_only_the_reviewed_mapping_rules_of_a_family_are_read(kind, rules):
         ("langsmith-run", 5),
         ("langsmith-batch", 5),
         ("langsmith-multipart", 5),
-        ("otlp-http-json", 7),
-        ("otlp-http-protobuf", 7),
+        ("otlp-http-json", 8),
+        ("otlp-http-protobuf", 8),
     ],
 )
 def test_each_protocol_family_expects_its_own_reviewed_version(protocol, rules):
@@ -91,7 +92,7 @@ def span(*attributes):
 
 def predict(*attributes):
     rid = UUID("00000000-0000-4000-8000-000000000001")
-    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=7)
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=8)
     return normalize(span(*attributes), env, 0).row()
 
 
@@ -292,7 +293,7 @@ def test_a_default_redacted_key_is_removed_before_the_declared_set_is_asked():
 
 def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
     rid = UUID("00000000-0000-4000-8000-000000000001")
-    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=7)
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=8)
     fields = {
         "traceId": "0" * 31 + "1",
         "spanId": "0" * 15 + "1",
@@ -339,7 +340,7 @@ def claude_span(scope):
 
 def test_a_claude_code_span_under_its_scope_is_a_model_run_of_rules_seven():
     rid = UUID("00000000-0000-4000-8000-000000000001")
-    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=7)
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=8)
     row = normalize(claude_span("com.anthropic.claude_code.tracing"), env, 0).row()
     assert row["run_type"] == "llm"
     assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (

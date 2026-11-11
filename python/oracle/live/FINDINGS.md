@@ -76,10 +76,10 @@ that reads `first_token_time` differs by one microsecond, and `first_token_p50_m
 uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/first-chunk-truncated.json --strict
 ```
 
-Open. The traffic sends 1001, 4.1 and 1.001 s, so the lockstep reports this until it is
-fixed. Fixing it changes stored values, so it needs the rules version the coordinator is
-settling. Sub-microsecond values stay out of the traffic: the contract gives no rounding
-below a microsecond.
+Fixed by OTLP mapping rules 8 (data-model 4.1): each delay is the decimal its value
+spells, truncated to whole microseconds, and records of rules 7 or earlier replay with the
+old arithmetic. The traffic still sends 1001, 4.1 and 1.001 s. Sub-microsecond values stay
+out of the traffic: the oracle refuses them rather than pick a rounding.
 
 ## Contract gaps exposed by live comparisons
 

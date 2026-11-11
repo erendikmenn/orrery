@@ -324,6 +324,9 @@ decimal it spells) adds two Rust unit cases, one mapped to OTLP-035 and the `ttf
 one unmapped; two integration cases now expect rules 8 in the archive envelope and
 replay at the current rules, with their assertions otherwise unchanged. The same fix
 turns RL-002's strict expected failure in `python/reality` into a passing regression.
+The live oracle then reads OTLP rules 8: the real-traffic case of a reviewed version
+moves from 7 to 8 and the unread one from 8 to 7, and three real-traffic cases deliver at
+rules 8 with their assertions otherwise unchanged.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
