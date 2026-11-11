@@ -218,6 +218,72 @@ def test_an_empty_value_attribute_counts_as_absent(field):
     assert row[field + "s"] == '{"from":"ai"}'
 
 
+def integer_value(key, value):
+    return {"key": key, "value": {"intValue": str(value)}}
+
+
+def test_a_genai_chat_span_fills_its_columns_from_the_contract():
+    """The names a GenAI exporter sends on a model call, as the reality adapter sends them."""
+    row = predict(
+        text("gen_ai.operation.name", "chat"),
+        text("gen_ai.provider.name", "anthropic"),
+        text("gen_ai.request.model", "requested"),
+        text("gen_ai.response.model", "answered"),
+        text("gen_ai.input.messages", '[{"role":"user","content":"fix it"}]'),
+        text("gen_ai.output.messages", '[{"role":"assistant","content":"fixed"}]'),
+        integer_value("gen_ai.usage.input_tokens", 9_329),
+        integer_value("gen_ai.usage.output_tokens", 436),
+        integer_value("gen_ai.usage.cache_read.input_tokens", 8_307),
+        integer_value("gen_ai.usage.cache_creation.input_tokens", 1_016),
+        integer_value("gen_ai.usage.reasoning.output_tokens", 0),
+    )
+    assert (row["run_type"], row["model"], row["provider"]) == ("llm", "answered", "anthropic")
+    assert row["inputs"] == '{"messages":[{"content":"fix it","role":"user"}]}'
+    assert row["outputs"] == '{"messages":[{"content":"fixed","role":"assistant"}]}'
+    assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (
+        9_329,
+        436,
+        9_765,
+    )
+    assert loads(str(row["usage_details"])) == {
+        "input_tokens": 9_329,
+        "output_tokens": 436,
+        "total_tokens": 9_765,
+        "input_token_details": {"cache_read": 8_307, "cache_creation": 1_016},
+        "output_token_details": {"reasoning": 0},
+    }
+    assert row["metadata"] == {"ls_model_name": "answered", "ls_provider": "anthropic"}
+
+
+def test_an_invoke_agent_root_is_an_agent_chain_with_its_thread():
+    row = predict(
+        text("gen_ai.operation.name", "invoke_agent"),
+        text("gen_ai.provider.name", "openai"),
+        text("gen_ai.request.model", "requested"),
+        text("gen_ai.conversation.id", "conversation"),
+        text("gen_ai.input.messages", '[{"role":"user","content":"task"}]'),
+    )
+    assert row["run_type"] == "chain"
+    assert row["thread_id"] == "conversation"
+    assert row["metadata"] == {
+        "ls_model_name": "requested",
+        "ls_provider": "openai",
+        "ls_agent": "true",
+    }
+    assert row["prompt_tokens"] is None
+
+
+def test_a_genai_tool_span_reads_its_arguments_and_result():
+    row = predict(
+        text("gen_ai.operation.name", "execute_tool"),
+        text("gen_ai.tool.call.arguments", '{"file_path":"calc.py"}'),
+        text("gen_ai.tool.call.result", "def add(a, b):"),
+    )
+    assert row["run_type"] == "tool"
+    assert row["inputs"] == '{"file_path":"calc.py"}'
+    assert row["outputs"] == '{"output":"def add(a, b):"}'
+
+
 def test_a_default_redacted_key_is_removed_before_the_declared_set_is_asked():
     row = predict({"key": "user.email", "value": {"stringValue": "a@example.invalid"}})
     assert '"redacted":{"span":["user.email"]}' in stored(row)["attributes"]

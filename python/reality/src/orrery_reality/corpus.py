@@ -191,8 +191,16 @@ def _state(tag: str, label: str) -> dict[str, Any]:
 
 
 def real_labels(tag: str) -> list[str]:
-    index = json.loads((matrix.COMPARE / tag / "index.json").read_text(encoding="utf-8"))
-    return [label for label in index["cases"] if _case(tag, label)["case"]["kind"] == "real"]
+    """The real cases of a comparison: those its index names, once `campaign-finish` wrote
+    one. A `campaign-reverify` replay that was never finished, because its judges would
+    spend model runs, has no index, so every case it verified is read from its files."""
+    home = matrix.COMPARE / tag
+    index = home / "index.json"
+    if index.exists():
+        labels = json.loads(index.read_text(encoding="utf-8"))["cases"]
+    else:
+        labels = sorted(path.stem for path in (home / "cases").glob("*.json"))
+    return [label for label in labels if _case(tag, label)["case"]["kind"] == "real"]
 
 
 def resend(api: Orrery, tag: str, label: str, workspace: str) -> dict[str, Any]:

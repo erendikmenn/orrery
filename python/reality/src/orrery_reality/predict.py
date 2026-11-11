@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from orrery_oracle_live import span_mapping
 from orrery_oracle_live.aggregates import stats, subset, threads
 from orrery_oracle_live.checker import Checker
 from orrery_oracle_live.drivers import Driver, Operation, object_json
@@ -72,19 +73,12 @@ LANGSMITH_GAPS = {
 }
 # Run type and the token rollups are not gaps: the live normalizer types a span by
 # data-model 4.2 rules 1, 3, 6 and 7, reads the tokens of section 9, and refuses an
-# attribute it does not declare rather than misread it.
+# attribute it does not declare rather than misread it. Nor are the model, provider,
+# payloads, metadata, `extra` and thread: it reads the GenAI names of section 4.1 for them
+# and offloads payloads as section 7 says.
 OTLP_GAPS = {
     **COMMON_GAPS,
-    "model": "live normalizer has no OTLP model attribute table",
-    "provider": "live normalizer has no OTLP provider attribute table",
-    "inputs": "live normalizer reads only input.value, not gen_ai.input.messages",
-    "outputs": "live normalizer reads only output.value, not gen_ai.output.messages",
-    "inputs_preview": "follows inputs",
-    "outputs_preview": "follows outputs",
-    "extra": "live normalizer has no OTLP invocation_params or metadata assembly",
-    "metadata": "live normalizer assembles no OTLP metadata",
     "attributes": "live normalizer keeps only span attributes, not resource, scope or kind",
-    "thread_id": "live normalizer reads only session.id, not gen_ai.conversation.id",
     "events": "live normalizer does not model span events",
     "links": "live normalizer does not model span links",
     "error": "live normalizer does not model span status",
@@ -93,8 +87,6 @@ OTLP_GAPS = {
     "error_preview": "follows error",
     "error_count": "follows error",
     "error_rate": "follows error",
-    "inputs_ref": "follows inputs",
-    "outputs_ref": "follows outputs",
     "usage_details": "only string and integer attributes reach the usage model",
     "total_cost": "doubles are outside the live normalizer's attribute subset",
     "prompt_cost": "doubles are outside the live normalizer's attribute subset",
@@ -125,7 +117,12 @@ def narrow_langsmith(op: Operation, project_id: str) -> tuple[Operation, list[st
 
 
 def narrow_span(op: Operation, project_id: str) -> tuple[Operation, list[str]]:
-    """Keep string and integer attributes; only those are in the declared OTLP subset."""
+    """Keep the string and integer attributes a rule of data-model reads.
+
+    A name no rule reads reaches only the raw attributes, which are a gap here, so it is
+    dropped and counted. A name a rule reads stays, also where the oracle has no model for
+    it: the oracle then refuses the span instead of predicting one that was not sent.
+    """
     fields = dict(op.fields)
     kept: list[Json] = []
     removed: list[str] = []
@@ -133,7 +130,9 @@ def narrow_span(op: Operation, project_id: str) -> tuple[Operation, list[str]]:
     for item in attributes if isinstance(attributes, list) else []:
         entry = object_json(item)
         value = object_json(entry["value"])
-        if "stringValue" in value or "intValue" in value:
+        if not span_mapping.read_by_contract(str(entry["key"])):
+            removed.append(f"attribute {entry['key']} (read by no rule)")
+        elif "stringValue" in value or "intValue" in value:
             kept.append(entry)
         else:
             kinds = ",".join(sorted(value)) or "empty"

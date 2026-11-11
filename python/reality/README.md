@@ -252,7 +252,9 @@ channel. The native channel gets `TRACEPARENT` in the CLI's environment.
 Real wire bytes are a regression suite that costs no model run. `corpus prove` resends
 every real case of a comparison, byte for byte with only the workspace header changed,
 into an empty stack, and compares reads and oracle verdicts with what the run produced.
-Projects are created with the ids the bytes name.
+Projects are created with the ids the bytes name. A `campaign-reverify` replay that
+`campaign-finish` never closed, because its judges would spend model runs, has no
+`index.json`: its proof takes every real case in its `cases/`.
 
 `corpus build` scrubs a few runs into [`corpus/`](corpus/). The scrub is a same-length
 byte substitution on the decoded body, so multipart lengths, protobuf framing and the
@@ -336,7 +338,10 @@ by orrery and the trace total would stop being the CLI's.
 | `case.json` | a compared run's workspace and project ids, which a replay needs |
 
 The oracle is not modified. `predict.py` narrows a real operation to the declared
-subset of its live normalizer and counts everything removed. A difference in a field
+subset of its live normalizer and counts everything removed. On OTLP that is the string
+and integer attributes a rule of data-model reads (`span_mapping.read_by_contract`): a
+name no rule reads reaches only the raw attributes, so it is dropped, and a name a rule
+reads stays, so the oracle models it or refuses the span. A difference in a field
 it has no model for is a `spec_gap` with a reason, and any other difference stays a
 failure. Ground truth covers what those gaps leave open.
 

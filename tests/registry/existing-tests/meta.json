@@ -1,5 +1,5 @@
 {
-  "reviewed_revision": "96a5dd0c2271a35d8fb9eb7c2e8b52e089cb7e38",
+  "reviewed_revision": "c3b6c77021a4d3b80a8f6662ea6e55924f7d11ee",
   "runners": {
     "cargo": {
       "command": "cargo test --workspace --locked -- --list",
@@ -11,7 +11,7 @@
     },
     "pytest": {
       "command": "uv run --directory python --locked pytest --collect-only -q -o addopts='--import-mode=importlib --strict-markers'",
-      "count": 5000
+      "count": 5015
     },
     "vitest": {
       "command": "pnpm --dir ui exec vitest list --json",

@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,632** runner-discovered cases in
-the root test suites: 1,602 Rust, 5,000 pytest (including 2,509 in
-`python/security` and 862 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,750 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **8,647** runner-discovered cases in
+the root test suites: 1,602 Rust, 5,015 pytest (including 2,509 in
+`python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
+body review maps 3,882 tests and retains 4,765 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -306,6 +306,19 @@ four in which a run-type or token-rollup difference on OTLP is a failure, not
 an oracle gap, three in which a span's instrumentation scope survives the
 narrowing to the oracle, and eleven more of the RL-003 finding rule, whose one
 case becomes four: only a native difference with no real model run is RL-003.
+Narrowing a real span to the names a rule of data-model reads adds two unmapped
+real-traffic cases: names no rule reads are dropped and counted, and the OTel
+adapter's spans reach the oracle without a refusal. One existing case, which lists
+the attributes narrowing removes by value kind, now sends names a rule reads, since
+the names it sent are dropped before their kind is asked; its assertions name the
+new keys and are otherwise unchanged. Two more unmapped real-traffic cases name the
+real cases a corpus proof takes: those a finished campaign's index names, and every
+one a replay holds that was never finished. Eleven more unmapped real-traffic cases
+hold the GenAI fields the live oracle now models on OTLP (model, provider, payloads
+and what follows them, `extra`, metadata and thread) to a failure, not an oracle gap.
+The existing case in which thread membership is a gap where `thread_id` is one now
+names its own gap table, since the OTLP table no longer lists `thread_id`; its
+assertions are unchanged.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

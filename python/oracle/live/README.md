@@ -65,7 +65,15 @@ Read is not compared: the table says what the model does with each version.
 
 `span_mapping` declares the OTLP attributes it reads. It refuses any other name a rule
 reads, and any `ai.*` name the contract does not mention only reaches the raw attributes.
-Sources above the `ai.*` ones are declared where the traffic sends them to prove the rank.
+Sources above the `ai.*` ones are declared where the traffic sends them to prove the rank,
+or where a real exporter sends them: `gen_ai.provider.name`, `gen_ai.input.messages` and
+`gen_ai.output.messages` (a JSON list, `{"messages": [...]}`, empty or not, as the source's
+own arrow in section 4.1 says), `gen_ai.tool.call.arguments` and `.result`, the cache-write
+count `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.usage.reasoning.output_tokens`
+and the `invoke_agent` operation (rule 3: `chain`, with `ls_agent = "true"`). The lockstep
+does not send those, so only unit tests and real traffic through `python/reality` hold
+them to the product. An agent that rule 1 types first, or that sends `ls_agent` itself,
+is refused: the contract gives no answer for either.
 [ai_traffic.py](src/orrery_oracle_live/ai_traffic.py) draws each source on its own, so a
 span can hold any subset of a source list. The model names are synthetic, because section
 9 would price a real one: cost on an `ai.*` span is not compared. The lockstep has no gRPC,
