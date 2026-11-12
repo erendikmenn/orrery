@@ -1380,7 +1380,12 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   adds the provider's `Authorization` header itself. Plaintext is held in
   zeroized buffers and is never logged, returned by read endpoints,
   archived or traced. Read endpoints show only name, provider, base URL,
-  model, extra headers, rate limits and timestamps.
+  model, extra headers, rate limits and timestamps. A stored secret goes
+  only to the origin it was entered for: an update that moves the base URL
+  to another origin (scheme, host or port) must send the secret again
+  (400 naming `api_key` otherwise), so whoever may edit a credential cannot
+  send its secret to a server of their own; another path of the same origin
+  keeps it.
 - **The proxy as built** (`orrery-api`'s `v1::proxy`, `orrery-llm`):
   the job key must carry an LLM grant; the request is a JSON object of at
   most 4 MiB with messages, `stream` absent or false, and the job's model

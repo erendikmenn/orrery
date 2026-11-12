@@ -1395,6 +1395,10 @@ export interface paths {
          * @description Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
          *     an existing credential that cannot be decrypted returns 422. These
          *     checks precede secret writes, test-job enqueue and provider calls.
+         *     A `base_url` on another origin (scheme, host or port) than the
+         *     stored one needs `api_key` in the same request (400 naming
+         *     `api_key` otherwise, nothing changed): a stored secret goes only to
+         *     the origin it was entered for.
          */
         patch: operations["updateProviderCredential"];
         trace?: never;
@@ -3151,7 +3155,10 @@ export interface components {
         };
         ProviderCredentialUpdate: {
             name?: string;
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description Another origin than the stored base URL's needs `api_key` too.
+             */
             base_url?: string;
             default_model?: string | null;
             extra_headers?: components["schemas"]["ExtraHeaders"];
