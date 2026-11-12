@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import signal
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -474,3 +476,41 @@ async def test_a_result_nested_past_the_parsers_depth_is_an_evaluator_error(stdo
     # without error feedback, instead of being an evaluator error.
     error = await evaluator_error(f"import os\nos.write(1, {stdout})\nos._exit(0)")
     assert error.public == "the code evaluator wrote something else than its result to stdout"
+
+
+def landlock_abi() -> int:
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    word = ctypes.c_ulong
+    return int(libc.syscall(word(444), None, word(0), word(1)))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Landlock is Linux's")
+async def test_no_process_outside_the_evaluator_lends_it_its_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Red-team RT-06 (CWE-526): the evaluator read the worker's
+    # ORRERY_WORKER_TOKEN and orrery's master key from their
+    # /proc/<pid>/environ, and could ptrace-read any process of its user.
+    if landlock_abi() < 1:
+        pytest.skip("this kernel offers no Landlock")
+    monkeypatch.setenv("ORRERY_SANDBOX_PARENT_PROBE", "x")
+    seen = await result_of(
+        "import os, subprocess\n"
+        "def environ(pid):\n"
+        "    try:\n"
+        "        return len(open(f'/proc/{pid}/environ', 'rb').read())\n"
+        "    except OSError as error:\n"
+        "        return error.errno\n"
+        "child = subprocess.Popen(['sleep', '5'], env={'PROBE': 'x'})\n"
+        "seen = [environ(os.getppid()), environ(os.getpid()), environ(child.pid)]\n"
+        "child.kill()\n"
+        "child.wait()\n"
+        "return seen + [subprocess.run(['/bin/true']).returncode]"
+    )
+    assert seen[0] == errno.EACCES
+    assert seen[1] == 0
+    assert seen[2] in (0, len("PROBE=x\0"))
+    assert seen[3] == 0

@@ -1648,7 +1648,11 @@ backed by such measurements.
   `python -I` with an empty environment and a fresh temporary
   directory, its limits lowered by the child itself before the source
   runs (soft and hard: CPU seconds, address space, 16 MiB files, 64 open
-  files, no core dumps), its session killed after the wall-clock limit
+  files, no core dumps), then, on Linux with Landlock (5.13 and later), put
+  in a Landlock domain of its own, so the kernel refuses it the
+  environments, memory and descriptors of every process outside it (the
+  worker's token and orrery's keys in `/proc/<pid>/environ` among them;
+  red-team RT-06), its session killed after the wall-clock limit
   plus 2 s, its result at most 1 MiB of JSON on stdout (its prints go to
   stderr). The address-space limit is enforced on Linux (a test runs
   there); macOS accepts it without enforcing it. The dry run (`POST /api/v1/evaluators/test`) runs a
@@ -1657,7 +1661,9 @@ backed by such measurements.
   interactive priority and returns the job with the feedback it would
   have written, evaluator errors included; it writes none.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
-  (credential leakage through the environment, runaway loops), not attacks.
+  (credential leakage through the environment, its own or another
+  process's, runaway loops), not attacks: network access and the file
+  system stay reachable.
   This is acceptable while orrery is private and code evaluators are written by
   workspace members. Before code evaluators are offered to untrusted tenants,
   they need real isolation: Pyodide or Deno isolates locally, Lambda tenant
