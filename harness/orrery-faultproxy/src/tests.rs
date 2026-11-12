@@ -141,7 +141,7 @@ fn config_rejects_invalid_and_unknown_fields() {
             bytes_per_second: Some(1024),
             ..Fault::default()
         }
-        .delay(1024),
+        .delay(1024, &mut crate::Rng::new(0)),
         Duration::from_millis(1010)
     );
 }

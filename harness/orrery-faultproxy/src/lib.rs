@@ -1,5 +1,8 @@
 //! Bounded TCP fault injection for local campaign infrastructure.
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+
+pub mod http;
+pub use http::{HttpFault, Rng, Stats, StatsView};
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::{Deserialize, Serialize};
@@ -34,6 +37,12 @@ pub struct Fault {
     pub latency_ms: u64,
     /// Per-connection, per-direction rate. None means unlimited; zero is invalid.
     pub bytes_per_second: Option<u32>,
+    /// Uniform spread around `latency_ms`, per chunk (Toxiproxy's jitter).
+    pub jitter_ms: u64,
+    /// Seed of the jitter.
+    pub seed: u64,
+    /// Per-request HTTP/1.1 faults for connections accepted while set.
+    pub http: Option<HttpFault>,
 }
 
 impl Fault {
@@ -44,24 +53,47 @@ impl Fault {
         if self.bytes_per_second == Some(0) {
             return Err("bytes_per_second must be positive or null");
         }
+        if self.jitter_ms > self.latency_ms {
+            return Err("jitter_ms must not exceed latency_ms");
+        }
+        if let Some(http) = &self.http {
+            http.validate()?;
+        }
         Ok(())
     }
 
-    fn delay(&self, bytes: usize) -> Duration {
+    fn delay(&self, bytes: usize, rng: &mut Rng) -> Duration {
         let bandwidth = self.bytes_per_second.map_or(Duration::ZERO, |rate| {
             // Buffers are bounded at 1024 bytes; conversion cannot saturate.
             let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
             Duration::from_nanos(bytes.saturating_mul(1_000_000_000) / u64::from(rate))
         });
-        Duration::from_millis(self.latency_ms).saturating_add(bandwidth)
+        let latency = self
+            .latency_ms
+            .saturating_add_signed(rng.jitter(self.jitter_ms));
+        Duration::from_millis(latency).saturating_add(bandwidth)
     }
 }
 
 pub fn control_router(faults: watch::Sender<Fault>) -> Router {
+    control_router_with_stats(faults, Arc::new(Stats::default()))
+}
+
+/// The control API with `GET /stats` over the relay's counters.
+pub fn control_router_with_stats(faults: watch::Sender<Fault>, stats: Arc<Stats>) -> Router {
     Router::new()
         .route("/fault", get(read_fault).put(replace_fault))
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
         .with_state(faults)
+        .merge(
+            Router::new()
+                .route("/stats", get(read_stats))
+                .with_state(stats),
+        )
+}
+
+async fn read_stats(State(stats): State<Arc<Stats>>) -> Json<StatsView> {
+    Json(stats.view())
 }
 
 async fn read_fault(State(faults): State<watch::Sender<Fault>>) -> Json<Fault> {
@@ -85,8 +117,28 @@ pub async fn serve(
     listener: TcpListener,
     upstream: SocketAddr,
     faults: watch::Receiver<Fault>,
+    shutdown: watch::Receiver<bool>,
+    max_connections: usize,
+) -> io::Result<()> {
+    serve_with_stats(
+        listener,
+        upstream,
+        faults,
+        shutdown,
+        max_connections,
+        Arc::new(Stats::default()),
+    )
+    .await
+}
+
+/// [`serve`], counting into `stats`.
+pub async fn serve_with_stats(
+    listener: TcpListener,
+    upstream: SocketAddr,
+    faults: watch::Receiver<Fault>,
     mut shutdown: watch::Receiver<bool>,
     max_connections: usize,
+    stats: Arc<Stats>,
 ) -> io::Result<()> {
     if max_connections == 0 {
         return Err(io::Error::new(
@@ -107,7 +159,7 @@ pub async fn serve(
                     Err(error) => break Err(error),
                 };
                 if connections.len() < max_connections {
-                    connections.spawn(connection(client, upstream, faults.clone()));
+                    connections.spawn(connection(client, upstream, faults.clone(), Arc::clone(&stats)));
                 }
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
@@ -126,10 +178,20 @@ async fn connection(
     mut client: TcpStream,
     upstream: SocketAddr,
     mut faults: watch::Receiver<Fault>,
+    stats: Arc<Stats>,
 ) -> io::Result<()> {
     // With Nagle's algorithm a relayed second write waits for the peer's delayed ACK:
     // about 80 ms for each store round trip, which added up to most of a replay.
     client.set_nodelay(true)?;
+    let http_fault = {
+        let fault = faults.borrow();
+        (fault.mode == Mode::Pass)
+            .then(|| fault.http.clone())
+            .flatten()
+    };
+    if let Some(http_fault) = http_fault {
+        return http::relay(client, upstream, http_fault, stats).await;
+    }
     // A cut before connect must not create a fresh upstream connection.
     loop {
         let mode = faults.borrow_and_update().mode;
@@ -213,6 +275,7 @@ async fn pump(
     mut faults: watch::Receiver<Fault>,
 ) -> io::Result<()> {
     let mut buffer = [0_u8; 1024];
+    let mut rng = Rng::new(faults.borrow().seed);
     loop {
         wait_for_pass(&mut faults).await?;
         let size = tokio::select! {
@@ -227,7 +290,7 @@ async fn pump(
         // favors conservative rate limiting over transient overshoot during faults.
         loop {
             let fault = wait_for_pass(&mut faults).await?;
-            let delay = fault.delay(size);
+            let delay = fault.delay(size, &mut rng);
             if delay.is_zero() {
                 break;
             }
