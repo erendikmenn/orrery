@@ -363,3 +363,33 @@ def test_diagnostic_evidence_never_contains_arbitrary_log_values() -> None:
     assert result["Postgres error:"] == 1
     assert result["SSLRequest"] == 1
     assert synthetic not in json.dumps(result)
+
+
+def test_third_opinion_reports_a_split_between_model_rust_and_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from soak import audit
+
+    run = str(uuid.uuid4())
+    model = {"name": "a", "status": "success", "end_time": 5}
+    monkeypatch.setattr(audit, "rust_merge", lambda records: {run: {"run_id": run, **model}})
+    agreed = audit.third_opinion({run: model}, {run: dict(model)}, [])
+    assert agreed["split_count"] == 0
+    assert agreed["runs_compared"] == 1
+
+    monkeypatch.setattr(
+        audit, "rust_merge", lambda records: {run: {"run_id": run, **model, "end_time": 6}}
+    )
+    split = audit.third_opinion({run: model}, {run: dict(model)}, [])
+    assert split["split_count"] == 1
+    assert split["splits"][0] == {
+        "run": run,
+        "field": "end_time",
+        "model": 5,
+        "rust": 6,
+        "live": 5,
+    }
+
+    monkeypatch.setattr(audit, "rust_merge", lambda records: {})
+    absent = audit.third_opinion({run: model}, {run: dict(model)}, [])
+    assert absent["splits"] == [{"run": run, "reason": "absent from the Rust merge"}]

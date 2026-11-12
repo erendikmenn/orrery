@@ -72,6 +72,11 @@ Every acknowledged single-create operation is checked, without sampling:
    dotted order, identities, start/end times, inputs, outputs and status.
 4. Rebuild ClickHouse from the entire workspace archive and compare normalized
    API snapshot SHA-256 digests for all acknowledged load runs.
+5. Merge every archived event of those runs with the Rust reference merge
+   (`MergedRun::merge`, `crates/orrery-core/examples/mergecheck.rs`, built by the
+   runner) as a third opinion: any field on which the oracle, the Rust merge and
+   the live read do not all agree is the `model_rust_live_merge_split` finding,
+   listed per run and field under `audit.third_opinion` (campaign rule O1).
 
 The preliminary 30-second read sweep reports unattempted IDs separately as an
 incomplete measurement, never as observed loss. The subsequent full archive/field
@@ -86,8 +91,7 @@ from HTTP errors. All 429/503 responses must carry a positive `Retry-After`.
 The canary establishes recovery; a missing successful post-fault canary fails.
 
 Limits: this does not prove all nine RB invariants. It does not audit feedback,
-attachments, job leases, field updates, SDK retries, metric conservation or the
-Rust merge as a third opinion. Replay reads every archived record, but the API
+attachments, job leases, field updates, SDK retries or metric conservation. Replay reads every archived record, but the API
 digest covers acknowledged load runs, not an exhaustive phantom/difference-set
 proof for unacknowledged writes. Canary IDs get a final read check but are not
 part of the loadgen body's archive join. Archive object GETs are bounded to

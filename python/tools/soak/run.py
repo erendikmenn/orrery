@@ -274,6 +274,20 @@ def experiment(args: argparse.Namespace) -> int:
             ],
             timeout=600,
         )
+        stack.command(
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "-p",
+                "orrery-core",
+                "--example",
+                "mergecheck",
+                "--target-dir",
+                "target",
+            ],
+            timeout=600,
+        )
         manifest["loadgen_sha256"] = hashlib.sha256(
             (ROOT / "target/debug/orrery-loadgen").read_bytes()
         ).hexdigest()
@@ -525,6 +539,8 @@ def experiment(args: argparse.Namespace) -> int:
         )
         if manifest["audit"]["violations"]:
             manifest["findings"].append("ledger_read_archive_divergence")
+        if manifest["audit"]["third_opinion"]["split_count"]:
+            manifest["findings"].append("model_rust_live_merge_split")
         recovery = manifest["timings"]["first_post_fault_canary_seconds"]
         if fault_end and (recovery is None or recovery > args.recovery_timeout):
             manifest["findings"].append("recovery_deadline_exceeded")
