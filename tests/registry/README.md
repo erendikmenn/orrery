@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,649** runner-discovered cases in
-the root test suites: 1,604 Rust, 5,015 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,651** runner-discovered cases in
+the root test suites: 1,606 Rust, 5,015 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,767 with empty mappings. The UI's browser
+body review maps 3,883 tests and retains 4,768 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -322,6 +322,9 @@ assertions are unchanged.
 The red-team rounds of the security workflow add two unmapped Rust cases for
 RT-01 (CWE-522): a credential's base URL moved to another origin needs its secret
 again, as an origin comparison and against real stores and two local providers.
+RT-02 (CWE-863) adds two Rust cases: a job key's multipart request is refused at
+its first attachment part, before the blob store holds a byte of it, as a reader
+case (unmapped) and against real stores (mapped to WRK-009).
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

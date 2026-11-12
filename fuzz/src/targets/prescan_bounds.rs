@@ -255,6 +255,7 @@ async fn multipart(body: Vec<u8>, stored_attachments: usize) {
         scope,
         request_id: RequestId::from_uuid(uuid::Uuid::nil()),
         limit: 1024 * 1024,
+        forbidden: false,
     };
     let budget = MemoryBudget::new(1024 * 1024 * 1024, Duration::ZERO);
     let mut reservation = budget.reservation();

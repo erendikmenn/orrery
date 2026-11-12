@@ -225,3 +225,40 @@ async fn a_job_writes_only_its_own_trace_project_and_example() {
     assert!(refused(&result, OTHER_PROJECT), "{result:?}");
     h.drop().await;
 }
+
+/// CWE-863 (red-team RT-02): a job key may write no attachment, and its
+/// request is refused before one is stored, whatever trace the run names.
+/// It was refused only after the whole body was read, which left every
+/// attachment it carried in the job's workspace's blob store.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_job_stores_no_attachment_of_a_refused_request() {
+    let h = Harness::new().await;
+    let (g, root) = grant(ProjectGrant::Name("work".to_owned()), None);
+    let other = RunId::new_v7();
+    for (id, body) in [
+        (root, run(root, &json!({"trace_id": g.trace_id}))),
+        (other, run(other, &json!({}))),
+    ] {
+        let multipart = Multipart::new().json(&format!("post.{id}"), &body).part(
+            &format!("attachment.{id}.notes"),
+            "text/plain",
+            b"hi",
+        );
+        let content_type = multipart.content_type();
+        let mut info = h.info("/runs/multipart", Some(&content_type), None);
+        info.job_trace = Some(&g);
+        let result = h
+            .ingest
+            .multipart(info, chunked(&multipart.finish()))
+            .await
+            .map(|_| ());
+        assert!(refused(&result, "attachments"), "{result:?}");
+    }
+    let attachments = h.dir.path().join("attachments");
+    assert!(
+        !attachments.exists() || std::fs::read_dir(&attachments).unwrap().next().is_none(),
+        "a refused request stored an attachment"
+    );
+    h.drop().await;
+}
