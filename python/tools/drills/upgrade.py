@@ -14,6 +14,7 @@ import hashlib
 import json
 import random
 import re
+import secrets
 import signal
 import subprocess
 import time
@@ -245,6 +246,9 @@ def rolling(ctx: Context) -> dict[str, Any]:
     seed.stop()
     ctx.processes.remove(seed)
     code, _ = ctx.run(dep, cur, "migrate", "migrate")
+    # Split api roles of early binaries (82c97241) require a shared worker token,
+    # a setting later binaries no longer have.
+    dep.extra["ORRERY_WORKER_TOKEN"] = secrets.token_urlsafe(48)
     checks: dict[str, bool] = {
         "migrate": code == 0,
         "corpus_written": not result["corpus"]["failed_steps"],
@@ -750,6 +754,14 @@ def worker_skew(ctx: Context) -> dict[str, Any]:
             },
         )
         entry["evaluator_status"] = status
+        if status == 501:
+            # An N-1 from before online evaluation answers 501 (the P2 contract):
+            # there is no job of the worker API to skew against.
+            entry["not_applicable"] = "the server answers 501 for /api/v1/evaluators"
+            process.stop()
+            ctx.processes.remove(process)
+            result["legs"][leg] = entry
+            continue
         status, project = request(
             process.port, "/api/v1/projects", method="POST", body={"name": "skew"}
         )
@@ -835,6 +847,9 @@ def worker_skew(ctx: Context) -> dict[str, Any]:
             entry["future_job"] and entry["future_job"]["attempts"] == 0
         )
         result["legs"][leg] = entry
+    if not checks:
+        result["verdict"] = "not_applicable"
+        return result
     return _verdict(result, checks)
 
 
