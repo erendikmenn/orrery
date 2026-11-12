@@ -166,10 +166,15 @@ def replay_env(database: str, blobs: Path) -> dict[str, str]:
     return env
 
 
-def replay(database: str, blobs: Path, workspace: str, log: Path) -> dict[str, Any]:
+def replay(database: str, blobs: Path, chunk: list[str], log: Path) -> list[dict[str, Any]]:
+    """One `orrery replay` of the workspaces of `chunk`, each replayed on its own (a
+    process loads every model price row once, which dominates a small replay)."""
     started = time.monotonic()
+    command = [str(ROOT / "target/debug/orrery"), "replay"]
+    for workspace in chunk:
+        command += ["--workspace", workspace]
     result = subprocess.run(
-        [str(ROOT / "target/debug/orrery"), "replay", "--workspace", workspace],
+        command,
         cwd=ROOT,
         env=replay_env(database, blobs),
         capture_output=True,
@@ -177,17 +182,21 @@ def replay(database: str, blobs: Path, workspace: str, log: Path) -> dict[str, A
         check=False,
     )
     with log.open("a") as handle:
-        handle.write(json.dumps({"workspace": workspace, "exit": result.returncode}) + "\n")
+        handle.write(json.dumps({"workspaces": chunk, "exit": result.returncode}) + "\n")
         handle.write(result.stderr[-4000:] + "\n")
-    summary: Any = None
+    reports: dict[str, Any] = {}
     if result.returncode == 0:
-        summary = json.loads(result.stdout)["workspaces"].get(workspace)
-    return {
-        "workspace": workspace,
-        "exit": result.returncode,
-        "seconds": time.monotonic() - started,
-        "report": summary,
-    }
+        reports = json.loads(result.stdout)["workspaces"]
+    seconds = time.monotonic() - started
+    return [
+        {
+            "workspace": workspace,
+            "exit": result.returncode,
+            "seconds": seconds,
+            "report": reports.get(workspace),
+        }
+        for workspace in chunk
+    ]
 
 
 def replay_whole(database: str, blobs: Path, log: Path) -> list[dict[str, Any]]:
@@ -361,6 +370,9 @@ def main() -> None:
     parser.add_argument("--database", required=True)
     parser.add_argument("--parallel", type=int, default=16)
     parser.add_argument(
+        "--chunk", type=int, default=1, help="workspaces each `orrery replay` process replays"
+    )
+    parser.add_argument(
         "--whole",
         action="store_true",
         help="one `orrery replay` of the whole archive instead of one per workspace",
@@ -412,10 +424,13 @@ def main() -> None:
             parser.error("--whole replays the whole archive: name --all")
         replays = replay_whole(args.database, args.blobs, log)
     else:
+        chunks = [workspaces[i : i + args.chunk] for i in range(0, len(workspaces), args.chunk)]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.parallel) as pool:
-            replays = list(
-                pool.map(lambda w: replay(args.database, args.blobs, w, log), workspaces)
-            )
+            replays = [
+                result
+                for results in pool.map(lambda c: replay(args.database, args.blobs, c, log), chunks)
+                for result in results
+            ]
     replay_seconds = time.monotonic() - started
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         comparisons = list(pool.map(lambda w: compare(args.database, w), workspaces))
@@ -478,7 +493,9 @@ def main() -> None:
         "sequences_sampled": len(sampled),
         "sequence_population": population,
         "parallel": 1 if args.whole else args.parallel,
-        "mode": "whole archive, one process" if args.whole else "one process per workspace",
+        "mode": "whole archive, one process"
+        if args.whole
+        else f"{args.parallel} processes at once, {args.chunk} workspace(s) each",
         "replay_seconds": replay_seconds,
         "replay_failures": [r for r in replays if r["exit"] != 0],
         **{

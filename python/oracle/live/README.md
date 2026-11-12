@@ -96,7 +96,8 @@ code evaluators and predicts the experiment's root runs per example and repetiti
 errored runs and its aggregates.
 
 `python -m orrery_oracle_live.replay_gate` replays workspaces of the archive with
-`orrery replay`, one process per workspace and many at a time, into a fresh `replay_*`
+`orrery replay`, many processes at a time, each replaying one workspace or a `--chunk` of
+them one after another (every process loads all model price rows first), into a fresh `replay_*`
 database migrated once, and compares each workspace's live and replayed `run_events`,
 `feedback_v2 FINAL`, `run_attachments FINAL` and `runs_merged` by SHA-256 over the sorted
 rows, payload pointers by size and BLAKE3 only (a fresh replay writes its payloads under
