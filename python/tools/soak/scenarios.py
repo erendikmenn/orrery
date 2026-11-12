@@ -965,7 +965,8 @@ class Balancer:
                 headers = {
                     k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")
                 }
-                for index, backend in enumerate(balancer.backends):
+                backends = balancer.route(self.path)
+                for index, backend in enumerate(backends):
                     try:
                         status, response_headers, data = request(
                             backend,
@@ -976,7 +977,7 @@ class Balancer:
                             timeout=45,
                         )
                     except OSError:
-                        if index + 1 < len(balancer.backends):
+                        if index + 1 < len(backends):
                             balancer.retries += 1
                             continue
                         self.send_error(502)
@@ -997,9 +998,29 @@ class Balancer:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
+    def route(self, path: str) -> list[int]:
+        """The backends to try for `path`, in order."""
+        del path
+        return self.backends
+
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+class PathRouter(Balancer):
+    """One HTTP endpoint for host workers in front of the split roles (RB T3's router):
+    LangSmith ingest paths to the ingest process, everything else to the API."""
+
+    def __init__(self, port: int, api_port: int, ingest_port: int) -> None:
+        self.api_port = api_port
+        self.ingest_port = ingest_port
+        super().__init__(port, [api_port])
+
+    def route(self, path: str) -> list[int]:
+        if path.startswith(("/langsmith/", "/v1/traces")):
+            return [self.ingest_port]
+        return [self.api_port]
 
 
 class IngestFailover(Scenario):
@@ -1431,7 +1452,18 @@ class EvalLane(Scenario):
         self.runs: list[str] = []
 
     def worker_port(self, index: int) -> int:
-        return self.ctx.ports["ORRERY_HTTP_PORT"]
+        """Workers reach the split roles through one routing endpoint."""
+        del index
+        return self.router_port()
+
+    def router_port(self) -> int:
+        if not hasattr(self, "router"):
+            self.router = PathRouter(
+                free_lane_port(set(self.ctx.ports.values())),
+                self.ctx.ports["ORRERY_HTTP_PORT"],
+                self.ctx.ports["ORRERY_INGEST_PORT"],
+            )
+        return int(self.router.server.server_address[1])
 
     def write_runs(self) -> None:
         port = self.ctx.client_ports["ORRERY_INGEST_PORT"]
@@ -1535,6 +1567,9 @@ class EvalLane(Scenario):
         for worker in getattr(self, "workers", []):
             with contextlib.suppress(Exception):
                 worker.stop()
+        if hasattr(self, "router"):
+            with contextlib.suppress(Exception):
+                self.router.close()
 
     def jobs_leased(self) -> int:
         return sum(job["status"] == "leased" for job in self.jobs())
@@ -1597,9 +1632,9 @@ class WorkerPartition(EvalLane):
 
     def worker_port(self, index: int) -> int:
         if index:
-            return self.ctx.ports["ORRERY_HTTP_PORT"]
+            return self.router_port()
         if not hasattr(self, "link"):
-            self.link = TcpLink(self.ctx.ports["ORRERY_HTTP_PORT"], set(self.ctx.ports.values()))
+            self.link = TcpLink(self.router_port(), set(self.ctx.ports.values()))
         return self.link.port
 
     def apply(self) -> None:

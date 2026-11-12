@@ -25,7 +25,8 @@ C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 46 name a scenario class of
 beyond one action: a compose overlay under `deploy/test/chaos/` (second processes,
 store limits, tmpfs or file:// blob roots), side work in the fault window (raw
 client sockets, HTTP/2 cancels, SDK clients, real `orrery-worker` processes on the
-host, a retrying balancer, `orrery admin` in the API container) and its own checks
+host, reaching the split roles through a path router as RB T3's balancer would, a
+retrying balancer, `orrery admin` in the API container) and its own checks
 after the archive audit, reported under `scenario_checks` and failing the run as
 `scenario:<name>` findings. Each TOML's `coverage` says what its run proves and
 which part of the RB row it leaves out. Blocked IDs (C-CLK-07, C-WK-06/07)
