@@ -3,7 +3,7 @@ id = "C-RES-02"
 description = "10,000 workspaces sending one request a minute"
 expected_behavior = "archive segments and writer groups per workspace; memory of per-workspace caches bounded"
 topology = "split roles, one ingest, S3, TCP store proxies; 10,000 workspaces with their own API keys created through orrery admin in the API container"
-coverage = "single-create durability and archive audit; each of 10,000 workspaces writes one run a minute for 2 minutes (167 requests/s): answers only 202/429/503, a seeded sample of 200 acknowledged runs reads back with its workspace's key, ingest RSS stays under its 2 GiB limit"
+coverage = "single-create durability and archive audit; each of 10,000 workspaces writes one run a minute for 2 minutes (167 requests/s asked, sent straight to the ingest container; the achieved rate is recorded): answers only 202/429/503, a seeded sample of 200 acknowledged runs reads back with its workspace's key, ingest RSS stays under its 2 GiB limit, and the replay drill rebuilds all 10,001 workspaces (bounded at 3,600 s)"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
@@ -19,7 +19,7 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 150
+fault_s = 300
 recovery_load_s = 35
 
 [fault]

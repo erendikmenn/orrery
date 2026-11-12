@@ -281,7 +281,9 @@ def run_drill(
         ch(stack, f"DROP DATABASE {stack.env['ORRERY_TEST_DATABASE']}")
         stack.call("run", "--rm", "--no-deps", "api", "migrate")
         started = time.monotonic()
-        result["replay"] = json.loads(stack.call("run", "--rm", "--no-deps", "api", "replay"))
+        result["replay"] = json.loads(
+            stack.call("run", "--rm", "--no-deps", "api", "replay", timeout=stack.replay_timeout)
+        )
         result["replay_seconds"] = time.monotonic() - started
         stack.call("up", "-d", *ROLES)
     elif name == "U-06":
