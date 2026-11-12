@@ -3925,6 +3925,382 @@ class ApiClockSkew(Scenario):
             self.expect(self.report.get(name, {}).get("check_status") == 200, f"{name}_refused")
 
 
+class ProviderStub:
+    """An OpenAI-compatible HTTPS provider on the Docker host with scripted faults (D10).
+
+    A request's fault comes from the `chaos-fault:<kind>` marker the judge prompt
+    carries; `once` kinds fail the first request of a run and answer the next.
+    Only fake credentials reach it; header values are never logged or kept.
+    """
+
+    def __init__(self, directory: Path, address: str, port: int) -> None:
+        import ssl
+
+        self.requests: list[dict[str, Any]] = []
+        self.port = port
+        directory.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
+        self.bundle = directory / "bundle.crt"
+        self.make_certificates()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(directory / "server.crt", directory / "server.key")
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                import re
+
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode(errors="replace")
+                match = re.search(r"chaos-fault:([a-z]+):([0-9a-f-]+)", body)
+                kind, run = (match.group(1), match.group(2)) if match else ("ok", "")
+                earlier = sum(1 for row in stub.requests if row["run"] == run)
+                stub.requests.append(
+                    {
+                        "run": run,
+                        "kind": kind,
+                        "path": self.path,
+                        "at": time.time(),
+                        "attempt": earlier + 1,
+                    }
+                )
+                first = earlier == 0
+                if kind == "redirect":
+                    return self.answer(
+                        302, b"", {"Location": f"https://chaos-provider:{stub.port}/elsewhere"}
+                    )
+                if kind == "refused":
+                    return self.answer(400, b'{"error": {"message": "bad request"}}')
+                if first and kind == "timeout":
+                    time.sleep(8)
+                elif first and kind == "rate":
+                    return self.answer(
+                        429, b'{"error": {"message": "slow down"}}', {"Retry-After": "30"}
+                    )
+                elif first and kind == "server":
+                    return self.answer(500, b'{"error": {"message": "boom"}}')
+                elif first and kind == "huge":
+                    return self.answer(200, b'{"padding": "' + b"x" * (9 * 1024 * 1024) + b'"}')
+                content = json.dumps({"reasoning": "ok", "correct": True})
+                answer = {
+                    "id": "chatcmpl-chaos",
+                    "object": "chat.completion",
+                    "created": int(time.time()),
+                    "model": "chaos-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": content},
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                }
+                return self.answer(200, json.dumps(answer).encode())
+
+            def answer(
+                self, status: int, data: bytes, headers: dict[str, str] | None = None
+            ) -> None:
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    for key, value in (headers or {}).items():
+                        self.send_header(key, value)
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass
+
+        self.server = ThreadingHTTPServer((address, port), Handler)
+        self.server.daemon_threads = True
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def make_certificates(self) -> None:
+        d = self.directory
+
+        def openssl(*args: str) -> None:
+            subprocess.run(["openssl", *args], cwd=d, capture_output=True, check=True, timeout=60)
+
+        openssl(
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.crt",
+            "-days",
+            "2",
+            "-subj",
+            "/CN=orrery chaos test CA",
+        )
+        openssl(
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "server.key",
+            "-out",
+            "server.csr",
+            "-subj",
+            "/CN=chaos-provider",
+        )
+        (d / "san.ext").write_text("subjectAltName=DNS:chaos-provider\n")
+        openssl(
+            "x509",
+            "-req",
+            "-in",
+            "server.csr",
+            "-CA",
+            "ca.crt",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-out",
+            "server.crt",
+            "-days",
+            "2",
+            "-extfile",
+            "san.ext",
+        )
+        system = Path("/etc/ssl/certs/ca-certificates.crt").read_text()
+        self.bundle.write_text(system + "\n" + (d / "ca.crt").read_text())
+        self.bundle.chmod(0o644)
+
+    def close(self) -> None:
+        import shutil
+
+        self.server.shutdown()
+        self.server.server_close()
+        # Throwaway test keys: never kept as evidence.
+        for name in ("ca.key", "server.key", "server.csr", "ca.srl"):
+            with contextlib.suppress(FileNotFoundError):
+                (self.directory / name).unlink()
+        del shutil
+
+
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {"reasoning": {"type": "string"}, "correct": {"type": "boolean"}},
+}
+
+
+class ProviderFaults(EvalLane):
+    """C-WK-06: a judge rule whose provider answers with the faults of the LLM proxy contract."""
+
+    overlay = "deploy/test/chaos/provider-stub.yml"
+    feedback_key = "correct"
+    kinds = ("ok", "timeout", "rate", "server", "huge", "refused", "redirect")
+
+    def environment(self) -> dict[str, str]:
+        import base64
+
+        self.stub_port = free_lane_port(set(self.ctx.ports.values()))
+        self.stub = ProviderStub(self.ctx.output / "provider-tls", "172.17.0.1", self.stub_port)
+        return {
+            # A throwaway master key for this run's fake credential; never written out.
+            "ORRERY_CHAOS_MASTER_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "ORRERY_CHAOS_CA_BUNDLE": str(self.stub.bundle),
+        }
+
+    def prepare(self) -> None:
+        self.workers_wanted = int(self.spec.get("workers", 2))
+        self.concurrency = 4
+        status, project = api(
+            self.ctx, "POST", "/projects", {"name": f"chaos-judge-{self.ctx.seed}"}
+        )
+        if status != 201:
+            raise StepError("scenario", None, "project creation failed")
+        self.project = project
+        status, credential = api(
+            self.ctx,
+            "POST",
+            "/provider-credentials",
+            {
+                "name": "chaos-stub",
+                "base_url": f"https://chaos-provider:{self.stub_port}/v1",
+                "api_key": "sk-chaos-not-a-real-key",
+                "default_model": "chaos-model",
+            },
+        )
+        self.report["credential_status"] = status
+        if status != 201:
+            raise StepError("scenario", None, "credential creation failed")
+        status, judge = api(
+            self.ctx,
+            "POST",
+            "/evaluators",
+            {
+                "name": "chaos-judge",
+                "kind": "llm_judge",
+                "feedback_keys": ["correct"],
+                "config": {
+                    "messages": [
+                        {"role": "system", "content": "Grade."},
+                        {
+                            "role": "user",
+                            "content": "chaos-fault:{{ inputs.fault }}:{{ inputs.run }}",
+                        },
+                    ],
+                    "output_schema": JUDGE_SCHEMA,
+                    "comment_field": "reasoning",
+                    "model": "chaos-model",
+                    "temperature": 0,
+                    "max_tokens": 50,
+                },
+                "provider_credential_id": credential["id"],
+            },
+        )
+        if status != 201:
+            self.report["judge_status"] = status
+            raise StepError("scenario", None, "judge creation failed")
+        status, rule = api(
+            self.ctx,
+            "POST",
+            "/evaluator-rules",
+            {
+                "name": "chaos-judge",
+                "evaluator_id": judge["id"],
+                "grace_seconds": 1,
+                "target_kind": "project",
+                "project_id": project["id"],
+            },
+        )
+        if status != 201:
+            raise StepError("scenario", None, "rule creation failed")
+        self.rule = rule
+        self.tokens = [self.create_token(f"chaos-{i}") for i in range(self.workers_wanted)]
+        self.workers = [
+            Worker(self.ctx, token["token"], str(i), self.concurrency, self.worker_port(i))
+            for i, token in enumerate(self.tokens)
+        ]
+        self.runs: list[str] = []
+        self.kind_of: dict[str, str] = {}
+
+    def apply(self) -> None:
+        self.spawn(self.write_kinds)
+
+    def write_kinds(self) -> None:
+        port = self.ctx.client_ports["ORRERY_INGEST_PORT"]
+        for kind in self.kinds:
+            now = datetime.now(UTC)
+            run = str(uuid.uuid4())
+            body = json.loads(single_body(run, now, now, 0))
+            body["session_name"] = self.project["name"]
+            body["inputs"] = {"fault": kind, "run": run}
+            if (
+                request(
+                    port,
+                    "/langsmith/runs",
+                    method="POST",
+                    body=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json"},
+                    authenticated=True,
+                    timeout=40,
+                )[0]
+                == 202
+            ):
+                self.runs.append(run)
+                self.kind_of[run] = kind
+
+    def verify(self) -> None:
+        jobs = self.settle(float(self.spec.get("settle_s", 240)))
+        by_run = {str(job_run(job)): job for job in jobs}
+        calls: dict[str, list[dict[str, Any]]] = {}
+        for row in self.stub.requests:
+            calls.setdefault(row["run"], []).append(row)
+        outcome: dict[str, Any] = {}
+        for run, kind in self.kind_of.items():
+            job = by_run.get(run, {})
+            seen = calls.get(run, [])
+            outcome[kind] = {
+                "status": job.get("status"),
+                "attempts": job.get("attempts"),
+                "provider_requests": len(seen),
+                "gap_s": round(seen[1]["at"] - seen[0]["at"], 1) if len(seen) > 1 else None,
+                "feedback": len(self.feedback(run)),
+                "last_error": str(job.get("last_error"))[:300] if job.get("last_error") else None,
+            }
+        self.report["outcomes"] = outcome
+        self.report["followed_redirect"] = any(
+            row["path"].endswith("/elsewhere") for row in self.stub.requests
+        )
+        llm = metric_lines(self.ctx.ports["ORRERY_HTTP_PORT"], "orrery_llm_calls_total")
+        self.report["llm_calls_total"] = llm
+        for worker in self.workers:
+            worker.stop()
+        self.stub.close()
+
+        def ok(kind: str, **want: Any) -> bool:
+            got = outcome.get(kind, {})
+            return all(
+                (value(got.get(key)) if callable(value) else got.get(key) == value)
+                for key, value in want.items()
+            )
+
+        self.expect(len(self.runs) == len(self.kinds), "judge_runs_not_acknowledged")
+        self.expect(
+            ok("ok", status="succeeded", provider_requests=1, feedback=1), "plain_judge_call_failed"
+        )
+        # Retryable: provider 5xx (502), no answer in time (504), body over 8 MiB (502).
+        for kind in ("timeout", "server", "huge"):
+            self.expect(
+                ok(kind, status="succeeded", provider_requests=2, feedback=1)
+                and (outcome[kind]["attempts"] or 0) >= 2,
+                f"{kind}_not_retried_to_success",
+            )
+        # 429 with Retry-After: 30 defers the job at least 30 s.
+        self.expect(
+            ok(
+                "rate",
+                status="succeeded",
+                provider_requests=2,
+                gap_s=lambda gap: gap is not None and gap >= 30,
+            ),
+            "rate_limit_not_deferred_30_s",
+        )
+        # Another 4xx: 422, the job fails without a retry and records error feedback.
+        # One more provider request within the attempt is the judge's JSON-mode
+        # fallback for a refused json_schema request (RB C-WK-06), not a retry.
+        self.expect(
+            ok(
+                "refused",
+                status="failed",
+                attempts=1,
+                provider_requests=lambda n: n in (1, 2),
+                feedback=lambda n: (n or 0) >= 1,
+            ),
+            "refusal_retried_or_not_failed",
+        )
+        self.expect(not self.report["followed_redirect"], "provider_redirect_followed")
+
+    def cleanup(self) -> None:
+        super().cleanup()
+        with contextlib.suppress(Exception):
+            self.stub.close()
+
+
+def metric_lines(port: int, prefix: str) -> dict[str, float]:
+    status, _, body = request(port, "/metrics", timeout=5)
+    found: dict[str, float] = {}
+    if status == 200:
+        for line in body.decode(errors="replace").splitlines():
+            if line.startswith(prefix):
+                name, _, value = line.rpartition(" ")
+                found[name] = float(value)
+    return found
+
+
 SCENARIOS: dict[str, type[Scenario]] = {
     "slow_body": SlowBody,
     "reset_mid_body": ResetMidBody,
@@ -3967,6 +4343,7 @@ SCENARIOS: dict[str, type[Scenario]] = {
     "wide_tenancy": WideTenancy,
     "clock_skew": ClockSkew,
     "api_clock_skew": ApiClockSkew,
+    "provider_faults": ProviderFaults,
 }
 
 

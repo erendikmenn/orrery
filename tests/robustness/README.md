@@ -18,9 +18,9 @@ scripts/robustness.sh C-CH-01 --seed 3
 ```
 
 The 63 [chaos specifications](chaos/) record fault, schedule, single-create load,
-client statuses, recovery deadline and coverage. Sixty are executable. Fourteen
+client statuses, recovery deadline and coverage. Sixty-one are executable. Fourteen
 are single docker or proxy actions of `soak/catalog.py`: C-CH-01/02/03/04/09/10/11,
-C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 46 name a scenario class of
+C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 47 name a scenario class of
 `soak/scenarios.py` (the TOML's `fault.action`), which adds what its RB row asks
 beyond one action: a compose overlay under `deploy/test/chaos/` (second processes,
 store limits, tmpfs or file:// blob roots), side work in the fault window (raw
@@ -29,7 +29,7 @@ host, reaching the split roles through a path router as RB T3's balancer would, 
 retrying balancer, `orrery admin` in the API container) and its own checks
 after the archive audit, reported under `scenario_checks` and failing the run as
 `scenario:<name>` findings. Each TOML's `coverage` says what its run proves and
-which part of the RB row it leaves out. Blocked IDs (C-CLK-07, C-WK-06/07)
+which part of the RB row it leaves out. Blocked IDs (C-CLK-07, C-WK-07)
 exit 2 with their missing prerequisite, before starting containers. All runs are
 bounded **single-create variants** at the base load, not RB's mixed load.
 Catalog parameters are authoritative; command-line load/fault overrides apply
@@ -48,7 +48,10 @@ C-S3-02 therefore records a transport-latency variant. HTTP-aware faults
 so the scenario drops the existing ones first. C-CLK-03..06 build the image with
 `--features test-clock` and offset each process's clock through
 `/tmp/orrery-clock-offset-ms`; the audit's receive-time bound widens by that offset.
-No provider stub is claimed here.
+C-WK-06 starts the D10 provider stub: an OpenAI-compatible HTTPS server on the
+Docker host's bridge address, trusted through a run-local test CA added to the
+image's bundle, with a throwaway master key and fake credential; its test keys are
+deleted when the run ends.
 The proxy sets `TCP_NODELAY` on both sockets, so it adds no delay of its own to
 small writes; store round trip times from before that change include about 83 ms
 of Nagle and delayed-ACK stalls, and are not comparable with later runs.
