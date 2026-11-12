@@ -1408,6 +1408,9 @@ class EvalLane(Scenario):
     sleep_seconds = 6.0
     feedback_key = "chaos"
     late_workers = False
+    # Retry a refused run write (503 or no answer) as an SDK does, so a store
+    # outage during the write window cannot shrink the job count under test.
+    retry_refused_writes = False
 
     def create_token(self, name: str) -> dict[str, str]:
         created = json.loads(
@@ -1496,19 +1499,40 @@ class EvalLane(Scenario):
             body = json.loads(single_body(run, now, now, index))
             body["session_name"] = self.project["name"]
             body["inputs"] = {"sleep": self.sleep_seconds, "index": index}
-            status = request(
-                port,
-                "/langsmith/runs",
-                method="POST",
-                body=json.dumps(body).encode(),
-                headers={"Content-Type": "application/json"},
-                authenticated=True,
-                timeout=40,
-            )[0]
-            if status == 202:
+            if self.write_run(port, json.dumps(body).encode()):
                 self.runs.append(run)
             if self.stop.wait(window / self.runs_wanted):
                 return
+
+    def write_run(self, port: int, body: bytes) -> bool:
+        """POSTs one run; with retry_refused_writes, retries it for up to 90 s."""
+        deadline = time.monotonic() + 90
+        refused = 0
+        while True:
+            try:
+                status, headers, _ = request(
+                    port,
+                    "/langsmith/runs",
+                    method="POST",
+                    body=body,
+                    headers={"Content-Type": "application/json"},
+                    authenticated=True,
+                    timeout=40,
+                )
+            except OSError:
+                if not self.retry_refused_writes:
+                    raise
+                status, headers = 0, {}
+            # A 409 after a refused try: an earlier try was stored after all.
+            if status == 202 or (status == 409 and refused):
+                return True
+            if not self.retry_refused_writes or time.monotonic() > deadline:
+                return False
+            refused += 1
+            self.report["refused_write_attempts"] = self.report.get("refused_write_attempts", 0) + 1
+            retry_after = float(headers.get("Retry-After") or headers.get("retry-after") or 1)
+            if self.stop.wait(min(max(retry_after, 0.2), 5.0)):
+                return False
 
     def jobs(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -1745,6 +1769,7 @@ class LeaseStorm(EvalLane):
     concurrency = 32
     runs_wanted = 300
     sleep_seconds = 1.0
+    retry_refused_writes = True
 
     def apply(self) -> None:
         self.spawn(self.write_runs)
