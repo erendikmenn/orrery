@@ -3055,14 +3055,17 @@ class MigrationKill(Scenario):
         clean_seconds = time.monotonic() - (began or time.monotonic())
         self.report["reference_exit"] = code
         self.report["clean_migrate_seconds"] = round(clean_seconds, 2)
-        target = prefix + "_kill"
-        self.create(target)
+        # Each kill hits a fresh database at a seeded point of a clean migration's
+        # duration; a rerun must then complete it to the clean schema.
         kills = []
+        killed = []
         for index in range(int(self.spec.get("kills", 12))):
+            target = f"{prefix}_kill{index}"
+            self.create(target)
             container = f"{self.stack.project}-mig-{index}"
             process = self.migrate(target, container)
             began = self.running(container)
-            delay = self.rng.uniform(0.0, max(0.2, clean_seconds))
+            delay = self.rng.uniform(0.0, max(0.1, 0.7 * clean_seconds))
             time.sleep(delay)
             subprocess.run(
                 ["docker", "kill", "--signal", "KILL", container],
@@ -3070,19 +3073,25 @@ class MigrationKill(Scenario):
                 timeout=60,
                 check=False,
             )
+            exit_code = process.wait(120)
+            rerun = self.migrate(target, f"{container}-rerun").wait(600)
             kills.append(
-                {"after_s": round(delay, 2), "ran": began is not None, "exit": process.wait(120)}
+                {
+                    "after_s": round(delay, 2),
+                    "ran": began is not None,
+                    "exit": exit_code,
+                    "rerun_exit": rerun,
+                }
             )
+            killed.append(target)
         self.report["kills"] = kills
         self.report["kills_that_interrupted"] = sum(row["exit"] != 0 for row in kills)
-        self.report["final_exit"] = self.migrate(target, f"{self.stack.project}-mig-final").wait(
-            600
-        )
+        self.report["final_exit"] = max((row["rerun_exit"] for row in kills), default=0)
         concurrent = prefix + "_two"
         self.create(concurrent)
         pair = [self.migrate(concurrent, f"{self.stack.project}-mig-two-{i}") for i in range(2)]
         self.report["concurrent_exits"] = [process.wait(600) for process in pair]
-        self.schemas = {name: self.schema(name) for name in (reference, target, concurrent)}
+        self.schemas = {name: self.schema(name) for name in (reference, *killed, concurrent)}
 
     def verify(self) -> None:
         schemas = getattr(self, "schemas", {})
@@ -3111,7 +3120,7 @@ class MigrationKill(Scenario):
         )
         self.expect(self.report.get("final_exit") == 0, "migration_after_kills_failed")
         self.expect(self.report.get("concurrent_exits") == [0, 0], "concurrent_migration_failed")
-        self.expect(len(names) == 3 and not differing, "schema_differs_from_clean_migration")
+        self.expect(len(names) >= 3 and not differing, "schema_differs_from_clean_migration")
 
 
 class RollingRestart(Scenario):

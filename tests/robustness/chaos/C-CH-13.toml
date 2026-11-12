@@ -3,7 +3,7 @@ id = "C-CH-13"
 description = "SIGKILL during `orrery migrate` at each statement of migrations 0001\u20130010 on an empty database, and during 0007 (column DEFAULTs over existing parts) and 0008/0009 (`IDEMPOTENT_COPIES` of feedback) over loaded data; and two processes migrating at once (H-13)"
 expected_behavior = "restart completes every migration (statements are idempotent by design, `crates/orrery-storage/src/migrations.rs`)"
 topology = "split roles, one ingest, S3, TCP store proxies; migrations of separate databases through one-off containers"
-coverage = "single-create durability and archive audit; orrery migrate SIGKILLed 12 times at seeded points of a clean migration's duration on a fresh database, then run to completion, and two migrations run at once on another: ClickHouse and Postgres schemas equal a clean migration's; statement-boundary hooks and the loaded-data variants (0007-0009) of RB are not covered"
+coverage = "single-create durability and archive audit; orrery migrate SIGKILLed at a seeded point of a clean migration's duration on each of 12 fresh databases, each then migrated again to completion, and two migrations run at once on another: every ClickHouse table and the Postgres schema equal a clean migration's, and at least half of the kills interrupt a migration; statement-boundary hooks and the loaded-data variants (0007-0009) of RB are not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
