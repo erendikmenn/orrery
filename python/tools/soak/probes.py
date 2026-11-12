@@ -20,6 +20,34 @@ from typing import Any
 from .common import ROLES, Stack, append_json, now_us, request
 
 
+def file_blob_counts(stack: Stack) -> dict[str, Any]:
+    """The same inventory for a file:// blob root, listed inside the ingest container."""
+    listing = stack.command(
+        [
+            "docker",
+            "exec",
+            stack.container("ingest"),
+            "find",
+            "/var/lib/orrery/blobs",
+            "-type",
+            "f",
+            "-printf",
+            "%s %P\\n",
+        ],
+        timeout=30,
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for line in listing.splitlines():
+        size, _, key = line.partition(" ")
+        prefix = key.split("/")[0]
+        if prefix not in ("archive", "payloads", "attachments", "examples"):
+            prefix = "other"
+        count = counts.setdefault(prefix, {"objects": 0, "bytes": 0})
+        count["objects"] += 1
+        count["bytes"] += int(size or 0)
+    return {"prefixes": counts, "complete": True}
+
+
 def blob_counts(port: int) -> dict[str, Any]:
     """SigV4 ListObjectsV2, bounded at 10,000 objects; report incomplete inventories."""
     counts: dict[str, dict[str, int]] = {}
@@ -148,7 +176,11 @@ def sample(stack: Stack, ports: dict[str, int], output: Path) -> dict[str, Any]:
     except Exception as error:
         row["errors"]["postgres"] = type(error).__name__
     try:
-        row["blobs"] = blob_counts(ports["ORRERY_S3_PORT"])
+        row["blobs"] = (
+            file_blob_counts(stack)
+            if stack.env.get("ORRERY_CHAOS_FILE_BLOBS")
+            else blob_counts(ports["ORRERY_S3_PORT"])
+        )
     except Exception as error:
         row["errors"]["blobs"] = type(error).__name__
     row["free_disk_bytes"] = shutil.disk_usage(output).free

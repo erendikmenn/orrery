@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-NET-01"
 description = "Toxiproxy `slicer`/latency on the client link: body chunks 31 s apart; a 121 s upload"
 expected_behavior = "400; the reservation is released (`orrery_memory_budget_reserved_bytes` back to 0)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; host-side slow client"
+coverage = "single-create durability and archive audit; a 31 s chunk stall and a 121 s trickle each answered 400 at their deadline, the bodies neither readable nor archived, the ingest memory reservation back to 0"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing client-link chunk pacing/stall generator; store proxies cannot schedule upload chunks."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 140
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "slow_body"
+service = "ingest"

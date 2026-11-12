@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-RES-03"
 description = "ClickHouse HTTP keep-alive disabled by a proxy"
 expected_behavior = "connection churn bounded; no ephemeral-port exhaustion"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, HTTP-aware ClickHouse proxy"
+coverage = "single-create durability and archive audit; for 60 s the ClickHouse proxy marks every response Connection: close and closes after it: clients see only contract statuses, connections were closed, and ingest TIME-WAIT sockets stay below half its ephemeral range"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "The TCP proxy cannot parse HTTP or disable upstream keep-alive selectively."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,12 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "proxy_fault"
+service = "clickhouse"
+proxy = { http = { close_after_response = true } }
+require_counters = { closes = 1 }
+time_wait_bound = true

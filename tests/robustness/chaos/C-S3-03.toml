@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-S3-03"
 description = "fault proxy: 30 % of PUTs answered `503 SlowDown`"
 expected_behavior = "`object_store` retries (5 within 30 s) \u2192 success or 503 to the client; never a partially visible segment"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, HTTP-aware S3 proxy"
+coverage = "single-create durability and archive audit; for 60 s the S3 proxy answers a seeded 30 % of PUTs 503 SlowDown without forwarding them: every acknowledged request is archived whole, clients see only contract statuses, and at least one SlowDown was served"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "The existing proxy is byte-stream only; it cannot select PUTs or synthesize S3 SlowDown responses."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -23,5 +23,7 @@ fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
+action = "proxy_fault"
 service = "s3"
+proxy = { http = { slowdown_put_percent = 30 } }
+require_counters = { slowdowns = 1 }

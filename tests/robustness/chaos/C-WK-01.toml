@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-WK-01"
 description = "SIGKILL the worker during a judge call"
 expected_behavior = "lease expires; reaper requeues after backoff; the retry writes the same deterministic feedback id (one row, later version); token-bucket reservation returned"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; two real orrery-worker processes on the host (lease 10 s)"
+coverage = "single-create durability and archive audit; a code rule evaluates 24 runs with a 6 s evaluator; one worker's process group is SIGKILLed while it holds leases and restarted: every job succeeds, at least one after a requeue, and each run has exactly one feedback with its deterministic id; the judge-call and token-bucket halves of the RB row are not covered (no provider)"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing supervised Python evaluator workers, judge-call fixture and queue/feedback/bucket ledger."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 40
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "worker_kill"
+service = "worker"

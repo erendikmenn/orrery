@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-S3-07"
 description = "`file://` on a throttled disk (`--device-write-iops 100`)"
 expected_behavior = "429 instead of unbounded latency (fsync-bound path, benchmarks)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest limited to 100 write IOPS on the campaign disk, Postgres and ClickHouse proxies; file:// blob root on a named volume (overlay blob-file-throttled.yml)"
+coverage = "single-create durability and archive audit read from the file root; 16 extra single-create threads for 60 s on the throttled disk: answers only contract statuses and no request waits more than 35 s"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "The available overlay uses S3; isolated VM block-device throttling for a file root is not implemented."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -23,5 +23,6 @@ fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "s3"
+action = "file_root_throttled"
+service = "ingest"
+storm_threads = 16

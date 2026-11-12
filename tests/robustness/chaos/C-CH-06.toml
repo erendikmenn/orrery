@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CH-06"
 description = "container memory 2 GiB; 12 concurrent 7-day stats + ingest"
 expected_behavior = "stats reads 503 (per-query cap `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES`), ingest p99 \u2264 2 \u00d7 baseline, no ClickHouse OOM kill"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; ClickHouse mem_limit 2g (overlay clickhouse-2g.yml); a 10,000-run fixture over the last 7 days"
+coverage = "single-create durability and archive audit; 12 concurrent 7-day project stats reads for 60 s: reads answer 200 or 503, ClickHouse is not OOM-killed, ingest p99 latency during the reads stays within twice the 25 s before"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing seven-day stats fixture and heavy-read workload adapter under memory limits."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -18,10 +18,11 @@ rate = 5
 concurrency = 32
 
 [schedule]
-after_s = 5
-fault_s = 20
+after_s = 25
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "clickhouse_memory"
+service = "clickhouse"
+readers = 12

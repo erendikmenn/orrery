@@ -18,19 +18,34 @@ scripts/robustness.sh C-CH-01 --seed 3
 ```
 
 The 63 [chaos specifications](chaos/) record fault, schedule, single-create load,
-client statuses, recovery deadline and coverage. Fourteen currently have executable
-fault schedules: C-CH-01/02/03/04/09/10/11, C-PG-01/02, C-S3-01/02, C-OR-03/04/09. Other IDs
-exit 2 with their missing prerequisite, before starting containers. These are
-bounded **single-create variants**, not full coverage of each RB row's mixed
-load, queue, auth-cache, retry and resource assertions. Catalog parameters are
-authoritative; command-line load/fault overrides apply only to `soak` and
-`proxy-cut`, not named catalog entries.
+client statuses, recovery deadline and coverage. Fifty-six are executable. Fourteen
+are single docker or proxy actions of `soak/catalog.py`: C-CH-01/02/03/04/09/10/11,
+C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 42 name a scenario class of
+`soak/scenarios.py` (the TOML's `fault.action`), which adds what its RB row asks
+beyond one action: a compose overlay under `deploy/test/chaos/` (second processes,
+store limits, tmpfs or file:// blob roots), side work in the fault window (raw
+client sockets, HTTP/2 cancels, SDK clients, real `orrery-worker` processes on the
+host, a retrying balancer, `orrery admin` in the API container) and its own checks
+after the archive audit, reported under `scenario_checks` and failing the run as
+`scenario:<name>` findings. Each TOML's `coverage` says what its run proves and
+which part of the RB row it leaves out. Blocked IDs (C-CLK-03..07, C-WK-06/07)
+exit 2 with their missing prerequisite, before starting containers. All runs are
+bounded **single-create variants** at the base load, not RB's mixed load.
+Catalog parameters are authoritative; command-line load/fault overrides apply
+only to `soak` and `proxy-cut`, not named catalog entries.
+
+C-OR-02 builds the orrery image with `--features failpoints`
+(`orrery_core::failpoint`), arms one point at a time in a container's
+`/tmp/orrery-failpoints`, pauses the load generator while it is armed, and checks
+each point's own outcome after the restart; the provider point is not run.
 
 C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 20-second pause was a different smoke. C-CH-02 pauses it for 45 seconds. The
 TCP proxy's latency applies to each forwarded chunk, not to each HTTP request.
-C-S3-02 therefore records a transport-latency variant. No HTTP-aware S3 proxy,
-provider stub, failpoint or test clock is claimed here.
+C-S3-02 therefore records a transport-latency variant. HTTP-aware faults
+(C-S3-03/04, C-RES-03) apply to connections the proxy accepts after they are set,
+so the scenario drops the existing ones first. No provider stub or test clock is
+claimed here.
 The proxy sets `TCP_NODELAY` on both sockets, so it adds no delay of its own to
 small writes; store round trip times from before that change include about 83 ms
 of Nagle and delayed-ACK stalls, and are not comparable with later runs.

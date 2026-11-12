@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,651** runner-discovered cases in
-the root test suites: 1,605 Rust, 5,016 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,657** runner-discovered cases in
+the root test suites: 1,605 Rust, 5,022 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,769 with empty mappings. The UI's browser
+body review maps 3,882 tests and retains 4,775 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -320,7 +320,8 @@ The existing case in which thread membership is a gap where `thread_id` is one n
 names its own gap table, since the OTLP table no longer lists `thread_id`; its
 assertions are unchanged.
 The chaos lane's Rust third-opinion merge adds one unmapped harness case, and its
-failpoints three unmapped Rust cases (the name list and the release marker).
+failpoints three unmapped Rust cases (the name list and the release marker); its
+scenario harness adds six unmapped pytest cases.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

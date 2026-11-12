@@ -1,0 +1,9 @@
+# C-CH-05: ClickHouse data on a 1 GiB tmpfs that the runner fills (RB T5).
+# It replaces the named volume at the same target; never a host mount.
+services:
+  clickhouse:
+    volumes:
+      - type: tmpfs
+        target: /var/lib/clickhouse
+        tmpfs:
+          size: 1073741824

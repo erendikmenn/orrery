@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-S3-04"
 description = "bit flip in one offloaded payload blob and one archive segment; a truncated GET"
 expected_behavior = "payload read fails size/BLAKE3 verification with a clear 5xx, never returns garbage; replay counts the corrupt segment as failed (zstd content checksum), continues the others, never panics"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, HTTP-aware S3 proxy"
+coverage = "single-create durability and archive audit; three offloaded 100 KB payloads read while every blob GET is cut half way: no read returns wrong data, failures are 502/503/504, reads recover after; a flipped byte in one stored payload blob is refused with 5xx; the corrupt archive segment half of the RB row is not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing payload/offload fixture and HTTP-aware truncation/corruption controller."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,11 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 60
+fault_s = 30
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
+action = "payload_integrity"
 service = "s3"
+proxy = { http = { truncate_get_percent = 100 } }
+require_counters = { truncations = 1 }

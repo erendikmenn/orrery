@@ -1,0 +1,25 @@
+# C-S3-07: a file:// blob root on a named volume of the campaign disk, the ingest process limited to 100 write IOPS on that device.
+x-blobs: &blobs
+  ORRERY_BLOB_URL: file:///var/lib/orrery/blobs
+services:
+  ingest:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+    blkio_config:
+      device_write_iops:
+        - {path: /dev/nvme1n1, rate: 100}
+  api:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  worker:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  blob-holder:
+    image: ${ORRERY_FAULTPROXY_IMAGE:?runner must choose the proxy image}
+    entrypoint: [sleep, infinity]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+volumes:
+  chaos-blobs: {}

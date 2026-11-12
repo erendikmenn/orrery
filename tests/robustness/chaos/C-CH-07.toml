@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CH-07"
 description = "`max_concurrent_queries = 50`, 3 orrery processes, heavy reads + single-op storm"
 expected_behavior = "only reads degrade; each process runs \u2264 8 inserts (writer concurrency)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles plus a second API process, ClickHouse max_concurrent_queries 50 (overlay clickhouse-50-queries.yml), S3, TCP store proxies; a 10,000-run fixture over 7 days"
+coverage = "single-create durability and archive audit; 24 concurrent stats reads through two API processes and 16 extra single-create threads for 60 s: reads answer 200 or 503 and writes only 202 or 409 (only reads degrade); the per-process insert concurrency of RB is not measured"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing three-process query saturation workload and server-limit overlay."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -18,10 +18,13 @@ rate = 5
 concurrency = 32
 
 [schedule]
-after_s = 5
-fault_s = 20
+after_s = 25
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "query_saturation"
+service = "clickhouse"
+readers = 24
+storm_threads = 16
+writes_unaffected = true

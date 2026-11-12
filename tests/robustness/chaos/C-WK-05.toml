@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-WK-05"
 description = "Toxiproxy partition worker \u2194 orrery for 2 \u00d7 the lease"
 expected_behavior = "jobs re-leased elsewhere; late completes fenced"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; two real orrery-worker processes, one behind a host relay (lease 10 s)"
+coverage = "single-create durability and archive audit; one worker's link is cut for 20 s (twice the lease) without closing sockets: its jobs are leased again elsewhere, every job succeeds and each run has exactly one feedback with its deterministic id"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing worker-link proxy, two Python workers and expired-attempt fencing ledger."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,10 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 45
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "worker_partition"
+service = "worker"
+cut_s = 20

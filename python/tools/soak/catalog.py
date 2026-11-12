@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import ROOT, Stack
+from .scenarios import SCENARIOS
 
 CATALOG = ROOT / "tests/robustness/chaos"
 ACTIONS = {
@@ -20,6 +21,7 @@ ACTIONS = {
     "restart_loop",
     "shutdown_store_outage",
     "blocked",
+    *SCENARIOS,
 }
 
 
@@ -32,7 +34,7 @@ def read_scenario(name: str, directory: Path = CATALOG) -> dict[str, Any]:
         raise ValueError("numeric recovery deadline required")
     if data["id"] != name or data["fault"]["action"] not in ACTIONS:
         raise ValueError("invalid scenario identity or action")
-    if data["fault"]["action"] != "blocked" and data["fault"]["service"] not in {
+    if data["fault"]["action"] not in ("blocked", *SCENARIOS) and data["fault"]["service"] not in {
         "clickhouse",
         "postgres",
         "s3",

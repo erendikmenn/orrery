@@ -1,0 +1,5 @@
+# C-RES-01: the ingest process gets 1,024 file descriptors.
+services:
+  ingest:
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}

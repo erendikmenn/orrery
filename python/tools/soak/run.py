@@ -33,6 +33,7 @@ from .common import (
 )
 from .conservation import check_runs, ledger_summary
 from .probes import canaries, diagnostic_markers, info_probe, sampler
+from .scenarios import SCENARIOS, Context, Scenario, overlay_args
 
 
 def options() -> argparse.Namespace:
@@ -213,7 +214,13 @@ def experiment(args: argparse.Namespace) -> int:
     probe_failed = threading.Event()
     threads: list[threading.Thread] = []
     load: subprocess.Popen[str] | None = None
-    fault: Fault | None = None
+    fault: Fault | Scenario | None = None
+    scenario: Scenario | None = None
+    context = Context(stack, ports, output, args.seed, run_id)
+    if args.catalog and args.catalog["fault"]["action"] in SCENARIOS:
+        scenario = SCENARIOS[args.catalog["fault"]["action"]](context, args.catalog["fault"])
+        stack.env.update(scenario.environment())
+        stack.compose.extend(overlay_args(scenario))
     owns_project = False
     phase = "preflight"
 
@@ -244,6 +251,8 @@ def experiment(args: argparse.Namespace) -> int:
             "compose": stack.command(["docker", "compose", "version", "--short"]).strip(),
         }
         progress("build")
+        features = scenario.image_features if scenario else ""
+        manifest["image_features"] = features
         for dockerfile, name in (
             ("orrery", "ORRERY_TEST_IMAGE"),
             ("faultproxy", "ORRERY_FAULTPROXY_IMAGE"),
@@ -252,6 +261,11 @@ def experiment(args: argparse.Namespace) -> int:
                 [
                     "docker",
                     "build",
+                    *(
+                        ["--build-arg", f"ORRERY_FEATURES={features}"]
+                        if features and dockerfile == "orrery"
+                        else []
+                    ),
                     "-f",
                     f"deploy/test/{dockerfile}.Dockerfile",
                     "-t",
@@ -347,9 +361,13 @@ def experiment(args: argparse.Namespace) -> int:
         for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
             os.environ[name] = stack.env[name]
         manifest["workspace"] = workspace
+        context.workspace = workspace
         stack.env["ORRERY_WORKSPACE"] = workspace
-        stack.call("up", "-d", *ROLES)
+        stack.call("up", "-d", *ROLES, *(scenario.services if scenario else ()))
         wait_ready(ports, 90)
+        if scenario:
+            progress("scenario-prepare")
+            scenario.prepare()
         manifest["containers"] = {
             service: json.loads(
                 stack.command(
@@ -375,8 +393,11 @@ def experiment(args: argparse.Namespace) -> int:
         progress("load-and-sample")
         for target, parameters in (
             (sampler, (stack, ports, output, stopped, args.sample_every, probe_failed)),
-            (info_probe, (ports, output, stopped, 1, probe_failed)),
-            (canaries, (ports, run_id, output, stopped, args.canary_every, probe_failed)),
+            (info_probe, (context.client_ports, output, stopped, 1, probe_failed)),
+            (
+                canaries,
+                (context.client_ports, run_id, output, stopped, args.canary_every, probe_failed),
+            ),
         ):
             thread = threading.Thread(target=target, args=parameters, daemon=True)
             threads.append(thread)
@@ -385,7 +406,7 @@ def experiment(args: argparse.Namespace) -> int:
             [
                 str(ROOT / "target/debug/orrery-loadgen"),
                 "--endpoint",
-                f"http://127.0.0.1:{ports['ORRERY_INGEST_PORT']}",
+                f"http://127.0.0.1:{context.client_ports['ORRERY_INGEST_PORT']}",
                 "--kind",
                 "single",
                 "--seed",
@@ -409,6 +430,7 @@ def experiment(args: argparse.Namespace) -> int:
             stderr=subprocess.PIPE,
             text=True,
         )
+        context.load = load
         started = time.monotonic()
         manifest["timings"]["load_started_at_us"] = now_us()
         while args.do_fault and time.monotonic() - started < args.fault_after:
@@ -421,7 +443,7 @@ def experiment(args: argparse.Namespace) -> int:
             progress("fault")
             fault_start = now_us()
             if args.catalog:
-                fault = Fault(stack, args.catalog["fault"])
+                fault = scenario or Fault(stack, args.catalog["fault"])
                 fault.apply()
             else:
                 stack.fault(args.fault_store + "-proxy", {"mode": "cut"})
@@ -533,7 +555,9 @@ def experiment(args: argparse.Namespace) -> int:
         live_snapshot: dict[str, Any] = {}
         manifest["audit"] = audit_single(
             output / "ledger.jsonl",
-            archives(ports["ORRERY_S3_PORT"], workspace),
+            scenario.read_archives()
+            if scenario and scenario.file_blobs
+            else archives(ports["ORRERY_S3_PORT"], workspace),
             ports["ORRERY_HTTP_PORT"],
             snapshots=live_snapshot,
         )
@@ -541,6 +565,14 @@ def experiment(args: argparse.Namespace) -> int:
             manifest["findings"].append("ledger_read_archive_divergence")
         if manifest["audit"]["third_opinion"]["split_count"]:
             manifest["findings"].append("model_rust_live_merge_split")
+        if scenario:
+            progress("scenario-verify")
+            scenario.verify()
+            manifest["scenario_checks"] = {
+                "report": scenario.report,
+                "findings": scenario.findings,
+            }
+            manifest["findings"].extend("scenario:" + name for name in scenario.findings)
         recovery = manifest["timings"]["first_post_fault_canary_seconds"]
         if fault_end and (recovery is None or recovery > args.recovery_timeout):
             manifest["findings"].append("recovery_deadline_exceeded")
@@ -609,6 +641,9 @@ def experiment(args: argparse.Namespace) -> int:
         if fault:
             with contextlib.suppress(Exception):
                 fault.restore()
+        if scenario:
+            with contextlib.suppress(Exception):
+                scenario.cleanup()
         for thread in threads:
             thread.join(50)
         manifest["cleanup"] = "not-started"

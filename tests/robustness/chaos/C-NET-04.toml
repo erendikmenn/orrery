@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-NET-04"
 description = "20,000 slow-header connections"
 expected_behavior = "10 s header timeout; at most 16,384 connections; `/metrics` on `ORRERY_METRICS_LISTEN` still answers"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest with a separate metrics listener (overlay ingest-metrics.yml), S3, TCP store proxies"
+coverage = "single-create durability and archive audit; 20,000 connections that send half a request head: none closed before 10 s, at least 99 % closed by the server, established sockets never above 16,384 plus the accept backlog, and the metrics listener answers every probe"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing slow-header connection generator and separate metrics-listener topology."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,10 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "slow_headers"
+service = "ingest"
+connections = 20000

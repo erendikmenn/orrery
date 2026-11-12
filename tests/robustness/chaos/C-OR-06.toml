@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-OR-06"
 description = "T3: SIGKILL one of two `ingest` processes"
 expected_behavior = "retries reach the survivor; duplicate creates not detected across processes are harmless (merge idempotent)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, two ingest processes (overlay second-ingest.yml) behind the runner's retrying balancer, S3, TCP store proxies"
+coverage = "single-create durability and archive audit with every client behind the balancer; one ingest SIGKILLed for 20 s, the balancer retries on the survivor, clients see only contract statuses"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Requires full T3 with two ingest processes and a retrying load balancer; the overlay has one ingest."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -23,5 +23,5 @@ fault_s = 20
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "ingest_failover"
+service = "ingest"

@@ -1,0 +1,7 @@
+# C-NET-04: the ingest process serves /metrics on a listener of its own.
+services:
+  ingest:
+    environment:
+      ORRERY_METRICS_LISTEN: 0.0.0.0:9464
+    ports:
+      - "127.0.0.1:${ORRERY_INGEST_METRICS_PORT:?runner must choose a port}:9464"

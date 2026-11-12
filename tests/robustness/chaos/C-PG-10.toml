@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-PG-10"
 description = "`pg_terminate_backend` on the `LISTEN` connection, then revoke a key and rename a project through another process (T3)"
 expected_behavior = "listener reconnects and forgets every cached record; the revoked key works for at most 10 s, the renamed project for at most 60 s"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies"
+coverage = "single-create durability and archive audit; every LISTEN connection terminated, then a key revoked through the API process: ingest and API refuse it within 10 s, and the listeners reconnect; the project-rename half of the RB row is not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing two-process key/project invalidation fixture and LISTEN connection identification."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 35
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "listener_terminate"
+service = "postgres"

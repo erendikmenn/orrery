@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CLK-02"
 description = "starts 401 days and 399 days old"
 expected_behavior = "first rejected, second accepted (window 400 days)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; producer clock offsets"
+coverage = "single-create durability and archive audit; starts 401 days old are refused 422 and never readable, starts 399 days old are accepted and read back with their start time"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing boundary-timestamp producer profile with accepted/rejected operation accounting."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -23,5 +23,8 @@ fault_s = 20
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "producer_clock"
+service = "ingest"
+per_case = 5
+patch = false
+cases = [["age_401d", -34646400, false], ["age_399d", -34473600, true]]

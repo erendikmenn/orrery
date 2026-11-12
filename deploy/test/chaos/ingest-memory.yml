@@ -1,0 +1,8 @@
+# C-OR-05: budgets sized under the ingest container's memory limit: a 256 MiB
+# request buffer and 64 MiB of writer buffer in a 768 MiB container.
+services:
+  ingest:
+    mem_limit: 768m
+    environment:
+      ORRERY_INGEST_BUFFER_BYTES: "268435456"
+      ORRERY_WRITER_BUFFER_BYTES: "67108864"
