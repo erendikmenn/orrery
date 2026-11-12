@@ -4,6 +4,11 @@
 !Cargo.lock
 !crates/
 !crates/**
+!vendor/
+!vendor/**
+!docs/
+!docs/contracts/
+!docs/contracts/**
 !deploy/
 !deploy/test/
 !deploy/test/orrery.Dockerfile

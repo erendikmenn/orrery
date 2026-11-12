@@ -4,6 +4,10 @@ FROM rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea96
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+# The workspace patches sqlx-sqlite with this empty stand-in (7bd62e35).
+COPY vendor/ vendor/
+# Contract vectors the crates embed with include_str!.
+COPY docs/contracts/ docs/contracts/
 ARG CARGO_BUILD_JOBS=4
 ENV CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=debuginfo
 RUN cargo build --locked --release --package orrery-server --bin orrery --jobs "$CARGO_BUILD_JOBS"
