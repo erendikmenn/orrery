@@ -1304,8 +1304,11 @@ class PayloadIntegrity(ProxyFault):
         flipped = self.flip_one_payload()
         status, data = self.read_payload(flipped)
         self.report["flipped_payload_read_status"] = status
-        # A blob that fails its size/BLAKE3 check is refused with a 5xx, never served.
-        self.expect(status in (500, 502, 503, 504) and data is None, "corrupt_blob_not_refused")
+        # A blob that fails its size/BLAKE3 check is refused, never served, and RB's
+        # "clear 5xx" is held to X8, which never allows a 500. orrery answers 500 (an
+        # integrity failure is an internal error); until the coordinator decides that
+        # contract gap (D18), this check fails rather than accept the 500.
+        self.expect(status in (502, 503, 504) and data is None, "corrupt_blob_not_refused")
 
 
 # Deterministic job-output ids (data-model 3.2): uuid5(namespace, "<idempotency key>/<key>").
@@ -3578,9 +3581,10 @@ class FileRootReadOnly(FileBlobs):
             str(x): self.ready.count(x) for x in set(self.ready)
         }
         self.expect(503 in during, "read_only_blob_root_not_signalled")
-        # RB expects /readyz unavailable here; the contract's readiness check reads the
-        # store and does not promise writability, so this is recorded, not asserted.
-        self.report["rb_readyz_expectation_met"] = 503 in self.ready
+        # RB expects /readyz unavailable here. The contract's readiness check only reads
+        # the store; until the coordinator decides that gap (D18), this check fails
+        # rather than drop RB's expectation.
+        self.expect(503 in self.ready, "readyz_not_unavailable_on_read_only_root")
 
 
 class ExampleWriteKill(Scenario):
