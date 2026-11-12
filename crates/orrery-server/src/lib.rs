@@ -64,12 +64,19 @@ impl fmt::Display for Role {
     }
 }
 
-/// The version `--version` prints; a build with test-only crash points says
-/// so, so a release check can refuse it (`orrery_core::failpoint`).
-#[cfg(feature = "failpoints")]
+/// The version `--version` prints; a build with test-only crash points or a
+/// test clock says so, so a release check can refuse it
+/// (`orrery_core::failpoint`, `orrery_core::test_clock`).
+#[cfg(all(feature = "failpoints", feature = "test-clock"))]
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+failpoints+test-clock");
+/// The version `--version` prints.
+#[cfg(all(feature = "failpoints", not(feature = "test-clock")))]
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+failpoints");
 /// The version `--version` prints.
-#[cfg(not(feature = "failpoints"))]
+#[cfg(all(not(feature = "failpoints"), feature = "test-clock"))]
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+test-clock");
+/// The version `--version` prints.
+#[cfg(not(any(feature = "failpoints", feature = "test-clock")))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Command-line interface of the `orrery` binary.
@@ -539,8 +546,12 @@ mod tests {
     fn the_version_names_a_failpoint_build() {
         // A release build has no crash points; a test build says it has them.
         assert_eq!(
-            VERSION.ends_with("+failpoints"),
+            VERSION.contains("+failpoints"),
             orrery_core::failpoint::COMPILED
+        );
+        assert_eq!(
+            VERSION.contains("+test-clock"),
+            orrery_core::test_clock::COMPILED
         );
         assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")));
     }

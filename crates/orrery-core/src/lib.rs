@@ -35,6 +35,7 @@ pub mod runner;
 pub mod secret;
 pub mod seq;
 pub mod stats;
+pub mod test_clock;
 pub mod thread;
 pub mod time;
 pub mod trace;

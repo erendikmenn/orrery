@@ -6,7 +6,9 @@ container stop and kill signals reach it directly. The image accepts the normal
 `--role all|api|ingest|worker` flags; no test feature is implicitly enabled.
 The build argument `ORRERY_FEATURES` adds test-only cargo features: `failpoints`
 builds in the crash points of `orrery_core::failpoint` (chaos scenario C-OR-02),
-and `orrery --version` then ends in `+failpoints`; release builds never set it.
+`test-clock` adds a per-process clock offset (`orrery_core::test_clock`, chaos
+scenarios C-CLK-03..06), and `orrery --version` then names each feature
+(`+failpoints`, `+test-clock`); release builds never set it.
 The Dockerfile-specific context allowlist excludes secrets, reports, host build
 outputs and the independent Rust harness. It supports Linux arm64 and amd64 via
 native builds or Docker Buildx; verification on one architecture does not prove

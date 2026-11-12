@@ -58,6 +58,8 @@ failpoints = [
     "orrery-queue/failpoints",
     "orrery-storage/failpoints",
 ]
+# A process clock offset for clock-skew chaos scenarios; never in a release build.
+test-clock = ["orrery-core/test-clock"]
 
 [dev-dependencies]
 orrery-ingest = { workspace = true, features = ["testing"] }

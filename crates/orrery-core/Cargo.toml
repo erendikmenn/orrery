@@ -27,6 +27,9 @@ zeroize.workspace = true
 # Test-only crash points (`orrery_core::failpoint`, chaos scenario C-OR-02);
 # never in a release build.
 failpoints = []
+# A process clock offset a runner sets while orrery runs (`orrery_core::test_clock`,
+# chaos scenarios C-CLK-03..06); never in a release build.
+test-clock = []
 
 [dev-dependencies]
 proptest.workspace = true
