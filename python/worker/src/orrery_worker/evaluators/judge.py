@@ -14,10 +14,9 @@ every entry's comment.
 from __future__ import annotations
 
 import json
-import math
 from typing import Any
 
-from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, cut
+from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, cut, finite
 from orrery_worker.evaluators.templates import render
 from orrery_worker.llm import ChatResult, LLMProvider, ProviderRefusedError
 
@@ -75,7 +74,7 @@ def _check(name: str, spec: dict[str, Any], value: Any) -> None:
             bad = "a boolean"
     elif kind in ("number", "integer"):
         numeric = isinstance(value, int | float) and not isinstance(value, bool)
-        if not numeric or not math.isfinite(value):
+        if not numeric or not finite(value):
             bad = "a number"
         elif kind == "integer" and not float(value).is_integer():
             bad = "an integer"

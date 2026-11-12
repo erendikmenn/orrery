@@ -89,10 +89,20 @@ def errors_for(keys: list[str], error: EvaluatorError) -> list[FeedbackResult]:
     return [FeedbackResult(key=key, comment=cut(error.detail), is_error=True) for key in keys]
 
 
+def finite(value: int | float) -> bool:
+    """Whether ``value`` is a finite float, as orrery stores scores. An
+    integer too large for a float is not (``math.isfinite`` raises
+    OverflowError for it, CWE-681)."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _score(value: Any, where: str) -> bool | float | int | None:
     if value is None or isinstance(value, bool):
         return value
-    if isinstance(value, int | float) and math.isfinite(value):
+    if isinstance(value, int | float) and finite(value):
         return value
     raise EvaluatorError(
         f"the code evaluator's {where} score is not a number or a boolean",

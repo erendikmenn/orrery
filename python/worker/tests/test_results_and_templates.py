@@ -492,3 +492,13 @@ def test_a_template_counts_against_a_four_mebibyte_default_budget() -> None:
     assert len(render("x" * limit, {})) == limit
     with pytest.raises(EvaluatorError):
         render("x" * (limit + 1), {})
+
+
+@pytest.mark.parametrize("score", [10**400, -(10**400)], ids=["positive", "negative"])
+def test_a_score_too_large_for_a_float_is_an_evaluator_error(score: int) -> None:
+    # Red-team RT-04 (CWE-681): math.isfinite raised OverflowError for an
+    # integer past the float range, which failed the job as a handler error
+    # (retried, no error feedback) instead of an evaluator error.
+    error = evaluator_error({"key": "k", "score": score}, None)
+    assert error.public == "the code evaluator's result 1 score is not a number or a boolean"
+    assert from_code({"key": "k", "score": 10**300}, ["k"])[0].score == 10**300

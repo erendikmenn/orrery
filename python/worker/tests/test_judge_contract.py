@@ -337,3 +337,11 @@ def test_an_answer_nested_past_the_parsers_depth_is_an_evaluator_error(content: 
     with pytest.raises(EvaluatorError) as raised:
         parse_answer(content, {"output_schema": SCHEMA})
     assert raised.value.public == "the judge's answer is not valid JSON"
+
+
+def test_a_judge_number_too_large_for_a_float_is_an_evaluator_error() -> None:
+    # Red-team RT-04 (CWE-681): the judge's schema check raised
+    # OverflowError for an integer past the float range.
+    with pytest.raises(EvaluatorError) as raised:
+        parse_answer('{"score": 1' + "0" * 400 + ', "note": "n"}', {"output_schema": SCHEMA})
+    assert raised.value.detail == "The judge's answer for 'score' must be a number."
