@@ -1551,3 +1551,209 @@ async fn three_experiments_on_two_versions_compare_at_the_newest_with_chosen_key
     }
     f.drop().await;
 }
+
+/// The worker's lease of the runner's jobs in the read-order test.
+fn runner_lease() -> orrery_queue::LeaseRequest {
+    use orrery_core::job::JobKind;
+    orrery_queue::LeaseRequest {
+        holder: orrery_queue::Holder::new("token", "worker").unwrap(),
+        kinds: vec![
+            JobKind::new(JobKind::RUN_EXPERIMENT_TARGET).unwrap(),
+            JobKind::new(JobKind::EVALUATE_RUN).unwrap(),
+        ],
+        max_jobs: 1,
+        lease_for: std::time::Duration::from_secs(60),
+        wait: std::time::Duration::ZERO,
+    }
+}
+
+/// The fence of a job leased with [`runner_lease`].
+fn runner_fence(job: &orrery_queue::Job) -> orrery_queue::Fence {
+    orrery_queue::Fence {
+        job_id: job.id,
+        holder: runner_lease().holder,
+        attempt: job.attempts,
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn an_experiment_read_as_finished_holds_its_last_evaluations_feedback() {
+    // The experiment read, the list and the comparison each read the
+    // runner state (Postgres) and the aggregates (ClickHouse). The last
+    // evaluation job of an experiment writes its feedback, then completes,
+    // which finishes the runner. Here that happens while each request
+    // waits for the runner table, which the test holds locked: an answer
+    // may say `running` or `finished`, but `finished` with the feedback
+    // missing from its statistics is the volume lane's read skew (fixed in
+    // 34c1c65e by reading the runner state before the aggregates).
+    use orrery_core::ids::ProjectId;
+    use orrery_core::runner::RunnerState;
+    use orrery_meta::ExperimentRunners;
+
+    let f = Fixture::new().await;
+    let state = f
+        .state(orrery_api::ApiConfig::default())
+        .with_byok(support::local_byok());
+    let queue = state.queue().clone();
+    let runner = orrery_eval::runner::ExperimentRunner::new(f.pg.meta.clone(), queue.clone());
+    let router = orrery_api::router(state);
+    let (dataset_id, versions) = dataset(&f, &router, &[1]).await;
+    let example = versions[0][0].clone();
+    let evaluator = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/evaluators",
+        Some(
+            &json!({"name": "last-word", "kind": "code", "feedback_keys": ["score"],
+            "config": {"timeout_seconds": 5, "memory_mb": 128,
+                "source": "def evaluate(run, example): return {'key': 'score', 'score': 1}"}}),
+        ),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    for read in ["get", "list", "compare"] {
+        let name = format!("read-order-{read}");
+        let mut body = runner_body(&f, &router, &dataset_id, &name).await;
+        body["evaluator_ids"] = json!([evaluator["id"]]);
+        body["max_concurrency"] = json!(1);
+        let created = call(
+            &f,
+            &router,
+            Method::POST,
+            "/api/v1/experiments",
+            Some(&body),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let id = created["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["progress"]["planned_runs"], 1, "{created}");
+        runner.tick().await.unwrap();
+
+        // The target: its run is stored, then its job completes, which
+        // enqueues the evaluation.
+        let leased = queue.lease(&runner_lease()).await.unwrap();
+        assert_eq!(leased.len(), 1);
+        let target = &leased[0].job;
+        let run_id = target.payload["run_id"].as_str().unwrap().to_owned();
+        let mut root = support::root_run(
+            run_id.parse().unwrap(),
+            support::ago(1),
+            &name,
+            "target",
+            "chain",
+        );
+        root["reference_example_id"] = json!(example);
+        let root = support::ended(root, 10, &json!({"output": "ok"}), None);
+        f.ingest_batch(&router, &json!({"post": [root]})).await;
+        runner
+            .complete(&runner_fence(target), &json!({"run_id": run_id}))
+            .await
+            .unwrap();
+        let leased = queue.lease(&runner_lease()).await.unwrap();
+        assert_eq!(leased.len(), 1);
+        let evaluation = leased[0].job.clone();
+
+        let read_experiment = async |router: Router| match read {
+            "get" => {
+                let uri = format!("/api/v1/experiments/{id}");
+                call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await
+            }
+            "list" => {
+                let uri = format!("/api/v1/experiments?dataset_id={dataset_id}");
+                let page = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+                let items = page["items"].as_array().unwrap();
+                let item = items.iter().find(|item| item["id"] == id.as_str());
+                item.unwrap().clone()
+            }
+            _ => {
+                let body = json!({"experiment_ids": [id]});
+                let uri = "/api/v1/experiments/compare";
+                let page = call(&f, &router, Method::POST, uri, Some(&body), StatusCode::OK).await;
+                page["experiments"][0].clone()
+            }
+        };
+
+        // The request waits for the runner table; meanwhile the last
+        // evaluation writes its feedback and completes, finishing the
+        // runner, in the transaction that holds the lock.
+        let mut locked = f.pg.meta.pool().begin().await.unwrap();
+        sqlx::query("LOCK TABLE experiment_runners IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        let first = read_experiment(router.clone());
+        let step = async {
+            let waiting = "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'";
+            let mut observer = f.pg.meta.pool().acquire().await.unwrap();
+            let mut blocked = false;
+            for _ in 0..1_000 {
+                let count: i64 = sqlx::query_scalar(waiting)
+                    .fetch_one(&mut *observer)
+                    .await
+                    .unwrap();
+                if count > 0 {
+                    blocked = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(
+                blocked,
+                "{read}: the request never waited for the runner table"
+            );
+            drop(observer);
+            let feedback = json!({"run_id": run_id, "key": "score", "score": 1});
+            let written = call(
+                &f,
+                &router,
+                Method::POST,
+                "/langsmith/feedback",
+                Some(&feedback),
+                StatusCode::OK,
+            )
+            .await;
+            let fence = runner_fence(&evaluation);
+            queue
+                .prepare_completion_with(&mut locked, &f.scope, &fence, &[])
+                .await
+                .unwrap();
+            queue
+                .complete_with(
+                    &mut locked,
+                    &fence,
+                    &json!({"feedback_ids": [written["id"]]}),
+                )
+                .await
+                .unwrap();
+            let project: ProjectId = id.parse().unwrap();
+            ExperimentRunners::set_state_with(
+                &mut locked,
+                &f.scope,
+                project,
+                RunnerState::Finished,
+            )
+            .await
+            .unwrap();
+            locked.commit().await.unwrap();
+        };
+        let (first, ()) = tokio::join!(first, step);
+        if first["status"] == "finished" {
+            assert_eq!(
+                first["aggregates"]["feedback_stats"]["score"]["n"], 1,
+                "{read}: finished without its feedback: {first}"
+            );
+        }
+        // Read again, it is finished and complete.
+        let again = read_experiment(router.clone()).await;
+        assert_eq!(again["status"], "finished", "{read}: {again}");
+        assert_eq!(
+            again["aggregates"]["feedback_stats"]["score"]["n"], 1,
+            "{read}: {again}"
+        );
+    }
+    f.drop().await;
+}
