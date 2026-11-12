@@ -70,6 +70,10 @@ the step is built from fixed words and the reason is a fixed marker or exit code
 A cleanup failure is recorded as `cleanup_error`; after an otherwise finished run
 it is also the `error`, and `result_before_cleanup` keeps the verdict it replaced.
 
+Before it starts its stores, a run waits (up to an hour) until fewer than three
+other `orrery*` compose projects run on the host, the campaign's limit across all
+lanes; `timings.stack_slot_wait_seconds` records how long.
+
 Container steps have a 600 second bound because they wait for a sync of the whole
 Docker filesystem. Behind 6 GiB of unsynced writes a no-op `docker run --rm` took
 62.6 s on the campaign host, against 0.26 s on a quiet disk, so a linker or image

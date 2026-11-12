@@ -513,3 +513,21 @@ def test_a_single_body_starts_its_dotted_order_with_its_start_time() -> None:
     assert body["dotted_order"] == "20261112T010203456789Zr"
     assert "end_time" not in body
     assert body["outputs"] == {"probe": 1}
+
+
+def test_a_run_waits_for_a_free_stack_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from soak import run as runner
+
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-robustness-7"})
+    listings = iter(
+        [
+            "orrery-trial\norrery-w4\norrery-uiw\nscoliva115\n",
+            "orrery-trial\norrery-w4\norrery-campaign-robustness-7\n",
+        ]
+    )
+    monkeypatch.setattr(stack, "command", lambda args, **_: next(listings))
+    monkeypatch.setattr("soak.run.time.sleep", lambda seconds: None)
+    # Three other orrery projects: wait; two plus this one's own: go.
+    assert runner.wait_for_stack_slot(stack) >= 0
+    with pytest.raises(StopIteration):
+        next(listings)

@@ -141,6 +141,26 @@ def wait_ready(ports: dict[str, int], timeout: float) -> float:
     raise StepError("wait-ready", None, f"readiness deadline of {timeout:g} s exceeded")
 
 
+# The campaign host runs at most this many orrery* compose projects at once,
+# every lane's included (campaign rules; the user's own trial stack counts too).
+MAX_ORRERY_STACKS = 3
+
+
+def wait_for_stack_slot(stack: Stack, timeout: float = 3600) -> float:
+    """Waits until starting this project keeps the host within MAX_ORRERY_STACKS."""
+    started = time.monotonic()
+    while True:
+        listed = stack.command(
+            ["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}']
+        )
+        others = {name for name in listed.split() if name.startswith("orrery")} - {stack.project}
+        if len(others) < MAX_ORRERY_STACKS:
+            return time.monotonic() - started
+        if time.monotonic() - started > timeout:
+            raise StepError("stack-slot", None, "no free orrery stack slot within the bound")
+        time.sleep(10)
+
+
 def wait_ports_released(stack: Stack, timeout: float = 30) -> None:
     """OrbStack can release published ports after containers disappear."""
     deadline = time.monotonic() + timeout
@@ -308,6 +328,8 @@ def experiment(args: argparse.Namespace) -> int:
         stack.env["ORRERY_CURRENT_IMAGE"] = stack.env["ORRERY_TEST_IMAGE"]
         if args.scenario in ("U-01", "U-02"):
             stack.env["ORRERY_TEST_IMAGE"] = "orrery-campaign-backend:82c9724"
+        progress("wait-for-stack-slot")
+        manifest["timings"]["stack_slot_wait_seconds"] = wait_for_stack_slot(stack)
         progress("start-stores")
         owns_project = True
         stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3")
