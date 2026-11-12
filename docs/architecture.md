@@ -1664,8 +1664,16 @@ backed by such measurements.
   have written, evaluator errors included; it writes none.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
   (credential leakage through the environment, its own or another
-  process's, runaway loops), not attacks: network access and the file
-  system stay reachable.
+  process's, runaway loops), not attacks. The red-team campaign measured
+  what an evaluator can still do on Linux with Landlock: open TCP
+  connections (to orrery's own listeners and, on a cloud host, to the
+  instance metadata address, which the campaign did not probe), read and
+  write files its user may (outside its working directory too), and start
+  a process in a session of its own that outlives the job (bounded only
+  by the CPU limit it inherits). As the same user it can also signal the
+  worker and orrery (not probed). Its limits cannot be raised, and the
+  environments, memory and ptrace of processes outside its Landlock
+  domain are refused.
   This is acceptable while orrery is private and code evaluators are written by
   workspace members. Before code evaluators are offered to untrusted tenants,
   they need real isolation: Pyodide or Deno isolates locally, Lambda tenant
