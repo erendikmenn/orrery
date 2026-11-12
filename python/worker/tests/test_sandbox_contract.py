@@ -21,6 +21,7 @@ from orrery_worker.evaluators.sandbox import (
     MAX_INPUT_BYTES,
     MAX_OUTPUT_BYTES,
     MAX_STDERR_BYTES,
+    MAX_TASKS,
     _kill,
     _read_capped,
     _read_tail,
@@ -514,3 +515,31 @@ async def test_no_process_outside_the_evaluator_lends_it_its_environment(
     assert seen[1] == 0
     assert seen[2] in (0, len("PROBE=x\0"))
     assert seen[3] == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the task count comes from Linux's /proc")
+@pytest.mark.skipif(sys.platform == "linux" and os.geteuid() == 0, reason="root is exempt")
+async def test_a_fork_burst_stops_at_the_task_limit() -> None:
+    # Red-team RT-07 (CWE-770, WRK-024 "a fork bomb is contained by the
+    # limits"): nothing bounded how many processes an evaluator could fork
+    # until the wall clock killed its session; 200 of 200 forks succeeded.
+    assert MAX_TASKS == 128
+    forked, (soft, hard) = await result_of(
+        "import os, resource, time\n"
+        "pids = []\n"
+        f"for _ in range({MAX_TASKS * 4}):\n"
+        "    try:\n"
+        "        pid = os.fork()\n"
+        "    except OSError:\n"
+        "        break\n"
+        "    if pid == 0:\n"
+        "        time.sleep(2)\n"
+        "        os._exit(0)\n"
+        "    pids.append(pid)\n"
+        "for pid in pids:\n"
+        "    os.waitpid(pid, 0)\n"
+        "return [len(pids), resource.getrlimit(resource.RLIMIT_NPROC)]"
+    )
+    assert 0 < forked < MAX_TASKS * 2
+    assert soft == hard
+    assert soft != -1

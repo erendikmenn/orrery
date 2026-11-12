@@ -7,7 +7,10 @@ temporary working directory removed afterwards, in a session of its own.
 Before the evaluator's source runs, the child lowers its own limits, soft
 and hard alike (so the source cannot raise them): CPU seconds (the
 timeout), address space (the memory limit, where the platform enforces
-it: Linux), file size, open files and core dumps. On Linux with Landlock
+it: Linux), file size, open files, core dumps and, where ``/proc`` shows
+its user's processes, the processes and threads it may start
+(:data:`MAX_TASKS` beyond those its user has: a fork bomb stops there;
+root is exempt). On Linux with Landlock
 (5.13 and later) it then enters a Landlock domain of its own (with
 ``no_new_privs``), so the kernel refuses it the environments, memory and
 descriptors of every process outside: the worker's token and orrery's
@@ -18,7 +21,7 @@ JSON on stdin; the result comes back as JSON on stdout, at most
 the last :data:`MAX_STDERR_BYTES` are kept for the error message).
 
 This prevents accidents (credential leaks through the environment,
-runaway loops, memory blowups), not attacks: it is not a security
+runaway loops, memory blowups, fork bombs), not attacks: it is not a security
 boundary (network access and the file system stay reachable, and the
 source can signal the worker's process tree).
 """
@@ -44,6 +47,9 @@ MAX_STDERR_BYTES = 16 * 1024
 MAX_INPUT_BYTES = 32 * 1024 * 1024
 #: The largest file the evaluator may write.
 MAX_FILE_BYTES = 16 * 1024 * 1024
+#: The most processes and threads the evaluator may add to those its user
+#: already has (RLIMIT_NPROC counts them per user; Linux, not for root).
+MAX_TASKS = 128
 #: Seconds the wall clock allows beyond the CPU limit (start-up, I/O).
 WALL_SLACK_SECONDS = 2.0
 
@@ -89,6 +95,32 @@ def _scope():
     finally:
         os.close(ruleset)
 
+def _tasks():
+    # The processes and threads of this real user, which RLIMIT_NPROC
+    # counts (0 without /proc).
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return 0
+    uid, count = os.getuid(), 0
+    for name in names:
+        if not name.isdigit():
+            continue
+        owner = threads = None
+        try:
+            with open("/proc/" + name + "/status") as status:
+                for line in status:
+                    if line.startswith("Uid:"):
+                        owner = int(line.split()[1])
+                    elif line.startswith("Threads:"):
+                        threads = int(line.split()[1])
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+        if owner == uid:
+            count += threads or 1
+    return count
+
 def _main():
     limits = json.loads(sys.argv[1])
     _limit("RLIMIT_CPU", limits["cpu_seconds"])
@@ -96,6 +128,9 @@ def _main():
     _limit("RLIMIT_FSIZE", limits["file_bytes"])
     _limit("RLIMIT_NOFILE", 64)
     _limit("RLIMIT_CORE", 0)
+    tasks = _tasks()
+    if tasks:
+        _limit("RLIMIT_NPROC", tasks + limits["tasks"])
     _scope()
     data = json.loads(sys.stdin.buffer.read())
     out = sys.stdout
@@ -174,6 +209,7 @@ async def run_code(
             "cpu_seconds": timeout_seconds,
             "memory_bytes": memory_mb * 1024 * 1024,
             "file_bytes": MAX_FILE_BYTES,
+            "tasks": MAX_TASKS,
         }
     )
     with tempfile.TemporaryDirectory(prefix="orrery-eval-") as workdir:
