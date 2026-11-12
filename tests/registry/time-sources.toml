@@ -933,7 +933,7 @@ sites = [
 id = "crates/orrery-meta/src/rules.rs"
 file = "crates/orrery-meta/src/rules.rs"
 criterion_ids = ["EVL-020", "EVL-023", "EVL-025"]
-controls = "Initial/reset watermarks, backfill started/finished and last scheduler tick/error times; grace persisted."
+controls = "Initial/reset watermarks from the process wall clock (ADR 0026: the clock of receive times and of the scheduler); backfill started/finished and last scheduler tick/error times from Postgres now(); grace persisted."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
   { function = "<module>", line = 52, code = "pub grace_seconds: u32," },
@@ -942,14 +942,14 @@ sites = [
   { function = "<module>", line = 223, code = "filter, sampling_rate, grace_seconds, watermark, watermark_start_time, \\" },
   { function = "try_from", line = 301, code = "grace_seconds: u32::try_from(row.grace_seconds).unwrap_or(0)," },
   { function = "grace", line = 332, code = "i32::try_from(write.grace_seconds).unwrap_or(i32::MAX)" },
-  { function = "create", line = 382, code = "project_id, dataset_id, filter, sampling_rate, grace_seconds, watermark, \\" },
-  { function = "create", line = 386, code = "ELSE now() END AS at) s \\" },
-  { function = "replace", line = 482, code = "sampling_rate = $10, grace_seconds = $11, updated_at = now(), \\" },
-  { function = "replace", line = 497, code = "THEN 'epoch'::timestamptz ELSE now() END AS at \\" },
-  { function = "start_backfill", line = 566, code = "backfill_started_at = now(), backfill_finished_at = NULL \\" },
-  { function = "advance_backfill_with", line = 661, code = "backfill_finished_at = CASE WHEN $7 THEN now() ELSE NULL END, \\" },
-  { function = "record_tick", line = 687, code = "\"UPDATE evaluator_rules SET last_tick_at = now(), \\" },
-  { function = "record_tick", line = 689, code = "last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at ELSE now() END \\" },
+  { function = "create", line = 398, code = "project_id, dataset_id, filter, sampling_rate, grace_seconds, watermark, \\" },
+  { function = "create", line = 416, code = ".bind((self.clock)().to_datetime())" },
+  { function = "replace", line = 499, code = "sampling_rate = $10, grace_seconds = $11, updated_at = now(), \\" },
+  { function = "replace", line = 529, code = ".bind((self.clock)().to_datetime())" },
+  { function = "start_backfill", line = 584, code = "backfill_started_at = now(), backfill_finished_at = NULL \\" },
+  { function = "advance_backfill_with", line = 679, code = "backfill_finished_at = CASE WHEN $7 THEN now() ELSE NULL END, \\" },
+  { function = "record_tick", line = 705, code = "\"UPDATE evaluator_rules SET last_tick_at = now(), \\" },
+  { function = "record_tick", line = 707, code = "last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at ELSE now() END \\" },
 ]
 
 [[source]]

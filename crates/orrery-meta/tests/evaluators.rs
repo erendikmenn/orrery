@@ -243,6 +243,60 @@ fn rule(evaluator: orrery_core::ids::EvaluatorId, target: RuleTarget) -> RuleWri
     }
 }
 
+/// Ten minutes before the start of 2026: a process clock far from Postgres's.
+fn skewed_clock() -> Timestamp {
+    Timestamp::parse("2025-12-31T23:50:00Z").unwrap()
+}
+
+/// A new rule's cursors start at the process wall clock that stamps receive
+/// times and drives the scheduler (ADR 0026), not at Postgres `now()`: with
+/// orrery 10 min behind Postgres, chaos scenario C-CLK-06 saw a new rule
+/// evaluate 0 of 24 runs because its cursors started ahead of their receive
+/// times.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_new_rules_cursors_start_at_the_process_clock_not_postgres() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let evaluator = db
+        .meta
+        .evaluators()
+        .create(&scope, &code("e"))
+        .await
+        .unwrap();
+    let project = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("p"))
+        .await
+        .unwrap();
+    let rules = db.meta.evaluator_rules().with_clock(skewed_clock);
+    let created = rules
+        .create(&scope, &rule(evaluator.id, RuleTarget::Project(project.id)))
+        .await
+        .unwrap();
+    assert_eq!(created.fresh.received_at, skewed_clock());
+    assert_eq!(created.settle.received_at, skewed_clock());
+    // A new target restarts the cursors, again at the process clock.
+    let moved = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("q"))
+        .await
+        .unwrap();
+    let replaced = rules
+        .replace(
+            &scope,
+            created.id,
+            &rule(evaluator.id, RuleTarget::Project(moved.id)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replaced.fresh.received_at, skewed_clock());
+    assert_eq!(replaced.settle.received_at, skewed_clock());
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn rules_start_their_cursors_and_move_them_once() {
