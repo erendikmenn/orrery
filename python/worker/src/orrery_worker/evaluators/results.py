@@ -30,9 +30,39 @@ class EvaluatorError(Exception):
     """The evaluator failed for this run; retrying will not help."""
 
     def __init__(self, public: str, detail: str | None = None) -> None:
+        public = utf8(public)
         super().__init__(public)
         self.public = public
-        self.detail = detail if detail is not None else public
+        self.detail = utf8(detail) if detail is not None else public
+
+
+def utf8(text: str) -> str:
+    """``text`` without lone surrogates (each becomes ``?``): a message
+    quoting an answer or a traceback must still travel to orrery as JSON
+    (CWE-20)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
+def sendable(results: list[FeedbackResult], public: str) -> list[FeedbackResult]:
+    """``results``, unless a value or comment cannot travel to orrery as
+    JSON (NaN or an infinity inside a value, a lone surrogate in a
+    string): then the evaluator error ``public`` (CWE-20)."""
+    for index, result in enumerate(results, 1):
+        try:
+            json.dumps([result.value, result.comment], ensure_ascii=False, allow_nan=False).encode(
+                "utf-8"
+            )
+        except (ValueError, RecursionError) as error:
+            raise EvaluatorError(
+                public,
+                f"Result {index} cannot be sent as JSON ({type(error).__name__}): "
+                "NaN, an infinity or a lone surrogate.",
+            ) from None
+    return results
 
 
 @dataclass(frozen=True)
@@ -169,4 +199,4 @@ def from_code(result: Any, feedback_keys: list[str]) -> list[FeedbackResult]:
                 comment=cut(comment) if comment is not None else None,
             )
         )
-    return results
+    return sendable(results, "the code evaluator's result is not JSON")

@@ -345,3 +345,11 @@ def test_a_judge_number_too_large_for_a_float_is_an_evaluator_error() -> None:
     with pytest.raises(EvaluatorError) as raised:
         parse_answer('{"score": 1' + "0" * 400 + ', "note": "n"}', {"output_schema": SCHEMA})
     assert raised.value.detail == "The judge's answer for 'score' must be a number."
+
+
+def test_a_judge_string_with_a_lone_surrogate_is_an_evaluator_error() -> None:
+    # Red-team RT-05 (CWE-20): a judge answer escaping a lone surrogate
+    # parsed into a string the worker could not send to orrery.
+    with pytest.raises(EvaluatorError) as raised:
+        parse_answer('{"score": 1, "note": "a\\ud800"}', {"output_schema": SCHEMA})
+    assert raised.value.public == "the judge's answer is not valid JSON"

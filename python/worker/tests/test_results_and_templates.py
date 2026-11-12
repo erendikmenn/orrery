@@ -502,3 +502,32 @@ def test_a_score_too_large_for_a_float_is_an_evaluator_error(score: int) -> None
     error = evaluator_error({"key": "k", "score": score}, None)
     assert error.public == "the code evaluator's result 1 score is not a number or a boolean"
     assert from_code({"key": "k", "score": 10**300}, ["k"])[0].score == 10**300
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"key": "k", "score": 1, "comment": "a\ud800b"},
+        {"key": "k", "value": {"text": "a\udfff"}},
+        {"key": "k", "value": [1, float("nan")]},
+        {"key": "k", "value": {"x": float("-inf")}},
+    ],
+    ids=["comment-lone-surrogate", "value-lone-surrogate", "value-nan", "value-infinity"],
+)
+def test_a_result_that_cannot_travel_as_json_is_an_evaluator_error(result: Any) -> None:
+    # Red-team RT-05 (CWE-20): the worker sent these to orrery as they
+    # were; encoding them raised UnicodeEncodeError or ValueError, which
+    # failed the job as a handler error (retried, no error feedback).
+    error = evaluator_error(result)
+    assert error.public == "the code evaluator's result is not JSON"
+    assert error.detail.startswith("Result 1 cannot be sent as JSON")
+
+
+def test_an_evaluator_error_carries_no_lone_surrogate() -> None:
+    # Red-team RT-05 (CWE-20): an exception message or a forged failure
+    # report with a lone surrogate became an error comment and last_error
+    # that could not be sent to orrery.
+    error = EvaluatorError("raised a\ud800", "Traceback: b\udfff")
+    assert (error.public, error.detail) == ("raised a?", "Traceback: b?")
+    assert json.dumps([error.public, error.detail], ensure_ascii=False).encode("utf-8")
+    assert errors_for(["k"], error)[0].comment == "Traceback: b?"

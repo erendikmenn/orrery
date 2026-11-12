@@ -16,7 +16,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, cut, finite
+from orrery_worker.evaluators.results import (
+    EvaluatorError,
+    FeedbackResult,
+    cut,
+    finite,
+    sendable,
+)
 from orrery_worker.evaluators.templates import render
 from orrery_worker.llm import ChatResult, LLMProvider, ProviderRefusedError
 
@@ -136,7 +142,7 @@ def parse_answer(content: str, config: dict[str, Any]) -> list[FeedbackResult]:
             results.append(FeedbackResult(key=name, value=value, comment=comment))
         else:
             results.append(FeedbackResult(key=name, score=value, comment=comment))
-    return results
+    return sendable(results, "the judge's answer is not valid JSON")
 
 
 async def run_judge(
