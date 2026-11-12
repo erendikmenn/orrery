@@ -98,20 +98,15 @@ def projects(workspace: str) -> dict[str, tuple[str, bool]]:
             "orrery",
             "-At",
             "-c",
-            "SELECT id, deleted_at IS NOT NULL, name FROM projects WHERE workspace_id = '"
-            + str(UUID(workspace))
-            + "'",
+            # One JSON value: a project name may hold any character, a newline too.
+            "SELECT coalesce(json_agg(json_build_array(id, deleted_at IS NOT NULL, name)),"
+            " '[]') FROM projects WHERE workspace_id = '" + str(UUID(workspace)) + "'",
         ],
         capture_output=True,
         text=True,
         check=True,
     ).stdout
-    result: dict[str, tuple[str, bool]] = {}
-    for line in out.splitlines():
-        if line.strip():
-            identity, deleted, name = line.split("|", 2)
-            result[identity] = (name, deleted == "t")
-    return result
+    return {str(row[0]): (str(row[2]), bool(row[1])) for row in json.loads(out)}
 
 
 def expectation(
