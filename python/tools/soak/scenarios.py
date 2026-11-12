@@ -12,6 +12,7 @@ Credentials stay in process memory; nothing here prints a response body.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import itertools
 import json
 import os
@@ -652,21 +653,21 @@ class ListenerTerminate(Scenario):
         self.key = created["key"]
 
     def probe(self, port: int) -> int | None:
+        """An authenticated request with the probe key: ingest gets an invalid run
+        (422 while the key is valid), the API a project list (200)."""
         with contextlib.suppress(Exception):
-            connection = socket.create_connection(("127.0.0.1", port), timeout=5)
-            try:
-                body = b"{}"
-                connection.sendall(
-                    (
-                        f"POST /langsmith/runs HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-                        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
-                        f"{API_KEY_HEADER}: {self.key}\r\nConnection: close\r\n\r\n"
-                    ).encode()
-                    + body
-                )
-                return read_status(connection, 10)
-            finally:
-                connection.close()
+            if port == self.ctx.ports["ORRERY_HTTP_PORT"]:
+                return request(
+                    port, "/api/v1/projects?limit=1", headers={API_KEY_HEADER: self.key}, timeout=10
+                )[0]
+            return request(
+                port,
+                "/langsmith/runs",
+                method="POST",
+                body=b"{}",
+                headers={"Content-Type": "application/json", API_KEY_HEADER: self.key},
+                timeout=10,
+            )[0]
         return None
 
     def apply(self) -> None:
@@ -727,9 +728,7 @@ class ListenerTerminate(Scenario):
         self.expect(self.report["listen_connections_terminated"] > 0, "no_listen_connection_found")
         self.expect(listening >= self.report["listen_connections_terminated"], "listener_not_back")
         self.expect(
-            all(
-                status not in (None, 401) for status in self.report["probe_before_revoke"].values()
-            ),
+            self.report["probe_before_revoke"] == {"ingest": 422, "api": 200},
             "probe_key_refused_before_revoke",
         )
         self.expect(self.report["revoke_status"] in (200, 204), "revoke_failed")
@@ -1902,7 +1901,25 @@ class SlowHeaders(Scenario):
         self.metrics_port = free_lane_port(set(self.ctx.ports.values()))
         return {"ORRERY_INGEST_METRICS_PORT": str(self.metrics_port)}
 
+    def container_address(self) -> str:
+        """The ingest container's address on the project network: the storm and the
+        metrics probe go to orrery itself, not through Docker's userland proxy."""
+        network = self.stack.project + "_default"
+        networks = json.loads(
+            self.stack.command(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{json .NetworkSettings.Networks}}",
+                    self.stack.container("ingest"),
+                ]
+            )
+        )
+        return str(networks[network]["IPAddress"])
+
     def apply(self) -> None:
+        self.address = self.container_address()
         self.opened = 0
         self.refused = 0
         self.close_delays: list[float] = []
@@ -1915,7 +1932,6 @@ class SlowHeaders(Scenario):
     def storm(self) -> None:
         import selectors
 
-        port = self.ctx.client_ports["ORRERY_INGEST_PORT"]
         selector = selectors.DefaultSelector()
         target = int(self.spec.get("connections", 20000))
         partial = b"POST /langsmith/runs HTTP/1.1\r\nHost: 127.0.0.1\r\n"
@@ -1925,7 +1941,7 @@ class SlowHeaders(Scenario):
                     sock = socket.socket()
                     sock.settimeout(5)
                     try:
-                        sock.connect(("127.0.0.1", port))
+                        sock.connect((self.address, 8484))
                         sock.sendall(partial)
                     except OSError:
                         sock.close()
@@ -1935,6 +1951,8 @@ class SlowHeaders(Scenario):
                     selector.register(sock, selectors.EVENT_READ, time.monotonic())
                     self.opened += 1
                 self.drain(selector, 0.1)
+            # Watch every connection to its close (the header deadline is 10 s);
+            # the window holds 20 s of opening plus that deadline with room to spare.
             while selector.get_map() and not self.stop.is_set():
                 self.drain(selector, 0.5)
         finally:
@@ -1961,7 +1979,12 @@ class SlowHeaders(Scenario):
         while not self.stop.wait(1):
             started = time.monotonic()
             try:
-                status = request(self.metrics_port, "/metrics", timeout=5)[0]
+                connection = http.client.HTTPConnection(self.address, 9464, timeout=5)
+                try:
+                    connection.request("GET", "/metrics")
+                    status = connection.getresponse().status
+                finally:
+                    connection.close()
             except Exception:
                 status = None
             self.metrics.append({"status": status, "seconds": time.monotonic() - started})
