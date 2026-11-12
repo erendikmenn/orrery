@@ -1408,8 +1408,9 @@ class EvalLane(Scenario):
     sleep_seconds = 6.0
     feedback_key = "chaos"
     late_workers = False
-    # Retry a refused run write (503 or no answer) as an SDK does, so a store
-    # outage during the write window cannot shrink the job count under test.
+    # Retry a refused run write (503 or no answer) as an SDK does and write every
+    # run even after the fault window, so neither a store outage nor slow writes
+    # can shrink the job count under test.
     retry_refused_writes = False
 
     def create_token(self, name: str) -> dict[str, str]:
@@ -1501,7 +1502,11 @@ class EvalLane(Scenario):
             body["inputs"] = {"sleep": self.sleep_seconds, "index": index}
             if self.write_run(port, json.dumps(body).encode()):
                 self.runs.append(run)
-            if self.stop.wait(window / self.runs_wanted):
+            if self.retry_refused_writes:
+                # Every run is written, even past the fault window: the window
+                # ending must not shrink the job count under test.
+                time.sleep(window / self.runs_wanted)
+            elif self.stop.wait(window / self.runs_wanted):
                 return
 
     def write_run(self, port: int, body: bytes) -> bool:
@@ -1540,8 +1545,7 @@ class EvalLane(Scenario):
             outcomes = self.report.setdefault("refused_write_outcomes", {})
             outcomes[outcome] = outcomes.get(outcome, 0) + 1
             retry_after = float(headers.get("Retry-After") or headers.get("retry-after") or 1)
-            if self.stop.wait(min(max(retry_after, 0.2), 5.0)):
-                return False
+            time.sleep(min(max(retry_after, 0.2), 5.0))
 
     def jobs(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
