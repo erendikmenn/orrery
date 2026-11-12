@@ -1509,6 +1509,7 @@ class EvalLane(Scenario):
         deadline = time.monotonic() + 90
         refused = 0
         while True:
+            sent = time.monotonic()
             try:
                 status, headers, _ = request(
                     port,
@@ -1519,10 +1520,16 @@ class EvalLane(Scenario):
                     authenticated=True,
                     timeout=40,
                 )
-            except OSError:
+                outcome = str(status)
+            except OSError as error:
                 if not self.retry_refused_writes:
                     raise
-                status, headers = 0, {}
+                status, headers, outcome = 0, {}, type(error).__name__
+            # The slowest answer or failure of any write, and how many took over 5 s.
+            took = round(time.monotonic() - sent, 2)
+            self.report["slowest_write_s"] = max(self.report.get("slowest_write_s", 0.0), took)
+            if took > 5:
+                self.report["writes_over_5_s"] = self.report.get("writes_over_5_s", 0) + 1
             # A 409 after a refused try: an earlier try was stored after all.
             if status == 202 or (status == 409 and refused):
                 return True
@@ -1530,6 +1537,8 @@ class EvalLane(Scenario):
                 return False
             refused += 1
             self.report["refused_write_attempts"] = self.report.get("refused_write_attempts", 0) + 1
+            outcomes = self.report.setdefault("refused_write_outcomes", {})
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
             retry_after = float(headers.get("Retry-After") or headers.get("retry-after") or 1)
             if self.stop.wait(min(max(retry_after, 0.2), 5.0)):
                 return False
