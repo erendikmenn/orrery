@@ -238,6 +238,7 @@ impl EventWriter {
         let sender = self.sender.lock().ok().and_then(|mut s| s.take());
         drop(sender);
         self.budget.close();
+        orrery_core::failpoint::crash(orrery_core::failpoint::SHUTDOWN_FLUSHING_BUFFERS);
         let task = self.task.lock().await.take();
         if let Some(task) = task
             && let Err(err) = task.await

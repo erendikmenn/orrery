@@ -64,11 +64,19 @@ impl fmt::Display for Role {
     }
 }
 
+/// The version `--version` prints; a build with test-only crash points says
+/// so, so a release check can refuse it (`orrery_core::failpoint`).
+#[cfg(feature = "failpoints")]
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+failpoints");
+/// The version `--version` prints.
+#[cfg(not(feature = "failpoints"))]
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Command-line interface of the `orrery` binary.
 #[derive(Debug, Parser)]
 #[command(
     name = "orrery",
-    version,
+    version = VERSION,
     about = "Agent tracing and evaluation platform"
 )]
 pub struct Cli {
@@ -526,6 +534,16 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn the_version_names_a_failpoint_build() {
+        // A release build has no crash points; a test build says it has them.
+        assert_eq!(
+            VERSION.ends_with("+failpoints"),
+            orrery_core::failpoint::COMPILED
+        );
+        assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn runtime_threads_have_room_beyond_the_default_stack() {

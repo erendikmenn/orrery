@@ -434,6 +434,7 @@ impl Ingest {
                     }
                 }
             }
+            orrery_core::failpoint::crash(orrery_core::failpoint::REPLAY_MID_WORKSPACE);
         }
         self.release_due(&state, None, &mut report).await;
         let dropped = state.take_dropped();

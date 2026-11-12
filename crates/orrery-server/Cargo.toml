@@ -48,6 +48,17 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[features]
+# Test-only crash points (`orrery_core::failpoint`, chaos scenario C-OR-02);
+# never in a release build.
+failpoints = [
+    "orrery-api/failpoints",
+    "orrery-eval/failpoints",
+    "orrery-ingest/failpoints",
+    "orrery-queue/failpoints",
+    "orrery-storage/failpoints",
+]
+
 [dev-dependencies]
 orrery-ingest = { workspace = true, features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }

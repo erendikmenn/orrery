@@ -490,6 +490,11 @@ impl Scheduler {
                     limit: self.config.page_size,
                 };
                 let runs = self.storage.changed_runs(&scope, &query).await?;
+                if !runs.is_empty() {
+                    orrery_core::failpoint::crash(
+                        orrery_core::failpoint::SCHEDULER_PAGE_READ_BEFORE_ENQUEUE,
+                    );
+                }
                 let full = u32::try_from(runs.len()).unwrap_or(u32::MAX) >= self.config.page_size;
                 let next = match runs.last() {
                     Some(last) if full => RuleCursor::after_run(last)

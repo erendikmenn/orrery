@@ -13,6 +13,7 @@ pub mod dotted_order;
 pub mod error;
 pub mod evaluator;
 pub mod experiment;
+pub mod failpoint;
 pub mod feedback;
 pub mod feedback_config;
 pub mod filter;

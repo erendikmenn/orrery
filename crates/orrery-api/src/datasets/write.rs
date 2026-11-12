@@ -532,6 +532,7 @@ async fn prepare_and_write(
         });
     }
     let scope = *upload.scope();
+    orrery_core::failpoint::crash(orrery_core::failpoint::DATASETS_BLOBS_WRITTEN_BEFORE_COMMIT);
     let written = state.meta().examples().write(&scope, prepared).await?;
     Ok(written)
 }

@@ -341,6 +341,7 @@ impl JobQueue {
             .bind(&used)
             .execute(&mut *tx)
             .await?;
+        orrery_core::failpoint::crash(orrery_core::failpoint::QUEUE_LEASE_LOCKED_BEFORE_COMMIT);
         tx.commit().await?;
 
         // In lease order (priority and age within each group).
