@@ -50,6 +50,8 @@ class Context:
         # Ports of the client-facing ingest endpoint: a scenario may put a
         # balancer in front of the ingest processes.
         self.client_ports = dict(ports)
+        # How far a scenario moves orrery's clock from the host's, plus 1 s (rule O9).
+        self.clock_skew_us = 1_000_000
         # The load generator, so a scenario can pause it (SIGSTOP/SIGCONT).
         self.load: subprocess.Popen[str] | None = None
 
@@ -3618,6 +3620,226 @@ class WideTenancy(Scenario):
         self.expect(bool(rss) and max(rss) < 2 * 1024**3, "ingest_memory_unbounded")
 
 
+class ClockSkew(EvalLane):
+    """C-CLK-03/04/06: orrery process clocks offset by the test clock (RB H6).
+
+    The image is built with `--features test-clock`; a role's offset is the
+    integer of milliseconds in its container's /tmp/orrery-clock-offset-ms.
+    `spec.steps` lists `[seconds, {service: offset_ms}]` applied in turn while
+    the rule's runs are written; offsets return to 0 at the end. The rule check
+    of EvalLane is the H-01 probe: a run never evaluated is a finding.
+    """
+
+    image_features = "test-clock"
+
+    def prepare(self) -> None:
+        largest = max(
+            (abs(int(ms)) for _, offsets in self.spec["steps"] for ms in offsets.values()),
+            default=0,
+        )
+        self.ctx.clock_skew_us = largest * 1000 + 1_000_000
+        super().prepare()
+
+    def set_offset(self, service: str, millis: int) -> None:
+        self.stack.command(
+            [
+                "docker",
+                "exec",
+                self.stack.container(service),
+                "sh",
+                "-c",
+                f"printf '%s' '{int(millis)}' > /tmp/orrery-clock-offset-ms",
+            ]
+        )
+
+    def apply(self) -> None:
+        self.spawn(self.write_runs)
+        self.spawn(self.steps)
+
+    def steps(self) -> None:
+        touched: set[str] = set()
+        try:
+            for seconds, offsets in self.spec["steps"]:
+                for service, millis in offsets.items():
+                    self.set_offset(service, int(millis))
+                    touched.add(service)
+                if self.stop.wait(float(seconds)):
+                    return
+        finally:
+            for service in touched:
+                with contextlib.suppress(Exception):
+                    self.set_offset(service, 0)
+
+    def verify(self) -> None:
+        self.report["sequence_order"] = self.sequence_order()
+        self.expect(self.report["sequence_order"]["decreasing"] == 0, "seq_not_increasing_per_node")
+        super().verify()
+
+    def sequence_order(self) -> dict[str, int]:
+        """Within each archive segment (one node), seq_base must rise record by record."""
+        from orrery_oracle.model.archive import read_segment
+
+        from .audit import s3_get
+
+        decreasing = 0
+        segments = 0
+        for key in archive_keys(self.ctx):
+            records = list(
+                read_segment(
+                    s3_get(self.ctx.ports["ORRERY_S3_PORT"], "/orrery-test/" + key), key=key
+                )
+            )
+            segments += 1
+            bases = [record.envelope.seq_base for record in records]
+            decreasing += sum(later <= earlier for earlier, later in itertools.pairwise(bases))
+        return {"segments": segments, "decreasing": decreasing}
+
+
+class ApiClockSkew(Scenario):
+    """C-CLK-05: one API process 10 min ahead of another."""
+
+    image_features = "test-clock"
+    overlay = "deploy/test/chaos/second-api.yml"
+    services = ("api2",)
+
+    def environment(self) -> dict[str, str]:
+        self.second = free_lane_port(set(self.ctx.ports.values()))
+        return {"ORRERY_SECOND_API_PORT": str(self.second)}
+
+    def prepare(self) -> None:
+        wait_port_ready(self.second)
+        self.ctx.clock_skew_us = 600_000 * 1000 + 1_000_000
+
+    def apply(self) -> None:
+        self.stack.command(
+            [
+                "docker",
+                "exec",
+                self.stack.container("api"),
+                "sh",
+                "-c",
+                "printf '%s' 600000 > /tmp/orrery-clock-offset-ms",
+            ]
+        )
+        time.sleep(0.5)
+        expires = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
+        status, created = api(
+            self.ctx, "POST", "/api-keys", {"name": "skew", "expires_at": expires}
+        )
+        self.report["key_create_status"] = status
+        if status == 201:
+            key = created["key"]
+            self.report["key_on_skewed_api"] = self.key_status(
+                self.ctx.ports["ORRERY_HTTP_PORT"], key
+            )
+            self.report["key_on_other_api"] = self.key_status(self.second, key)
+        run = str(uuid.uuid4())
+        self.report["attachment_upload"] = self.upload(run)
+        self.report["url_minted_ahead_checked_behind"] = self.fetch_url(
+            self.ctx.ports["ORRERY_HTTP_PORT"], self.second, run
+        )
+        self.report["url_minted_behind_checked_ahead"] = self.fetch_url(
+            self.second, self.ctx.ports["ORRERY_HTTP_PORT"], run
+        )
+
+    def restore(self) -> None:
+        super().restore()
+        with contextlib.suppress(Exception):
+            self.stack.command(
+                [
+                    "docker",
+                    "exec",
+                    self.stack.container("api"),
+                    "sh",
+                    "-c",
+                    "printf '%s' 0 > /tmp/orrery-clock-offset-ms",
+                ]
+            )
+
+    @staticmethod
+    def key_status(port: int, key: str) -> int | None:
+        with contextlib.suppress(Exception):
+            return request(
+                port, "/api/v1/projects?limit=1", headers={API_KEY_HEADER: key}, timeout=10
+            )[0]
+        return None
+
+    def upload(self, run: str) -> int | None:
+        now = datetime.now(UTC)
+        boundary = "chaos-" + uuid.uuid4().hex
+        body = json.loads(single_body(run, now, now, 0))
+        parts = [
+            (f"post.{run}", "application/json", json.dumps(body).encode()),
+            (f"attachment.{run}.note", "text/plain", b"clock skew"),
+        ]
+        payload = (
+            b"".join(
+                (
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n'
+                    f"Content-Type: {kind}\r\nContent-Length: {len(data)}\r\n\r\n"
+                ).encode()
+                + data
+                + b"\r\n"
+                for name, kind, data in parts
+            )
+            + f"--{boundary}--\r\n".encode()
+        )
+        status = request(
+            self.ctx.ports["ORRERY_INGEST_PORT"],
+            "/langsmith/runs/multipart",
+            method="POST",
+            body=payload,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            authenticated=True,
+            timeout=40,
+        )[0]
+        deadline = time.monotonic() + 30
+        while (
+            time.monotonic() < deadline
+            and read_run(self.ctx.ports["ORRERY_HTTP_PORT"], run)[0] != 200
+        ):
+            time.sleep(0.5)
+        return status
+
+    def fetch_url(self, minting: int, checking: int, run: str) -> dict[str, Any]:
+        status, _, body = request(minting, f"/langsmith/runs/{run}", authenticated=True, timeout=10)
+        if status != 200:
+            return {"mint_status": status}
+        found: list[str] = []
+
+        def walk(value: Any) -> None:
+            if isinstance(value, dict):
+                for item in value.values():
+                    walk(item)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item)
+            elif isinstance(value, str) and "/attachments/" in value:
+                found.append(value)
+
+        walk(json.loads(body))
+        if not found:
+            return {"mint_status": status, "url": None}
+        import urllib.parse
+
+        parsed = urllib.parse.urlsplit(found[0])
+        path = parsed.path + ("?" + parsed.query if parsed.query else "")
+        return {"mint_status": status, "check_status": request(checking, path, timeout=10)[0]}
+
+    def verify(self) -> None:
+        self.expect(self.report.get("key_create_status") == 201, "expiring_key_not_created")
+        # The key's expires_at is now + 5 min: the process 10 min ahead refuses it.
+        self.expect(
+            self.report.get("key_on_skewed_api") == 401, "skewed_process_accepts_expired_key"
+        )
+        self.expect(
+            self.report.get("key_on_other_api") == 200, "unskewed_process_refuses_valid_key"
+        )
+        for name in ("url_minted_ahead_checked_behind", "url_minted_behind_checked_ahead"):
+            # Ten minutes of skew stay inside the 1 h URL lifetime both ways.
+            self.expect(self.report.get(name, {}).get("check_status") == 200, f"{name}_refused")
+
+
 SCENARIOS: dict[str, type[Scenario]] = {
     "slow_body": SlowBody,
     "reset_mid_body": ResetMidBody,
@@ -3658,6 +3880,8 @@ SCENARIOS: dict[str, type[Scenario]] = {
     "file_root_read_only": FileRootReadOnly,
     "example_write_kill": ExampleWriteKill,
     "wide_tenancy": WideTenancy,
+    "clock_skew": ClockSkew,
+    "api_clock_skew": ApiClockSkew,
 }
 
 

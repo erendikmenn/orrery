@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CLK-04"
 description = "T3: `ingest` processes 5 min behind the `worker` process"
 expected_behavior = "**probe H-01**: runs become visible with `last_received_at` older than the settle cursor (now \u2212 120 s) of the scheduler \u2192 missed evaluations unless the design changes"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; image built with --features test-clock; two real orrery-worker processes"
+coverage = "single-create durability and archive audit (receive-time bound widened by 5 min); the ingest clock runs 5 min behind the worker's for 40 s while a code rule's 24 runs are written: probe H-01, every run evaluated exactly once; seq_base rises within every segment. One ingest process, not the T3 pair"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing full T3, product test clock and scheduler-cursor evaluation fixture."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,12 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "clock_skew"
+service = "ingest"
+write_window_s = 40
+sleep_s = 2
+steps = [[40, { ingest = -300000 }], [1, { ingest = 0 }]]

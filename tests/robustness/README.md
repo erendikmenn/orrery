@@ -18,9 +18,9 @@ scripts/robustness.sh C-CH-01 --seed 3
 ```
 
 The 63 [chaos specifications](chaos/) record fault, schedule, single-create load,
-client statuses, recovery deadline and coverage. Fifty-six are executable. Fourteen
+client statuses, recovery deadline and coverage. Sixty are executable. Fourteen
 are single docker or proxy actions of `soak/catalog.py`: C-CH-01/02/03/04/09/10/11,
-C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 42 name a scenario class of
+C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 46 name a scenario class of
 `soak/scenarios.py` (the TOML's `fault.action`), which adds what its RB row asks
 beyond one action: a compose overlay under `deploy/test/chaos/` (second processes,
 store limits, tmpfs or file:// blob roots), side work in the fault window (raw
@@ -28,7 +28,7 @@ client sockets, HTTP/2 cancels, SDK clients, real `orrery-worker` processes on t
 host, a retrying balancer, `orrery admin` in the API container) and its own checks
 after the archive audit, reported under `scenario_checks` and failing the run as
 `scenario:<name>` findings. Each TOML's `coverage` says what its run proves and
-which part of the RB row it leaves out. Blocked IDs (C-CLK-03..07, C-WK-06/07)
+which part of the RB row it leaves out. Blocked IDs (C-CLK-07, C-WK-06/07)
 exit 2 with their missing prerequisite, before starting containers. All runs are
 bounded **single-create variants** at the base load, not RB's mixed load.
 Catalog parameters are authoritative; command-line load/fault overrides apply
@@ -44,8 +44,10 @@ C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 TCP proxy's latency applies to each forwarded chunk, not to each HTTP request.
 C-S3-02 therefore records a transport-latency variant. HTTP-aware faults
 (C-S3-03/04, C-RES-03) apply to connections the proxy accepts after they are set,
-so the scenario drops the existing ones first. No provider stub or test clock is
-claimed here.
+so the scenario drops the existing ones first. C-CLK-03..06 build the image with
+`--features test-clock` and offset each process's clock through
+`/tmp/orrery-clock-offset-ms`; the audit's receive-time bound widens by that offset.
+No provider stub is claimed here.
 The proxy sets `TCP_NODELAY` on both sockets, so it adds no delay of its own to
 small writes; store round trip times from before that change include about 83 ms
 of Nagle and delayed-ACK stalls, and are not comparable with later runs.

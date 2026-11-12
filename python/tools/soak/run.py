@@ -582,6 +582,7 @@ def experiment(args: argparse.Namespace) -> int:
             else archives(ports["ORRERY_S3_PORT"], workspace),
             ports["ORRERY_HTTP_PORT"],
             snapshots=live_snapshot,
+            skew_us=context.clock_skew_us,
         )
         if manifest["audit"]["violations"]:
             manifest["findings"].append("ledger_read_archive_divergence")

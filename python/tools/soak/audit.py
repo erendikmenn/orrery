@@ -221,7 +221,10 @@ def audit_single(
     port: int,
     *,
     snapshots: dict[str, Any] | None = None,
+    skew_us: int = 1000000,
 ) -> dict[str, Any]:
+    """`skew_us` bounds receive times around the client's send and answer times
+    (rule O9); a scenario that offsets orrery's clock widens it by that offset."""
     by_hash: dict[str, list[ArchiveRecord]] = {}
     for record in records:
         if record.protocol == "langsmith-run":
@@ -248,7 +251,7 @@ def audit_single(
             return
         record = matches[0]
         record.envelope.validate_observation(
-            row["sent_at_us"], row["completed_at_us"], skew_us=1000000
+            row["sent_at_us"], row["completed_at_us"], skew_us=skew_us
         )
         wire = json.loads(record.body)
         if any(field_hash(wire.get(k)) != v for k, v in row["ops"][0]["fields"].items() if v):

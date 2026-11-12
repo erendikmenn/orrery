@@ -179,7 +179,9 @@ elapsed-time calculations. It excludes test helpers and dependency internals.
 ClickHouse's partitions use explicit row times; no checked-in migration currently
 has `now()` or automatic retention TTL. Stored heartbeat TTL is a future hook,
 not a deployed zombie timer. OS CPU time and blob modification time are distinct
-from wall and monotonic process time. There is no unified test clock, and Tokio's
+from wall and monotonic process time. Only a build with the `test-clock` feature
+(`orrery_core::test_clock`, chaos scenarios) offsets `Timestamp::now()`; there is
+no unified test clock otherwise, and Tokio's
 `test-util` feature is not enabled. A new time source needs a reviewed entry;
 anchor validation detects drift in recorded sites, not arbitrary new clock APIs.
 

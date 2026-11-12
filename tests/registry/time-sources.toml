@@ -3,7 +3,7 @@ schema_version = 1
 # Implementation inventory at f47b651, with existing anchors refreshed after milestone 2b.
 # Later clock additions are not yet inventoried; associations are not test coverage.
 # Every site is file:function plus a literal source line. <module> denotes constants/SQL DDL.
-# No process-wide test clock is available; some tests of one timer run on Tokio's paused clock (test-util, dev-only).
+# No process-wide test clock is available outside the test-only `test-clock` feature (orrery_core::test_clock, chaos scenarios C-CLK-03..06); some tests of one timer run on Tokio's paused clock (test-util, dev-only).
 
 [[source]]
 id = "crates/orrery-api/src/attachments.rs"
