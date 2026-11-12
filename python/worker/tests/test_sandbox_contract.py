@@ -459,3 +459,18 @@ async def test_cancelling_a_run_kills_its_process(tmp_path: Path) -> None:
             except ProcessLookupError:
                 break
             await asyncio.sleep(0.05)
+
+
+NESTED_STDOUT = [
+    "b'[' * 100000 + b']' * 100000",
+    "b'{\"ok\": true, \"result\": ' + b'[' * 100000 + b']' * 100000 + b'}'",
+]
+
+
+@pytest.mark.parametrize("stdout", NESTED_STDOUT, ids=["bare", "inside-the-result"])
+async def test_a_result_nested_past_the_parsers_depth_is_an_evaluator_error(stdout: str) -> None:
+    # Red-team RT-03 (CWE-674): JSON nested deeper than the parser's
+    # recursion limit failed the job as a handler error, retried and
+    # without error feedback, instead of being an evaluator error.
+    error = await evaluator_error(f"import os\nos.write(1, {stdout})\nos._exit(0)")
+    assert error.public == "the code evaluator wrote something else than its result to stdout"

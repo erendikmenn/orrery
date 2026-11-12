@@ -211,7 +211,9 @@ async def run_code(
         )
     try:
         answer = json.loads(stdout)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Nesting past the parser's recursion limit is no result either,
+        # not a failure of the worker (CWE-674).
         answer = None
     if not isinstance(answer, dict):
         raise EvaluatorError(

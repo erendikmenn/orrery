@@ -100,7 +100,8 @@ def parse_answer(content: str, config: dict[str, Any]) -> list[FeedbackResult]:
     evaluator's output schema."""
     try:
         answer = json.loads(_strip_fence(content))
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nesting past the parser's limit (CWE-674).
         raise EvaluatorError(
             "the judge's answer is not valid JSON",
             "The judge's answer is not valid JSON: " + cut(content, 2_000),
