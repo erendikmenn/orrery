@@ -531,3 +531,13 @@ def test_a_run_waits_for_a_free_stack_slot(monkeypatch: pytest.MonkeyPatch) -> N
     assert runner.wait_for_stack_slot(stack) >= 0
     with pytest.raises(StopIteration):
         next(listings)
+
+
+def test_clickhouse_error_markers_keep_only_the_numeric_code() -> None:
+    synthetic = "SYNTHETIC_PRIVATE_LOG_VALUE"
+    logs = f"storage error: ClickHouse error 81 (UNKNOWN_DATABASE) {synthetic} ClickHouse error 81 "
+    result = probes.diagnostic_markers(logs)
+    assert result["storage error:"] == 1
+    assert result["ClickHouse error 81"] == 2
+    assert synthetic not in json.dumps(result)
+    assert "UNKNOWN_DATABASE" not in json.dumps(result)

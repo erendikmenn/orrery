@@ -343,5 +343,12 @@ def diagnostic_markers(logs: str) -> dict[str, int]:
             "terminating connection due to administrator command",
             "57P03",
             "57P01",
+            "storage error:",
+            "ClickHouse rejected the request",
+            "ClickHouse client error",
         )
+    } | {
+        # Only the numeric code of "ClickHouse error <code> (<NAME>)" is kept.
+        f"ClickHouse error {code}": logs.count(f"ClickHouse error {code} ")
+        for code in sorted(set(re.findall(r"ClickHouse error (\d{1,4}) ", logs)))
     }
