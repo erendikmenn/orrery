@@ -1356,6 +1356,12 @@ class Worker:
         return sum(text in line for line in Path(self.log.name).read_text().splitlines())
 
 
+def job_run(job: dict[str, Any]) -> str | None:
+    """The run an evaluate_run job evaluates (its payload's `run.id`)."""
+    run = job.get("payload", {}).get("run")
+    return str(run["id"]) if isinstance(run, dict) and "id" in run else None
+
+
 class EvalLane(Scenario):
     """Online evaluation under a fault: a code rule on a project, real host workers.
 
@@ -1368,6 +1374,7 @@ class EvalLane(Scenario):
     concurrency = 4
     runs_wanted = 24
     sleep_seconds = 6.0
+    feedback_key = "chaos"
 
     def create_token(self, name: str) -> dict[str, str]:
         created = json.loads(
@@ -1469,14 +1476,14 @@ class EvalLane(Scenario):
         status, page = api(self.ctx, "GET", f"/feedback?run_id={run}&limit=100")
         if status != 200:
             raise StepError("scenario", None, "feedback list failed")
-        return [item for item in page["items"] if item["key"] == "chaos"]
+        return [item for item in page["items"] if item["key"] == self.feedback_key]
 
     def settle(self, timeout: float) -> list[dict[str, Any]]:
         deadline = time.monotonic() + timeout
         while True:
             jobs = self.jobs()
             done = [job for job in jobs if job["status"] in ("succeeded", "failed", "cancelled")]
-            covered = {job["payload"].get("run_id") for job in jobs}
+            covered = {job_run(job) for job in jobs}
             if len(done) == len(jobs) and set(self.runs) <= covered:
                 return jobs
             if time.monotonic() > deadline:
@@ -1489,7 +1496,7 @@ class EvalLane(Scenario):
         self.report["settle_seconds"] = round(time.monotonic() - started, 1)
         by_run: dict[str, list[dict[str, Any]]] = {}
         for job in jobs:
-            by_run.setdefault(str(job["payload"].get("run_id")), []).append(job)
+            by_run.setdefault(str(job_run(job)), []).append(job)
         statuses: dict[str, int] = {}
         for job in jobs:
             statuses[job["status"]] = statuses.get(job["status"], 0) + 1
@@ -1504,6 +1511,9 @@ class EvalLane(Scenario):
             }
             if len(entries) != 1 or len(run_jobs) != 1 or entries[0]["id"] not in expected:
                 wrong_feedback.append({"run": run, "feedback": len(entries), "jobs": len(run_jobs)})
+        self.report["failed_job_errors"] = sorted(
+            {str(job.get("last_error"))[:300] for job in jobs if job["status"] == "failed"}
+        )[:5]
         self.report.update(
             {
                 "runs_written": len(self.runs),
@@ -2669,7 +2679,7 @@ class Failpoints(Scenario):
         jobs = self.rule_jobs() if hasattr(self, "rule") else []
         per_run: dict[str, int] = {}
         for job in jobs:
-            run = str(job["payload"].get("run_id"))
+            run = str(job_run(job))
             per_run[run] = per_run.get(run, 0) + 1
         check(
             "scheduler.page_read_before_enqueue",
@@ -2939,8 +2949,8 @@ class MigrationKill(Scenario):
             text=True,
         )
 
-    def schema(self, name: str) -> dict[str, str]:
-        tables = self.stack.call(
+    def schema(self, name: str) -> dict[str, Any]:
+        rows = self.stack.call(
             "exec",
             "-T",
             "clickhouse",
@@ -2950,8 +2960,8 @@ class MigrationKill(Scenario):
             "--password",
             "orrery-dev",
             "--query",
-            f"SELECT name, replaceAll(create_table_query, '{name}', 'DB') FROM system.tables "
-            f"WHERE database = '{name}' ORDER BY name FORMAT JSONEachRow",
+            f"SELECT name, replaceAll(create_table_query, '{name}', 'DB') AS ddl "
+            f"FROM system.tables WHERE database = '{name}' ORDER BY name FORMAT JSONEachRow",
             timeout=60,
         )
         postgres = self.stack.call(
@@ -2974,11 +2984,27 @@ class MigrationKill(Scenario):
             for line in postgres.splitlines()
             if line and not line.startswith(("--", "\\restrict", "\\unrestrict"))
         ]
+        tables = {row["name"]: row["ddl"] for row in map(json.loads, rows.splitlines())}
         return {
-            "clickhouse": hashlib.sha256(tables.encode()).hexdigest(),
+            "clickhouse": {table: ddl for table, ddl in sorted(tables.items())},
             "postgres": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
-            "clickhouse_tables": str(tables.count("\n")),
         }
+
+    def running(self, container: str, timeout: float = 120) -> float | None:
+        """Waits until the one-off container runs; when it started (monotonic)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = subprocess.run(
+                ["docker", "inspect", "--format", "{{.State.Running}}", container],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            ).stdout.strip()
+            if state == "true":
+                return time.monotonic()
+            time.sleep(0.05)
+        return None
 
     def apply(self) -> None:
         self.spawn(self.sequence)
@@ -2987,9 +3013,11 @@ class MigrationKill(Scenario):
         prefix = f"chaos_mig_{self.ctx.seed % 100000}"
         reference = prefix + "_ref"
         self.create(reference)
-        started = time.monotonic()
-        code = self.migrate(reference, f"{self.stack.project}-mig-ref").wait(600)
-        clean_seconds = time.monotonic() - started
+        container = f"{self.stack.project}-mig-ref"
+        process = self.migrate(reference, container)
+        began = self.running(container)
+        code = process.wait(600)
+        clean_seconds = time.monotonic() - (began or time.monotonic())
         self.report["reference_exit"] = code
         self.report["clean_migrate_seconds"] = round(clean_seconds, 2)
         target = prefix + "_kill"
@@ -2998,7 +3026,8 @@ class MigrationKill(Scenario):
         for index in range(int(self.spec.get("kills", 12))):
             container = f"{self.stack.project}-mig-{index}"
             process = self.migrate(target, container)
-            delay = self.rng.uniform(0.5, max(1.0, clean_seconds))
+            began = self.running(container)
+            delay = self.rng.uniform(0.0, max(0.2, clean_seconds))
             time.sleep(delay)
             subprocess.run(
                 ["docker", "kill", "--signal", "KILL", container],
@@ -3006,8 +3035,11 @@ class MigrationKill(Scenario):
                 timeout=60,
                 check=False,
             )
-            kills.append({"after_s": round(delay, 2), "exit": process.wait(120)})
+            kills.append(
+                {"after_s": round(delay, 2), "ran": began is not None, "exit": process.wait(120)}
+            )
         self.report["kills"] = kills
+        self.report["kills_that_interrupted"] = sum(row["exit"] != 0 for row in kills)
         self.report["final_exit"] = self.migrate(target, f"{self.stack.project}-mig-final").wait(
             600
         )
@@ -3018,15 +3050,33 @@ class MigrationKill(Scenario):
         self.schemas = {name: self.schema(name) for name in (reference, target, concurrent)}
 
     def verify(self) -> None:
-        schemas = list(getattr(self, "schemas", {}).values())
-        self.report["schemas"] = getattr(self, "schemas", {})
+        schemas = getattr(self, "schemas", {})
+        names = list(schemas)
+        differing: dict[str, Any] = {}
+        if names:
+            reference = schemas[names[0]]
+            for name in names[1:]:
+                other = schemas[name]
+                tables = set(reference["clickhouse"]) | set(other["clickhouse"])
+                for table in sorted(tables):
+                    if reference["clickhouse"].get(table) != other["clickhouse"].get(table):
+                        differing[f"{name}.{table}"] = {
+                            "clean": (reference["clickhouse"].get(table) or "")[:2000],
+                            "this": (other["clickhouse"].get(table) or "")[:2000],
+                        }
+                if reference["postgres"] != other["postgres"]:
+                    differing[f"{name}.postgres"] = "schema-only dump differs"
+        self.report["schema_differences"] = differing
+        self.report["clickhouse_tables"] = len(schemas[names[0]]["clickhouse"]) if names else 0
         self.expect(self.report.get("reference_exit") == 0, "clean_migration_failed")
+        # The fault must bite: at least half of the kills land during a migration.
+        self.expect(
+            self.report.get("kills_that_interrupted", 0) * 2 >= len(self.report.get("kills", [])),
+            "kills_missed_the_migration",
+        )
         self.expect(self.report.get("final_exit") == 0, "migration_after_kills_failed")
         self.expect(self.report.get("concurrent_exits") == [0, 0], "concurrent_migration_failed")
-        self.expect(
-            len(schemas) == 3 and all(schema == schemas[0] for schema in schemas),
-            "schema_differs_from_clean_migration",
-        )
+        self.expect(len(names) == 3 and not differing, "schema_differs_from_clean_migration")
 
 
 class RollingRestart(Scenario):
