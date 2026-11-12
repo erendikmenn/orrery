@@ -343,7 +343,9 @@ come before or after them:
   Startup migration and this command take a Postgres advisory lock of the
   deployment first, so processes started together migrate one at a time and
   each ClickHouse migration is applied and recorded once (ClickHouse has no
-  locks of its own; AC CFG-019).
+  locks of its own; AC CFG-019). Taking it fails fast, after the Postgres
+  `acquire_timeout`, when Postgres does not answer (AC CFG-009); while another
+  process holds it, a process waits and logs every 10 s.
 - `orrery admin create-organization --name <name>`,
   `orrery admin create-workspace [--organization <id>] --name <name>` (the
   default organization when omitted) and

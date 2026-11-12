@@ -169,8 +169,19 @@ const SCHEMA_LOCK: i64 = 0x6f72_7265_7279_0001;
 #[derive(Debug)]
 pub struct SchemaLock(sqlx::PgConnection);
 
+/// How often a process that waits for the schema migration lock asks again.
+const SCHEMA_LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// How often a process that waits for the schema migration lock says so.
+const SCHEMA_LOCK_LOG_EVERY: Duration = Duration::from_secs(10);
+
 /// Waits for the schema migration lock of the deployment `config` names,
 /// on a session of its own (no pool connection is held).
+///
+/// Startup fails fast when Postgres does not answer (AC CFG-009): opening
+/// the session and every request on it get `config.acquire_timeout`, the
+/// deadline a pool connection has. While another process holds the lock,
+/// that is, while it migrates, this one keeps asking, and logs that it waits.
 pub async fn lock_schema(config: &PostgresConfig) -> Result<SchemaLock, MetaError> {
     use sqlx::Connection as _;
 
@@ -179,21 +190,58 @@ pub async fn lock_schema(config: &PostgresConfig) -> Result<SchemaLock, MetaErro
         return Err(MetaError::InvalidUrl);
     }
     let options = PgConnectOptions::from_str(url).map_err(|_| MetaError::InvalidUrl)?;
-    let mut session = sqlx::PgConnection::connect_with(&options).await?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(SCHEMA_LOCK)
-        .execute(&mut session)
+    let deadline = config.acquire_timeout;
+    let mut session = within(deadline, sqlx::PgConnection::connect_with(&options)).await?;
+    let started = tokio::time::Instant::now();
+    let mut next_log = started + SCHEMA_LOCK_LOG_EVERY;
+    loop {
+        let locked: bool = within(
+            deadline,
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(SCHEMA_LOCK)
+                .fetch_one(&mut session),
+        )
         .await?;
-    Ok(SchemaLock(session))
+        if locked {
+            return Ok(SchemaLock(session));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= next_log {
+            tracing::info!(
+                waited_secs = now.duration_since(started).as_secs(),
+                "waiting for another process to finish migrating this deployment's stores"
+            );
+            next_log = now + SCHEMA_LOCK_LOG_EVERY;
+        }
+        tokio::time::sleep(SCHEMA_LOCK_POLL).await;
+    }
+}
+
+/// `request`'s result, or [`MetaError::Unavailable`] when Postgres has not
+/// answered it within `deadline`.
+async fn within<T>(
+    deadline: Duration,
+    request: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, MetaError> {
+    match tokio::time::timeout(deadline, request).await {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(MetaError::Unavailable(sqlx::Error::Io(
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("Postgres did not answer within {deadline:?}"),
+            ),
+        ))),
+    }
 }
 
 impl SchemaLock {
-    /// Releases the lock by closing its session.
-    pub async fn release(self) -> Result<(), MetaError> {
+    /// Releases the lock by closing its session; `deadline` bounds the
+    /// goodbye to a Postgres that stopped answering (its session ends with
+    /// the connection either way).
+    pub async fn release(self, deadline: Duration) -> Result<(), MetaError> {
         use sqlx::Connection as _;
 
-        self.0.close().await?;
-        Ok(())
+        within(deadline, self.0.close()).await
     }
 }
 

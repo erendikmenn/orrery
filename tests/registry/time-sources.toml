@@ -894,11 +894,14 @@ sites = [
 id = "crates/orrery-meta/src/lib.rs"
 file = "crates/orrery-meta/src/lib.rs"
 criterion_ids = ["CFG-009"]
-controls = "Postgres pool acquisition deadline."
-test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer."
+controls = "Postgres pool acquisition deadline; the schema migration lock's connect and request deadline (the same acquire_timeout) and its 200 ms retry while another process holds the lock."
+test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer and tokio::time::timeout. The lock's poll interval is a fixed constant; tests hold the lock on another session to make a process wait."
 sites = [
   { function = "<module>", line = 143, code = "pub acquire_timeout: Duration," },
   { function = "connect", line = 155, code = ".acquire_timeout(config.acquire_timeout)" },
+  { function = "lock_schema", line = 193, code = "let deadline = config.acquire_timeout;" },
+  { function = "lock_schema", line = 216, code = "tokio::time::sleep(SCHEMA_LOCK_POLL).await;" },
+  { function = "within", line = 226, code = "match tokio::time::timeout(deadline, request).await {" },
 ]
 
 [[source]]

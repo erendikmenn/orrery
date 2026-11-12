@@ -172,7 +172,7 @@ pub async fn migrate_stores(
     pool.close().await;
     result?;
     tracing::info!("Postgres schema is current");
-    lock.release()
+    lock.release(postgres.acquire_timeout)
         .await
         .context("cannot release the schema migration lock")?;
     Ok(())

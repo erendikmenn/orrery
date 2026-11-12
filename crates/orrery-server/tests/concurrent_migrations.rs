@@ -7,9 +7,9 @@
 //! `orrery_schema_migrations` held a version up to four times (the compat
 //! lane's U-11 drill). Postgres was already serialized by sqlx.
 //!
-//! Runs against the real ClickHouse and Postgres of
+//! The concurrent start runs against the real ClickHouse and Postgres of
 //! `deploy/docker-compose.yml` (`just test-integration`), in fresh databases
-//! named `orrery_it_<uuid>`.
+//! named `orrery_it_<uuid>`; the CFG-009 case needs no container.
 
 #![allow(
     clippy::expect_used,
@@ -86,6 +86,40 @@ async fn drop_postgres(name: &str) {
     .await
     .unwrap();
     admin.close().await;
+}
+
+/// The deployment lock must not cost AC CFG-009: migration at startup (and
+/// `orrery migrate`) fails within the Postgres deadline when Postgres
+/// accepts connections and never answers. The lock's session first had no
+/// deadline, and this hung without a log line.
+#[tokio::test]
+async fn migration_fails_fast_when_postgres_does_not_answer() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let postgres = PostgresConfig {
+        url: format!("postgres://orrery:orrery-dev@127.0.0.1:{port}/orrery").into(),
+        max_connections: 1,
+        acquire_timeout: Duration::from_millis(500),
+    };
+    // Never reached: the lock comes first.
+    let clickhouse = orrery_storage::testing::config("orrery_unreached");
+
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(20),
+        orrery_server::migrate_stores(&clickhouse, &postgres),
+    )
+    .await
+    .expect("migration must give up on a Postgres that does not answer");
+    let elapsed = started.elapsed();
+
+    let error = format!("{:#}", result.expect_err("no migration without Postgres"));
+    assert!(error.starts_with("cannot connect to Postgres"), "{error}");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "gave up after {elapsed:?}, not after the 500 ms deadline"
+    );
+    drop(silent);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
