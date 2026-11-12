@@ -134,6 +134,9 @@ def sample(stack: Stack, ports: dict[str, int], output: Path) -> dict[str, Any]:
                     "worker": "ORRERY_WORKER_PORT",
                 }[role]
             ]
+            if role == "ingest" and stack.env.get("ORRERY_INGEST_METRICS_PORT"):
+                # A separate metrics listener (C-NET-04) takes /metrics off the main one.
+                port = int(stack.env["ORRERY_INGEST_METRICS_PORT"])
             status, _, metrics = request(port, "/metrics")
             if status != 200:
                 raise ValueError("metrics unavailable")
@@ -284,11 +287,17 @@ def canaries(
     stop: threading.Event,
     interval: float,
     failed: threading.Event,
+    paused: threading.Event | None = None,
 ) -> None:
+    """Writes a canary every `interval`; none while `paused` is set (a scenario
+    that needs the only write in flight, such as an armed failpoint)."""
     sequence = 0
     try:
         while not stop.is_set():
             started = time.monotonic()
+            if paused is not None and paused.is_set():
+                stop.wait(0.2)
+                continue
             append_json(output / "canaries.jsonl", canary(ports, run_id, sequence))
             sequence += 1
             stop.wait(max(0, interval - (time.monotonic() - started)))

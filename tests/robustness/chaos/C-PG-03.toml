@@ -23,5 +23,6 @@ fault_s = 40
 recovery_load_s = 35
 
 [fault]
+writes_may_fail = true
 action = "lease_storm"
 service = "postgres"

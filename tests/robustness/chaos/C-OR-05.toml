@@ -2,8 +2,8 @@ schema_version = 1
 id = "C-OR-05"
 description = "container memory limit below the budgets' sum (1 GiB ingest + 2 \u00d7 256 MiB writers + 1 GiB read), then a correct configuration"
 expected_behavior = "documents that the budgets prevent OOM only when sized under the limit; with correct sizing, no OOM kill under a storm of 64 MiB requests"
-topology = "split roles, one ingest with mem_limit 768m and budgets of 256 MiB request buffer and 64 MiB writer buffer (overlay ingest-memory.yml), S3, TCP store proxies"
-coverage = "single-create durability and archive audit; 8 clients send 63 MiB requests for 30 s: no OOM kill, statuses only 202/429/503, at least one accepted and one refused by the budget; the misconfigured phase of RB (limit below the budgets) is not run"
+topology = "split roles, one ingest with mem_limit 2g and the default budgets (1 GiB request buffer, 2 x 256 MiB writer buffer: 1.5 GiB, under the limit) (overlay ingest-memory.yml), S3, TCP store proxies"
+coverage = "single-create durability and archive audit; 8 clients send 63 MiB requests for 30 s against budgets sized under the container limit: no OOM kill, statuses only 202/429/503, at least one accepted and one refused by the budget; the misconfigured phase of RB (limit below the budgets) is not run"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.

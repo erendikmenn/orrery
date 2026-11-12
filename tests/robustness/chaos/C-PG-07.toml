@@ -23,6 +23,7 @@ fault_s = 60
 recovery_load_s = 35
 
 [fault]
+writes_may_fail = true
 action = "postgres_disk_full"
 service = "postgres"
 full_s = 20

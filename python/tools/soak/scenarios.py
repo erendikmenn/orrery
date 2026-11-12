@@ -52,6 +52,8 @@ class Context:
         self.client_ports = dict(ports)
         # How far a scenario moves orrery's clock from the host's, plus 1 s (rule O9).
         self.clock_skew_us = 1_000_000
+        # Set while a scenario needs its own write to be the only one: canaries wait.
+        self.writes_paused = threading.Event()
         # The load generator, so a scenario can pause it (SIGSTOP/SIGCONT).
         self.load: subprocess.Popen[str] | None = None
 
@@ -190,6 +192,8 @@ class Scenario:
     image_features = ""
     # The blob store is a file:// root inside the containers, not S3.
     file_blobs = False
+    # Telemetry the fault itself makes unobtainable (it is still sampled).
+    optional_telemetry: tuple[str, ...] = ()
 
     def __init__(self, ctx: Context, spec: dict[str, Any]) -> None:
         self.ctx = ctx
@@ -261,7 +265,10 @@ class Scenario:
         self.expect(not stored, label + "_archived_without_acknowledgement")
 
     def reserved_released(self) -> None:
-        reserved = metric_sum(self.ctx.ports["ORRERY_INGEST_PORT"], "orrery_memory_budget_reserved")
+        port = int(
+            self.stack.env.get("ORRERY_INGEST_METRICS_PORT") or self.ctx.ports["ORRERY_INGEST_PORT"]
+        )
+        reserved = metric_sum(port, "orrery_memory_budget_reserved")
         self.report["ingest_reserved_bytes_after"] = reserved
         self.expect(reserved == 0, "memory_reservation_not_released")
 
@@ -1557,7 +1564,9 @@ class EvalLane(Scenario):
                 "feedback_violation_count": len(wrong_feedback),
             }
         )
-        self.expect(len(self.runs) == self.runs_wanted, "eval_runs_not_all_acknowledged")
+        # A store outage may refuse some writes (503): only acknowledged runs count.
+        if not self.spec.get("writes_may_fail"):
+            self.expect(len(self.runs) == self.runs_wanted, "eval_runs_not_all_acknowledged")
         self.expect(statuses == {"succeeded": len(self.runs)}, "eval_jobs_not_all_succeeded")
         self.expect(not wrong_feedback, "eval_feedback_not_exactly_once")
         for worker in getattr(self, "workers", []):
@@ -2299,6 +2308,8 @@ class PoolExhaustion(Scenario):
 
     overlay = "deploy/test/chaos/postgres-30-connections.yml"
     services = ("api2",)
+    # The pools hold every Postgres connection, so the sampler's psql gets none.
+    optional_telemetry = ("postgres",)
 
     def environment(self) -> dict[str, str]:
         self.second = free_lane_port(set(self.ctx.ports.values()))
@@ -2399,6 +2410,10 @@ class Failpoints(Scenario):
         wait_port_ready(self.ctx.ports[port], 60)
 
     def pause_load(self, paused: bool) -> None:
+        if paused:
+            self.ctx.writes_paused.set()
+        else:
+            self.ctx.writes_paused.clear()
         load = getattr(self.ctx, "load", None)
         if load is not None and load.poll() is None:
             load.send_signal(signal.SIGSTOP if paused else signal.SIGCONT)
@@ -2407,7 +2422,7 @@ class Failpoints(Scenario):
         row: dict[str, Any] = {"point": name, "service": service}
         self.pause_load(True)
         try:
-            time.sleep(1.0)  # in-flight load requests finish first
+            time.sleep(2.0)  # in-flight load and canary requests finish first
             self.arm(service, name)
             try:
                 row["probe"] = action()
@@ -2511,7 +2526,7 @@ class Failpoints(Scenario):
         if status != 201:
             return
         self.probes[point]["dataset"] = dataset["id"]
-        example = {"inputs": {"q": "x" * 70000}, "outputs": {"a": 1}}
+        example = {"examples": [{"inputs": {"q": "x" * 70000}, "outputs": {"a": 1}}]}
         self.step(
             point,
             "api",
@@ -2655,7 +2670,8 @@ class Failpoints(Scenario):
 
         def check(point: str, ok: bool, **details: Any) -> None:
             row = by_point.get(point, {})
-            crashed = row.get("exit_code") == 134
+            # abort(): SIGABRT (134), or the brk trap of aarch64 builds (133).
+            crashed = row.get("exit_code") in (133, 134)
             results[point] = {"crashed": crashed, "outcome_ok": ok, **details}
             self.expect(crashed, f"{point}:no_crash")
             self.expect(ok, f"{point}:outcome")
@@ -2743,7 +2759,7 @@ class Failpoints(Scenario):
         after = self.probes.get("ingest.archive_done_insert_pending", {})
         restored = read_run(port, after["run"])[0] if after else None
         results["replay.mid_workspace"] = {
-            "crashed": replay.get("first_exit") == 134,
+            "crashed": replay.get("first_exit") in (133, 134),
             "outcome_ok": replay.get("second_summary", {}).get("failed") in ({}, None, 0)
             and restored == 200,
             "first_exit": replay.get("first_exit"),
@@ -3547,14 +3563,14 @@ class ExampleWriteKill(Scenario):
 
     def write(self, row: dict[str, Any]) -> None:
         try:
-            status, body = api(
+            status, _ = api(
                 self.ctx,
                 "POST",
                 f"/datasets/{self.dataset}/examples",
-                {"inputs": row["value"], "outputs": {"index": row["index"]}},
+                {"examples": [{"inputs": row["value"], "outputs": {"index": row["index"]}}]},
             )
             row["status"] = status
-            row["id"] = (body or {}).get("id") if status == 201 else None
+            row["created"] = status == 201
         except Exception as error:
             row["status"] = None
             row["error"] = type(error).__name__

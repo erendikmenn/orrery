@@ -418,7 +418,15 @@ def experiment(args: argparse.Namespace) -> int:
             (info_probe, (context.client_ports, output, stopped, 1, probe_failed)),
             (
                 canaries,
-                (context.client_ports, run_id, output, stopped, args.canary_every, probe_failed),
+                (
+                    context.client_ports,
+                    run_id,
+                    output,
+                    stopped,
+                    args.canary_every,
+                    probe_failed,
+                    context.writes_paused,
+                ),
             ),
         ):
             thread = threading.Thread(target=target, args=parameters, daemon=True)
@@ -563,7 +571,10 @@ def experiment(args: argparse.Namespace) -> int:
             name: sum(name in row and name not in row["errors"] for row in samples)
             for name in (*ROLES, "clickhouse", "postgres", "blobs")
         }
-        if not all(manifest["telemetry_summary"].values()):
+        optional = set(scenario.optional_telemetry) if scenario else set()
+        if not all(
+            count for name, count in manifest["telemetry_summary"].items() if name not in optional
+        ):
             raise StepError("sampler", None, "a required telemetry source never succeeded")
         recovered_canaries = [
             row for row in canary_rows if row["at_us"] >= fault_end and row.get("readback_ok")
