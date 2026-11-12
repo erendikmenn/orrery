@@ -387,7 +387,10 @@ lowercased with other characters than `[a-z0-9-]` replaced, else
 
 The HTTP server closes a connection whose client does not send a
 request's headers within 10 s (a half-sent request would otherwise hold
-it for ever) and serves at most 16,384 connections at once.
+it for ever) and serves at most 16,384 connections at once. So that the cap is
+reachable where a container or service manager starts it with a soft open-file
+limit of 1,024, orrery raises its soft `RLIMIT_NOFILE` at startup to 32,768 (or
+the hard limit, if lower, which it then logs).
 An answer given before a request's body was read to its end, as a refusal on
 the headers is, says `Connection: close`: the connection cannot take another
 request until that body is gone, so a client is told, not left to find out.

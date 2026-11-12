@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,662** runner-discovered cases in
-the root test suites: 1,609 Rust, 5,023 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,663** runner-discovered cases in
+the root test suites: 1,610 Rust, 5,023 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,780 with empty mappings. The UI's browser
+body review maps 3,882 tests and retains 4,781 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -325,7 +325,8 @@ test clock two (the offset parse and the release default); its
 scenario harness adds seven unmapped pytest cases. The fix of its C-CH-05 finding
 adds one unmapped Rust regression (a full ClickHouse disk is unavailable), and the
 fix of its C-CLK-06 finding one unmapped integration case (rule cursors start at the
-process clock).
+process clock), and that of its C-NET-04 finding one unmapped Rust case (the
+open-file limit).
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

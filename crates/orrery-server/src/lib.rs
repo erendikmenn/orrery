@@ -12,6 +12,7 @@ mod app;
 mod background;
 pub mod config;
 pub mod erase;
+pub mod limits;
 pub mod openrouter;
 pub mod reconcile;
 pub mod replay;
@@ -184,6 +185,7 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         "orrery starting"
     );
     orrery_core::metrics::register_build_info(env!("CARGO_PKG_VERSION"), config.role.as_str());
+    limits::raise_open_file_limit();
     if config.migrate_on_startup {
         migrate(&config).await?;
     }
