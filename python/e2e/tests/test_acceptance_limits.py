@@ -111,9 +111,10 @@ def test_acceptance_credential_test_bounds_never_enqueue_invalid_work(
         # Direct tests validate the accepted bound before any network connection.
         # A private address is stored, then its egress refusal proves validation
         # admitted exactly 1 and 4096 without contacting an upstream provider.
+        # Another origin takes the secret again (CWE-522, red-team RT-01).
         update = http.patch(
             f"/api/v1/provider-credentials/{credential.json()['id']}",
-            json={"base_url": "https://127.0.0.1:42499/v1"},
+            json={"base_url": "https://127.0.0.1:42499/v1", "api_key": "fake-acceptance-secret"},
         )
         assert update.status_code == 200
         for value in [1, 4096]:
