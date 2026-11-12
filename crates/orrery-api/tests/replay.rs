@@ -803,3 +803,73 @@ fn hex(bytes: &[u8]) -> String {
 fn nanos(time: orrery_core::time::Timestamp) -> String {
     (i128::from(time.as_micros()) * 1_000).to_string()
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn replay_finds_a_renamed_project_by_the_name_it_had_then() {
+    // A run named project P by `session_name`; P was renamed, and a run
+    // sent under the old name then created a new project. Replay puts
+    // each run where live ingest did (data-model 8.4).
+    let f = Fixture::new().await;
+    let router = f.router();
+    let post = async |name: &str, id: RunId| {
+        let body = json!({"post": [ended(root_run(id, ago(30), name, "root", "chain"), 100,
+            &json!({"a": 1}), None)]});
+        let answer = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/runs/batch",
+                Some(&f.key),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+    };
+    let (before, after) = (RunId::new_v7(), RunId::new_v7());
+    post("lifecycle", before).await;
+    let projects = f.pg.meta.projects();
+    let first = projects
+        .get_by_name(&f.scope, "lifecycle")
+        .await
+        .unwrap()
+        .unwrap();
+    let renamed = send(
+        &router,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/projects/{}", first.id),
+            Some(&f.key),
+            Some(&json!({"name": "lifecycle-renamed"})),
+        ),
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    post("lifecycle", after).await;
+    let second = projects
+        .get_by_name(&f.scope, "lifecycle")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(second.id, first.id);
+    let live = |run| f.ch.storage.get_run(&f.scope, run, None);
+    assert_eq!(
+        live(before).await.unwrap().unwrap().summary.project_id,
+        first.id
+    );
+
+    let (fresh, report) = replay(&f).await;
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let read = |run| fresh.storage.get_run(&f.scope, run, None);
+    assert_eq!(
+        read(before).await.unwrap().unwrap().summary.project_id,
+        first.id
+    );
+    assert_eq!(
+        read(after).await.unwrap().unwrap().summary.project_id,
+        second.id
+    );
+    fresh.drop().await;
+    f.drop().await;
+}

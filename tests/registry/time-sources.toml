@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 457, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 460, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 458, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 461, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -806,6 +806,17 @@ sites = [
 ]
 
 [[source]]
+id = "crates/orrery-meta/migrations/0038_project_name_history.sql"
+file = "crates/orrery-meta/migrations/0038_project_name_history.sql"
+criterion_ids = ["PRJ-003"]
+controls = "A rename's trigger stamps when the replaced name was taken away and when the new one was given; replay resolves a name by these database-owned timestamps against a record's receive time."
+test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
+sites = [
+  { function = "<module>", line = 34, code = "VALUES (OLD.workspace_id, OLD.id, OLD.name, OLD.name_since, now());" },
+  { function = "<module>", line = 35, code = "NEW.name_since := now();" },
+]
+
+[[source]]
 id = "crates/orrery-meta/src/api_keys.rs"
 file = "crates/orrery-meta/src/api_keys.rs"
 criterion_ids = ["KEY-004", "KEY-005"]
@@ -924,9 +935,9 @@ sites = [
   { function = "try_from", line = 334, code = ".map_err(|_| MetaError::Corrupt(\"negative heartbeat TTL\"))?," },
   { function = "create_with", line = 396, code = "let id = project.id.unwrap_or_else(ProjectId::new_v7);" },
   { function = "create_with", line = 415, code = "coalesce($9, now()), $10, $11 \\" },
-  { function = "update", line = 767, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
-  { function = "update", line = 776, code = "updated_at = now() \\" },
-  { function = "delete", line = 815, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
+  { function = "update", line = 782, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
+  { function = "update", line = 791, code = "updated_at = now() \\" },
+  { function = "delete", line = 830, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
 ]
 
 [[source]]

@@ -1071,17 +1071,25 @@ live wrote, so it goes to fresh tables (the replay rule below).
 
 Replay only reads the metadata store: it never creates a project. A
 `session_name` (or OTLP project name) resolves as of the record's
-`received_at`, to the earliest project that has that name now and was not
-deleted by then, so an operation that named a project deleted since is dropped
-like one naming its id, however the name was reused later. That project may be
-younger than the record, since the record's own request may have created it.
-Renames keep no history, so replay cannot tell that project from one created
-later under a name a rename freed: an operation that named a project renamed
-since resolves to the earliest later project that took the old name, and moves
-there from the project live ingest gave it (its run, in the replayed tables, is
-in that project). With no such project the name is one no project holds, and
-the operation is dropped, counted in the `unknown_project` drops and logged.
-Operations naming a project by id are unaffected.
+`received_at`, to the project not deleted by then that had that name then:
+by its current name or by one a rename has since replaced, since each rename
+keeps the name it replaced with the times it was given and taken away
+(`project_names`, migration 0038; tested). An operation that named a project
+renamed since therefore replays into that project, as live ingest wrote it,
+even when another project took the name later. With no project having the
+name then, it resolves to the earliest project that has had the name from
+its creation on and was created after the record, since the record's own
+request may have created it; a project that took the name by a rename after
+the record is not one. An operation that named a project deleted since is
+dropped like one naming its id, however the name was reused later, and so is
+one whose name resolves to no project, counted in the `unknown_project` drops
+and logged. Renames made before migration 0038 kept no history: such a
+project resolves as if it had its current name from its creation. In a split
+deployment, a run sent under the old name through another process before
+that process heard of the rename (milliseconds, at most the 60 s cache
+lifetime when a notification is missed: architecture, project resolution)
+went to the renamed project live, and replays to the name's holder at its
+receive time. Operations naming a project by id are unaffected.
 
 **Replay rule.** Replay has two modes. Replaying **in place** (`--allow-existing`)
 writes into tables that already hold the original events: because a replayed
@@ -1610,7 +1618,7 @@ queue).
 | `worker_tokens` | Like `api_keys` with prefix `orrw_` and no workspace: the credentials of eval worker fleets for the worker API (migration 0011). Never the secret (tested). Revoking or deleting one notifies `orrery_cache` with `worker_token:<prefix>` (migration 0013; tested). |
 | `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. A shredded key is overwritten, retired and marked `shredded`. |
 | `provider_credentials` | BYOK endpoint (`base_url` of at most 2 KiB, `default_model`, non-secret `extra_headers`), rate limits (`requests_per_minute`, `tokens_per_minute`, migration 0012) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column, and no row holds the plaintext (tested). |
-| `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. Renaming or deleting a project notifies `orrery_cache` with `project:<workspace id>:<project id>` (migration 0013; tested), so every process forgets its cached lookups. |
+| `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved; `name_since` (when the current name was given, NULL for a name held since creation). `project_names` keeps each name a rename replaced, with the times it was given and taken away, for replay ([8.4](#84-raw-event-archive); migration 0038, kept by a trigger on every rename; tested). Renaming or deleting a project notifies `orrery_cache` with `project:<workspace id>:<project id>` (migration 0013; tested), so every process forgets its cached lookups. |
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions`, `dataset_splits` | [section 11](#11-datasets-examples-and-experiments). Example `inputs` / `outputs` are canonical JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, because `jsonb` rejects `\u0000` (tested). Offloaded example payloads: JSON column NULL, `*_ref` pointer. In the `jsonb` columns (example `metadata`, project `extra`, dataset `metadata`) and in dataset and project descriptions, NUL characters are replaced by U+FFFD at write (query values holding NUL are read with U+FFFD as well; names, tags and model patterns refuse it). `datasets.example_count` and `dataset_splits` (examples per split, no row for an empty split) count the latest version and are kept by every example write (tested against a recount); each revision carries its example's `created_at` (`example_created_at`, filled by a trigger when a writer leaves it out), the order of example lists, which are read in index order (migration 0009). |
 | `feedback_configs` | Per workspace and key: continuous, categorical or freeform. |
 | `evaluators`, `evaluator_revisions` | `llm_judge` (prompt messages, output schema, model; requires a credential while live) or `code` (source, limits, declared keys); the definition is JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, so a judge's output properties keep their order (migration 0014). Each create and replace writes the next immutable revision; a delete is soft (the name is free, the credential released unless a running experiment pinned it, the rules deleted, their queued jobs cancelled), and revisions stay readable for the jobs that name them (tested). A revision keeps its credential without a foreign key, so history never blocks deleting the credential; `experiment_runner_credentials` (migration 0027) is what a running experiment retains. |

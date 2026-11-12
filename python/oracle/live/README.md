@@ -102,8 +102,8 @@ database migrated once, and compares each workspace's live and replayed `run_eve
 `feedback_v2 FINAL`, `run_attachments FINAL` and `runs_merged` by SHA-256 over the sorted
 rows, payload pointers by size and BLAKE3 only (a fresh replay writes its payloads under
 `replays/`). The expected replay is the live state minus what data-model 8.4 omits (the
-runs of a project deleted since) and with the moves it states (a renamed project's old
-name resolves to the later project that took it). `--reads` serves the replica with an
+runs of a project deleted since); a renamed project's old name resolves to it by its name
+history, so a rename changes nothing. `--reads` serves the replica with an
 `api` server and compares `GET /api/v1/runs/{id}` with the live server's answer for
 every run the contract leaves alone.
 

@@ -8,8 +8,8 @@ sorted JSON rows: `run_events` as stored, `feedback_v2` and `run_attachments` af
 `FINAL` (replacing tables merge whenever ClickHouse chooses), and `runs_merged`, the
 merged state every read serves. The expected replay is the live state minus what
 data-model 8.4 says a replay omits: the runs of a project deleted since (a record
-naming it is refused, its run's updates are dropped) and the runs whose name resolved
-to a project renamed since (`expect_dropped`). Feedback survives either way. With
+naming it is refused, its run's updates are dropped); a project renamed since keeps its
+runs. Feedback survives either way. With
 `--reads`, an `api` server on the replayed database answers `GET /api/v1/runs/{id}`
 for every run expected back, compared with the live server's answer (R3).
 """
@@ -114,41 +114,25 @@ def expectation(
 ) -> tuple[dict[str, list[str]], set[str]]:
     """The live rows data-model 8.4 says a replay reproduces, and the runs it changes.
 
-    A record naming a project deleted since is refused with its run's updates. The
-    lockstep's lifecycle runs named `before` named their project by a name it lost to a
-    rename (`<name>-renamed` now) or a delete afterwards: a renamed project's old name
-    resolves to the later project that took it, when there is one, else nothing."""
+    A record naming a project deleted since is refused with its run's updates. A record
+    naming a project renamed since resolves by the name the project had then
+    (`project_names`, migration 0038), so its run replays where live ingest wrote it,
+    whether or not a later project took the name: renames change nothing."""
     deleted = {identity for identity, (_, gone) in known.items() if gone}
-    live_by_name = {name: identity for identity, (name, gone) in known.items() if not gone}
-    moved: dict[str, str | None] = {}
-    for line in live["run_events"]:
-        row = json.loads(line)
-        if row.get("name") != "before" or row.get("run_type") != "chain":
-            continue
-        name, gone = known.get(row["project_id"], ("", True))
-        if not gone and name.endswith("-renamed"):
-            moved[row["run_id"]] = live_by_name.get(name.removesuffix("-renamed"))
     gone_runs = {
         json.loads(line)["run_id"]
         for line in live["run_events"]
         if json.loads(line)["project_id"] in deleted
-    } | {run for run, target in moved.items() if target is None}
+    }
 
-    def adjust(line: str) -> str | None:
+    def kept(line: str) -> bool:
         row = json.loads(line)
-        if row.get("run_id") in gone_runs or row.get("project_id") in deleted:
-            return None
-        target = moved.get(str(row.get("run_id")))
-        if target is not None and "project_id" in row:
-            row["project_id"] = target
-            return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        return line
+        return row.get("run_id") not in gone_runs and row.get("project_id") not in deleted
 
     expected = dict(live)
     for table in ("run_events", "run_attachments", "runs_merged"):
-        adjusted = [adjust(line) for line in live[table]]
-        expected[table] = sorted(line for line in adjusted if line is not None)
-    return expected, gone_runs | set(moved)
+        expected[table] = sorted(line for line in live[table] if kept(line))
+    return expected, gone_runs
 
 
 def replay_env(database: str, blobs: Path) -> dict[str, str]:

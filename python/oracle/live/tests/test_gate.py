@@ -42,7 +42,7 @@ def test_replay_counts_sum_per_reason():
     }
 
 
-def test_the_expectation_drops_deleted_projects_and_moves_renamed_names():
+def test_the_expectation_drops_deleted_projects_and_keeps_renamed_ones():
     known = {
         "kept": ("campaign-0", False),
         "gone": ("life-1", True),
@@ -67,9 +67,9 @@ def test_the_expectation_drops_deleted_projects_and_moves_renamed_names():
     projects = {
         json.loads(row)["run_id"]: json.loads(row)["project_id"] for row in expected["run_events"]
     }
-    # Deleted: refused; renamed with a successor: moved to it; renamed alone: dropped.
-    assert projects == {"a": "kept", "c": "successor", "d": "successor"}
-    assert changed == {"b", "c", "e"}
+    # Deleted: refused; renamed, with a successor or alone: where live ingest wrote it.
+    assert projects == {"a": "kept", "c": "renamed", "d": "successor", "e": "lonely"}
+    assert changed == {"b"}
     # Feedback survives a replay that omits its run (data-model 12.1 row 17).
     assert expected["feedback_v2"] == live["feedback_v2"]
 

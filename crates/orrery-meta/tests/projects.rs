@@ -807,3 +807,69 @@ async fn experiments_record_and_re_resolve_their_dataset_version() {
     assert!(projects.get(&scope, experiment.id).await.unwrap().is_some());
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_name_resolves_to_the_project_that_had_it_at_the_time() {
+    // Replay resolves a `session_name` as of the record's receive time
+    // (data-model 8.4): a project renamed since is found by the name it had
+    // then, even after another project took that name.
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let projects = db.meta.projects();
+    let tick = async || {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let now = Timestamp::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        now
+    };
+    let rename = async |id, name: &str| {
+        projects
+            .update(
+                &scope,
+                id,
+                ProjectUpdate {
+                    name: Some(name.to_owned()),
+                    ..ProjectUpdate::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    let before = tick().await;
+    let first = projects
+        .create(&scope, NewProject::named("alpha"))
+        .await
+        .unwrap();
+    let held = tick().await;
+    rename(first.id, "beta").await;
+    let renamed = tick().await;
+    let second = projects
+        .create(&scope, NewProject::named("alpha"))
+        .await
+        .unwrap();
+    let reused = tick().await;
+    // Writing the same name again is no rename.
+    rename(first.id, "beta").await;
+
+    let named = async |name: &str, at| projects.named_at(&scope, name, at).await.unwrap();
+    // The name the first project had then, though the second has it now.
+    assert_eq!(named("alpha", held).await, Some((first.id, true)));
+    // The first project from its creation on: what a request that created
+    // it meant, though it was received a moment before.
+    assert_eq!(named("alpha", before).await, Some((first.id, true)));
+    assert_eq!(named("alpha", reused).await, Some((second.id, true)));
+    // Nobody had `beta` before the rename gave it to the first project.
+    assert_eq!(named("beta", held).await, None);
+    assert_eq!(named("beta", renamed).await, Some((first.id, true)));
+    assert_eq!(named("beta", reused).await, Some((first.id, true)));
+    assert_eq!(named("gamma", reused).await, None);
+
+    // Deleted since: still the project meant, no longer live.
+    assert!(projects.delete(&scope, first.id).await.unwrap());
+    assert_eq!(named("alpha", held).await, Some((first.id, false)));
+    assert_eq!(named("alpha", reused).await, Some((second.id, true)));
+    db.drop().await;
+}
