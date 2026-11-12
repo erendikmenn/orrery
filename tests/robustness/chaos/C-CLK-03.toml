@@ -3,7 +3,7 @@ id = "C-CLK-03"
 description = "orrery clock steps back 10 min, then forward 1 h, under load (H6 test clock; variant b: whole stack in a Lima VM with `date -s`)"
 expected_behavior = "`seq` stays increasing per process (hybrid clock bump); **probe H-01**: rule cursors are persisted at `now \u2212 grace`; after a backward step, runs received in the next 10 min carry `last_received_at` below both cursors and may never be scanned; after a forward step beyond the 120 s settle horizon, runs received before the step and visible after it may be skipped"
 topology = "split roles, one ingest, S3, TCP store proxies; image built with --features test-clock; two real orrery-worker processes"
-coverage = "single-create durability and archive audit (receive-time bound widened by the 1 h offset); every orrery process's clock steps back 10 min for 20 s, then forward 1 h for 20 s, then back to the host clock, while a code rule's 24 runs are written: seq_base rises record by record within every archive segment, and (probe H-01) every run is evaluated exactly once"
+coverage = "single-create durability and archive audit (receive-time bound widened by the 1 h offset); every orrery process's clock steps back 10 min for 20 s, then forward 1 h for 20 s, then back to the host clock, while a code rule's 24 runs are written: no two seq blocks of one process overlap; the runs the online scans miss (hypothesis H-01, accepted by architecture section 11 and ADR 0026) are counted, and after the explicit backfill that contract requires every run is evaluated exactly once"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
@@ -24,6 +24,7 @@ recovery_load_s = 35
 
 [fault]
 action = "clock_skew"
+backfill = true
 service = "ingest"
 write_window_s = 60
 sleep_s = 2

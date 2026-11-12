@@ -3,7 +3,7 @@ id = "C-CLK-04"
 description = "T3: `ingest` processes 5 min behind the `worker` process"
 expected_behavior = "**probe H-01**: runs become visible with `last_received_at` older than the settle cursor (now \u2212 120 s) of the scheduler \u2192 missed evaluations unless the design changes"
 topology = "split roles, one ingest, S3, TCP store proxies; image built with --features test-clock; two real orrery-worker processes"
-coverage = "single-create durability and archive audit (receive-time bound widened by 5 min); the ingest clock runs 5 min behind the worker's for 40 s while a code rule's 24 runs are written: probe H-01, every run evaluated exactly once; seq_base rises within every segment. One ingest process, not the T3 pair"
+coverage = "single-create durability and archive audit (receive-time bound widened by 5 min); the ingest clock runs 5 min behind the worker's for 40 s while a code rule's 24 runs are written: no two seq blocks of one process overlap; runs the online scans miss (H-01) are counted, and after the required backfill every run is evaluated exactly once. One ingest process, not the T3 pair"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
@@ -24,6 +24,7 @@ recovery_load_s = 35
 
 [fault]
 action = "clock_skew"
+backfill = true
 service = "ingest"
 write_window_s = 40
 sleep_s = 2

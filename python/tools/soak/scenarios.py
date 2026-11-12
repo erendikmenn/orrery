@@ -3725,13 +3725,23 @@ class ClockSkew(EvalLane):
     """
 
     image_features = "test-clock"
+    overlay = "deploy/test/chaos/clock-offset.yml"
+
+    def environment(self) -> dict[str, str]:
+        # A clock that is off from the start, not stepped (C-CLK-06).
+        return {"ORRERY_CHAOS_OFFSET_MS": str(int(self.spec.get("startup_offset_ms", 0)))}
 
     def prepare(self) -> None:
+        startup = int(self.spec.get("startup_offset_ms", 0))
         largest = max(
-            (abs(int(ms)) for _, offsets in self.spec["steps"] for ms in offsets.values()),
+            (
+                abs(startup + int(ms))
+                for _, offsets in self.spec["steps"]
+                for ms in offsets.values()
+            ),
             default=0,
         )
-        self.ctx.clock_skew_us = largest * 1000 + 1_000_000
+        self.ctx.clock_skew_us = max(largest, abs(startup)) * 1000 + 1_000_000
         super().prepare()
 
     def set_offset(self, service: str, millis: int) -> None:
@@ -3747,6 +3757,7 @@ class ClockSkew(EvalLane):
         )
 
     def apply(self) -> None:
+        self.applied_at = datetime.now(UTC)
         self.spawn(self.write_runs)
         self.spawn(self.steps)
 
@@ -3765,28 +3776,66 @@ class ClockSkew(EvalLane):
                     self.set_offset(service, 0)
 
     def verify(self) -> None:
+        if self.spec.get("backfill"):
+            # Probe H-01: runs the online scans never saw. ADR 0026 / architecture
+            # 11 accept that clock skew can leave them below both cursors and
+            # require an explicit backfill, which must then evaluate each once.
+            online = self.settle(float(self.spec.get("online_settle_s", 90)))
+            covered = {job_run(job) for job in online}
+            self.report["h01_missed_online"] = sum(run not in covered for run in self.runs)
+            start = (self.applied_at - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            end = (datetime.now(UTC) - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            self.report["backfill_status"] = api(
+                self.ctx,
+                "POST",
+                f"/evaluator-rules/{self.rule['id']}/backfill",
+                {"start_time": start, "end_time": end},
+            )[0]
+            self.expect(self.report["backfill_status"] in (200, 201, 202), "backfill_refused")
         self.report["sequence_order"] = self.sequence_order()
-        self.expect(self.report["sequence_order"]["decreasing"] == 0, "seq_not_increasing_per_node")
+        self.expect(
+            self.report["sequence_order"]["overlapping"] == 0, "seq_blocks_overlap_per_node"
+        )
         super().verify()
 
     def sequence_order(self) -> dict[str, int]:
-        """Within each archive segment (one node), seq_base must rise record by record."""
+        """Each process reserves seq blocks that never overlap (data model 3.1: a hybrid
+        clock bumped whenever it would not increase), whatever its clock does.
+        Append order within a segment is only counted: concurrent requests may
+        append in another order than they reserved."""
         from orrery_oracle.model.archive import read_segment
 
         from .audit import s3_get
 
+        blocks: dict[str, list[tuple[int, int]]] = {}
         decreasing = 0
         segments = 0
         for key in archive_keys(self.ctx):
-            records = list(
-                read_segment(
-                    s3_get(self.ctx.ports["ORRERY_S3_PORT"], "/orrery-test/" + key), key=key
-                )
-            )
+            node = key.rsplit("/", 1)[-1].removesuffix(".seg.zst").rsplit("-", 5)[0]
+            data = s3_get(self.ctx.ports["ORRERY_S3_PORT"], "/orrery-test/" + key)
+            records = list(read_segment(data, key=key))
             segments += 1
             bases = [record.envelope.seq_base for record in records]
             decreasing += sum(later <= earlier for earlier, later in itertools.pairwise(bases))
-        return {"segments": segments, "decreasing": decreasing}
+            blocks.setdefault(node, []).extend(
+                (
+                    record.envelope.seq_base,
+                    record.envelope.seq_base + max(1, record.envelope.seq_count),
+                )
+                for record in records
+            )
+        overlapping = 0
+        for spans in blocks.values():
+            spans.sort()
+            overlapping += sum(
+                later[0] < earlier[1] for earlier, later in itertools.pairwise(spans)
+            )
+        return {
+            "segments": segments,
+            "nodes": len(blocks),
+            "overlapping": overlapping,
+            "decreasing_in_append_order": decreasing,
+        }
 
 
 class ApiClockSkew(Scenario):
