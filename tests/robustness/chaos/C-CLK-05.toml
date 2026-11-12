@@ -3,7 +3,7 @@ id = "C-CLK-05"
 description = "T3: `api` process 10 min ahead of another `api` process"
 expected_behavior = "signed attachment URLs minted on one and verified on the other expire early or late by the skew (`crates/orrery-blob/src/signed_url.rs`); API key `expires_at` decided differently per process"
 topology = "split roles plus a second API process (overlay second-api.yml); image built with --features test-clock"
-coverage = "single-create durability and archive audit; the first API process runs 10 min ahead: a key expiring in 5 min is refused there and accepted by the other process, and a signed attachment URL minted on either process is accepted by the other (10 min inside its 1 h lifetime)"
+coverage = "single-create durability and archive audit; the API process runs 10 min ahead of a second API process: a key expiring in 5 min is refused there and accepted by the second; a signed attachment URL minted by the ingest process (which serves run reads) is accepted by the API 10 min ahead, and one minted while ingest runs 10 min ahead is accepted by the second API (10 min stay inside the URL's 1 h lifetime)"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.

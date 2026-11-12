@@ -3795,22 +3795,39 @@ class ApiClockSkew(Scenario):
         wait_port_ready(self.second)
         self.ctx.clock_skew_us = 600_000 * 1000 + 1_000_000
 
-    def apply(self) -> None:
+    def offset(self, service: str, millis: int) -> None:
         self.stack.command(
             [
                 "docker",
                 "exec",
-                self.stack.container("api"),
+                self.stack.container(service),
                 "sh",
                 "-c",
-                "printf '%s' 600000 > /tmp/orrery-clock-offset-ms",
+                f"printf '%s' '{millis}' > /tmp/orrery-clock-offset-ms",
             ]
         )
         time.sleep(0.5)
-        expires = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
-        status, created = api(
-            self.ctx, "POST", "/api-keys", {"name": "skew", "expires_at": expires}
+
+    def apply(self) -> None:
+        run = str(uuid.uuid4())
+        self.report["attachment_upload"] = self.upload(run)
+        # Phase 1: the API process runs 10 min ahead of the second one.
+        self.offset("api", 600000)
+        expires = (datetime.now(UTC) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        # The skewed process would refuse this expiry as past; the second creates it.
+        self.report["key_create_on_skewed_api"] = api(
+            self.ctx, "POST", "/api-keys", {"name": "skew-ahead", "expires_at": expires}
+        )[0]
+        status, _, body = request(
+            self.second,
+            "/api/v1/api-keys",
+            method="POST",
+            body=json.dumps({"name": "skew", "expires_at": expires}).encode(),
+            headers={"Content-Type": "application/json"},
+            authenticated=True,
+            timeout=30,
         )
+        created = json.loads(body) if status == 201 else {}
         self.report["key_create_status"] = status
         if status == 201:
             key = created["key"]
@@ -3818,28 +3835,23 @@ class ApiClockSkew(Scenario):
                 self.ctx.ports["ORRERY_HTTP_PORT"], key
             )
             self.report["key_on_other_api"] = self.key_status(self.second, key)
-        run = str(uuid.uuid4())
-        self.report["attachment_upload"] = self.upload(run)
-        self.report["url_minted_ahead_checked_behind"] = self.fetch_url(
-            self.ctx.ports["ORRERY_HTTP_PORT"], self.second, run
+        # A URL minted by the (unskewed) ingest process, checked by the API 10 min ahead.
+        self.report["url_checked_ahead"] = self.fetch_url(
+            self.ctx.ports["ORRERY_INGEST_PORT"], self.ctx.ports["ORRERY_HTTP_PORT"], run
         )
-        self.report["url_minted_behind_checked_ahead"] = self.fetch_url(
-            self.second, self.ctx.ports["ORRERY_HTTP_PORT"], run
+        self.offset("api", 0)
+        # Phase 2: the minting process runs 10 min ahead; the second API checks.
+        self.offset("ingest", 600000)
+        self.report["url_minted_ahead"] = self.fetch_url(
+            self.ctx.ports["ORRERY_INGEST_PORT"], self.second, run
         )
+        self.offset("ingest", 0)
 
     def restore(self) -> None:
         super().restore()
-        with contextlib.suppress(Exception):
-            self.stack.command(
-                [
-                    "docker",
-                    "exec",
-                    self.stack.container("api"),
-                    "sh",
-                    "-c",
-                    "printf '%s' 0 > /tmp/orrery-clock-offset-ms",
-                ]
-            )
+        for service in ("api", "ingest"):
+            with contextlib.suppress(Exception):
+                self.offset(service, 0)
 
     @staticmethod
     def key_status(port: int, key: str) -> int | None:
@@ -3913,6 +3925,10 @@ class ApiClockSkew(Scenario):
 
     def verify(self) -> None:
         self.expect(self.report.get("key_create_status") == 201, "expiring_key_not_created")
+        # Created through the process 10 min ahead, the same expiry is already past.
+        self.expect(
+            self.report.get("key_create_on_skewed_api") == 400, "skewed_process_accepts_past_expiry"
+        )
         # The key's expires_at is now + 5 min: the process 10 min ahead refuses it.
         self.expect(
             self.report.get("key_on_skewed_api") == 401, "skewed_process_accepts_expired_key"
@@ -3920,7 +3936,7 @@ class ApiClockSkew(Scenario):
         self.expect(
             self.report.get("key_on_other_api") == 200, "unskewed_process_refuses_valid_key"
         )
-        for name in ("url_minted_ahead_checked_behind", "url_minted_behind_checked_ahead"):
+        for name in ("url_checked_ahead", "url_minted_ahead"):
             # Ten minutes of skew stay inside the 1 h URL lifetime both ways.
             self.expect(self.report.get(name, {}).get("check_status") == 200, f"{name}_refused")
 
