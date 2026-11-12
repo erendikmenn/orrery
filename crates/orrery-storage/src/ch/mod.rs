@@ -988,14 +988,15 @@ fn base_client(config: &ClickHouseConfig) -> Client {
         )
 }
 
-/// The ClickHouse exceptions worth a retry, overload and timeouts on the
-/// server, by code and name.
-const RETRYABLE_EXCEPTIONS: [(u32, &str); 6] = [
+/// The ClickHouse exceptions worth a retry, overload, timeouts and a full
+/// disk on the server, by code and name.
+const RETRYABLE_EXCEPTIONS: [(u32, &str); 7] = [
     (159, "TIMEOUT_EXCEEDED"),
     (202, "TOO_MANY_SIMULTANEOUS_QUERIES"),
     (209, "SOCKET_TIMEOUT"),
     (210, "NETWORK_ERROR"),
     (241, "MEMORY_LIMIT_EXCEEDED"),
+    (243, "NOT_ENOUGH_SPACE"),
     (252, "TOO_MANY_PARTS"),
 ];
 
@@ -1097,6 +1098,25 @@ mod tests {
         assert_eq!(exception_code("garbage"), (None, None));
         assert_eq!(exception_code("Code: 1. no name"), (Some(1), None));
         assert!(classify(&clickhouse::error::Error::TimedOut).is_retryable());
+    }
+
+    /// A full ClickHouse disk refuses inserts with `NOT_ENOUGH_SPACE`: a store
+    /// that is unavailable until space returns (503), never an internal
+    /// error (chaos scenario C-CH-05 saw 148 answers 500).
+    #[test]
+    fn a_full_disk_is_unavailable_not_internal() {
+        let full = "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space. \
+                    (NOT_ENOUGH_SPACE) (version 26.8.36.1 (official build))";
+        let err = classify(&clickhouse::error::Error::BadResponse(full.to_owned()));
+        assert!(err.is_retryable());
+        assert_eq!(
+            orrery_core::error::HasErrorCode::error_code(&err),
+            orrery_core::error::ErrorCode::Unavailable
+        );
+        assert_eq!(
+            err.to_string(),
+            "storage unavailable: ClickHouse error 243 (NOT_ENOUGH_SPACE)"
+        );
     }
 
     /// A store that takes the query and then says nothing ends the
