@@ -71,6 +71,9 @@ struct Inner {
     feedback: FeedbackWriter,
     queue: JobQueue,
     byok: Byok,
+    /// The cached blob-root write probe of `/readyz`, in the roles that
+    /// acknowledge writes (ingest set: `all`, `ingest`); K2.
+    write_probe: Option<crate::health::WriteProbe>,
 }
 
 /// What BYOK credentials and the LLM proxy need (`all` and `api` roles):
@@ -127,8 +130,13 @@ impl AppState {
                 max_ahead: reads.max_start_ahead,
             },
         );
+        let write_probe = parts
+            .ingest
+            .is_some()
+            .then(|| crate::health::WriteProbe::new(crate::health::WRITE_PROBE_INTERVAL));
         Self {
             inner: Arc::new(Inner {
+                write_probe,
                 feedback,
                 queue: JobQueue::new(parts.meta.pool().clone(), QueueConfig::default()),
                 byok: Byok::default(),
@@ -157,6 +165,27 @@ impl AppState {
             tracing::error!("BYOK settings were given to a state that is already shared");
         }
         self
+    }
+
+    /// The same state with `/readyz`'s blob-root write probe refreshed at
+    /// most every `interval` (tests; call it right after
+    /// [`AppState::new`]). Only a state with a probe has one to tune.
+    #[must_use]
+    pub fn with_write_probe_interval(mut self, interval: std::time::Duration) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            if inner.write_probe.is_some() {
+                inner.write_probe = Some(crate::health::WriteProbe::new(interval));
+            }
+        } else {
+            tracing::error!("a probe interval was given to a state that is already shared");
+        }
+        self
+    }
+
+    /// `/readyz`'s blob-root write probe: set in the roles that
+    /// acknowledge writes.
+    pub(crate) fn write_probe(&self) -> Option<&crate::health::WriteProbe> {
+        self.inner.write_probe.as_ref()
     }
 
     /// BYOK credentials and the LLM proxy's parts.

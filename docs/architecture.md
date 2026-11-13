@@ -2008,7 +2008,12 @@ plus blob lifecycle rules).
   dependency) and `/readyz` (readiness: checks the trace store, Postgres and
   the blob store concurrently, two seconds each, and answers 200 or 503 with
   `{"status", "checks": {"trace_store", "postgres", "blob_store"}}`, each
-  `ok` or `unavailable`, never an error message).
+  `ok` or `unavailable`, never an error message). The roles that acknowledge
+  writes (`all`, `ingest`) add `blob_store_writable`: a probe write of
+  `health/write-probe`, whose result stands for three seconds, so readiness
+  never writes per request and a blob root that stops taking writes (a
+  read-only file system, a revoked bucket policy) makes the process unready
+  within that time; `api` and `worker` only read the store, as before.
 - **Evaluator cost visibility:** because evaluator executions are traced, the
   cost of evaluation shows up in orrery itself.
 

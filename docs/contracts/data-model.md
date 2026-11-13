@@ -952,7 +952,7 @@ archive.
 | Replay payload field | `replays/{replay_id}/payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` (a replay into fresh tables writes its offloaded payloads here, never over a key the live tables point to) |
 | Tombstone | `tombstones/v1/{workspace_id}/{kind}-{uuid}.json` ([8.4](#84-raw-event-archive)) |
 | Erasure marker | `erasures/v1/{workspace_id}.json` (`{"workspace_id", "erased_at"}`, outside the workspace's prefixes) |
-| Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
+| Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store; `health/write-probe`, which `/readyz` of the roles that acknowledge writes (`all`, `ingest`) overwrites at most every three seconds to check that the store takes a write (tested: `crates/orrery-api/tests/readiness_writes.rs`) |
 
 ### 8.4 Raw event archive
 

@@ -71,11 +71,14 @@ sites = [
 id = "crates/orrery-api/src/health.rs"
 file = "crates/orrery-api/src/health.rs"
 criterion_ids = ["OPS-002", "OPS-003"]
-controls = "Each concurrent readiness check is bounded by a fixed two-second timer."
-test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. CHECK_TIMEOUT is fixed; a hanging dependency exercises it."
+controls = "Each concurrent readiness check is bounded by a fixed two-second timer. The writing roles' blob-root write probe result stands for WRITE_PROBE_INTERVAL (three seconds) of std monotonic time (K2)."
+test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. CHECK_TIMEOUT is fixed; a hanging dependency exercises it. AppState::with_write_probe_interval shortens or lengthens the probe interval (readiness_writes.rs)."
 sites = [
-  { function = "<module>", line = 23, code = "pub const CHECK_TIMEOUT: Duration = Duration::from_secs(2);" },
-  { function = "check", line = 34, code = "match tokio::time::timeout(CHECK_TIMEOUT, check).await {" },
+  { function = "<module>", line = 27, code = "pub const CHECK_TIMEOUT: Duration = Duration::from_secs(2);" },
+  { function = "<module>", line = 30, code = "pub const WRITE_PROBE_INTERVAL: Duration = Duration::from_secs(3);" },
+  { function = "writable", line = 54, code = "&& at.elapsed() < self.interval" },
+  { function = "writable", line = 59, code = "*last = Some((std::time::Instant::now(), ok));" },
+  { function = "check", line = 73, code = "match tokio::time::timeout(CHECK_TIMEOUT, check).await {" },
 ]
 
 [[source]]
@@ -148,8 +151,8 @@ sites = [
   { function = "default", line = 44, code = "read_buffer_wait: Duration::from_secs(5)," },
   { function = "default", line = 45, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
   { function = "default", line = 46, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
-  { function = "new", line = 126, code = "max_age: reads.max_start_age," },
-  { function = "new", line = 127, code = "max_ahead: reads.max_start_ahead," },
+  { function = "new", line = 129, code = "max_age: reads.max_start_age," },
+  { function = "new", line = 130, code = "max_ahead: reads.max_start_ahead," },
 ]
 
 [[source]]
@@ -332,11 +335,11 @@ criterion_ids = ["OFF-011", "OPS-010"]
 controls = "S3 retry budget 30 s, 50 ms initial / 2 s maximum backoff, five retries; blob operation latency."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. s3_retry constants are fixed; operation metrics use std Instant and are not virtualized."
 sites = [
-  { function = "s3_retry", line = 32, code = "init_backoff: Duration::from_millis(50)," },
-  { function = "s3_retry", line = 33, code = "max_backoff: Duration::from_secs(2)," },
-  { function = "s3_retry", line = 37, code = "retry_timeout: Duration::from_secs(30)," },
-  { function = "observed", line = 260, code = "let started = std::time::Instant::now();" },
-  { function = "observed", line = 266, code = "metrics().blob_operation(operation, outcome, started.elapsed());" },
+  { function = "s3_retry", line = 35, code = "init_backoff: Duration::from_millis(50)," },
+  { function = "s3_retry", line = 36, code = "max_backoff: Duration::from_secs(2)," },
+  { function = "s3_retry", line = 40, code = "retry_timeout: Duration::from_secs(30)," },
+  { function = "observed", line = 278, code = "let started = std::time::Instant::now();" },
+  { function = "observed", line = 284, code = "metrics().blob_operation(operation, outcome, started.elapsed());" },
 ]
 
 [[source]]

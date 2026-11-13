@@ -172,7 +172,9 @@ inventory review. The recorded sites include SQL timestamp defaults, queue lease
 scheduler fresh/settle scans, experiment status thresholds, ingest deferral,
 network deadlines, shutdown, and worker CPU/wall limits. Each source names its
 functions, affected criteria and current test controls. `just registry` checks
-the anchors against the checkout and exports them in the matrix. This is an
+the anchors against the checkout and exports them in the matrix. Decision K2 adds three
+anchors in `orrery-api`'s `health.rs`: the blob-root write probe's interval and its
+monotonic-clock check. This is an
 implementation inventory, not a new clock abstraction or a coverage claim.
 
 Notable controls already available are `SeqClock::with_time_source`, explicit
@@ -184,10 +186,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,715** runner-discovered cases in
-the root test suites: 1,635 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,718** runner-discovered cases in
+the root test suites: 1,638 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,808 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,811 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -398,6 +400,10 @@ Decision K1 (chaos C-S3-04, a corrupt blob answers 502 `blob_corrupt`) adds five
 unmapped Rust cases: the code's status, the blob error's code, a checked attachment
 read that refuses another size and never ends a wrong value, and two against real
 stores (a corrupt offloaded payload on both read surfaces, a corrupt attachment).
+Decision K2 (chaos C-S3-08, `/readyz` of the writing roles probes the blob root) adds
+three unmapped Rust cases: the probe write on a read-only root, and against real
+stores a read-only root that makes a writing role unready until it is writable again
+and twenty polls inside the interval that write the probe once.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
