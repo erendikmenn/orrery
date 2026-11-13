@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,710** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,748** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,087 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,803 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,836 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -394,6 +394,14 @@ judge string or a result that cannot travel as JSON, mapped to EVL-012 and EVL-0
 one unmapped case in which an evaluator error carries no lone surrogate; RT-06
 (CWE-526) one, no process outside the evaluator lends it its environment, and RT-07
 (CWE-770) one, a fork burst stops at the task limit, both mapped to WRK-024.
+The network isolation of code evaluators (decision K8, ADR 0043) adds 38 pytest
+cases: 34 in `python/worker`'s `test_sandbox_network.py` (16 ways out of the network,
+each refused with EACCES; what stays open; the weaker sandbox; a child that cannot
+isolate the network runs nothing, mapped to WRK-024; refusal, policy, start-up probe
+and log; the setting, mapped to WRK-025), three in `test_evaluate_run.py` (the sandbox
+state in the evaluator run's metadata and a refusal as an error preview, mapped to
+EVL-012 and EVL-013) and one end-to-end case against the supervised worker; the rest
+are unmapped, since no criterion covers network isolation.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

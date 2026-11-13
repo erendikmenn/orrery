@@ -31,6 +31,15 @@ def _int(env: Mapping[str, str], name: str, default: int, low: int, high: int) -
     return value
 
 
+def _bool(env: Mapping[str, str], name: str) -> bool:
+    text = (env.get(name) or "").strip().lower()
+    if text in ("", "0", "false", "no"):
+        return False
+    if text in ("1", "true", "yes"):
+        return True
+    raise SettingsError(f"{name} must be true or false")
+
+
 def _default_worker_id() -> str:
     host = "".join(c if c.isalnum() or c in "._-" else "-" for c in socket.gethostname())
     return f"{host[:96] or 'worker'}-{os.getpid()}"
@@ -63,6 +72,9 @@ class Settings:
     """The timeout of one call through the LLM proxy."""
     log_format: str = "text"
     """``text`` or ``json``."""
+    allow_weak_code_sandbox: bool = False
+    """Whether code evaluators run where the kernel cannot isolate their
+    network (ADR 0043); refused there otherwise."""
 
     @property
     def api(self) -> str:
@@ -112,4 +124,5 @@ class Settings:
             http_timeout_seconds=_int(env, "ORRERY_WORKER_HTTP_TIMEOUT_SECONDS", 30, 1, 300),
             llm_timeout_seconds=_int(env, "ORRERY_WORKER_LLM_TIMEOUT_SECONDS", 150, 1, 900),
             log_format=log_format,
+            allow_weak_code_sandbox=_bool(env, "ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX"),
         )

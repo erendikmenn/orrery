@@ -20,10 +20,23 @@ JSON on stdin; the result comes back as JSON on stdout, at most
 :data:`MAX_OUTPUT_BYTES` (the source's own prints go to stderr, of which
 the last :data:`MAX_STDERR_BYTES` are kept for the error message).
 
+Network (ADR 0043): where the kernel offers Landlock ABI 4 (Linux 6.7 and
+later) on an architecture the filter below knows, the same domain refuses
+the child every TCP ``connect`` and ``bind``, and a seccomp filter closes
+what those rules leave open: sockets other than netlink, TCP and UDP
+(MPTCP, SCTP, SMC, Unix sockets, which reach services such as Docker's,
+and the rest; ``socketpair`` stays), TCP Fast Open (``MSG_FASTOPEN``,
+which connects without ``connect``), ``listen`` (whose automatic bind
+would accept connections) and io_uring (which would make sockets past the
+filter). A child that cannot enter all of it runs no source. Where the
+kernel lacks it, the worker refuses code evaluators
+(:func:`configure`) unless ``ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX``
+allows the weaker sandbox, which leaves the network open.
+
 This prevents accidents (credential leaks through the environment,
-runaway loops, memory blowups, fork bombs), not attacks: it is not a security
-boundary (network access and the file system stay reachable, and the
-source can signal the worker's process tree).
+runaway loops, memory blowups, fork bombs, TCP connections), not attacks:
+it is not a security boundary (UDP and the file system stay reachable,
+and the source can signal the worker's process tree).
 """
 
 from __future__ import annotations
@@ -35,6 +48,8 @@ import os
 import signal
 import sys
 import tempfile
+from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from orrery_worker.evaluators.results import EvaluatorError, cut
@@ -52,6 +67,35 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TASKS = 128
 #: Seconds the wall clock allows beyond the CPU limit (start-up, I/O).
 WALL_SLACK_SECONDS = 2.0
+#: The Landlock ABI whose rules cover TCP connect and bind (Linux 6.7).
+LANDLOCK_NETWORK_ABI = 4
+#: The setting that lets a worker whose kernel cannot isolate the network
+#: run code evaluators anyway.
+ALLOW_WEAK_SETTING = "ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX"
+#: The seccomp filter's audit architecture and system call numbers, by
+#: machine: socket, listen, sendto, sendmsg, sendmmsg, io_uring_setup.
+SECCOMP_ARCHES: dict[str, dict[str, int]] = {
+    "x86_64": {
+        "arch": 0xC000003E,
+        "socket": 41,
+        "listen": 50,
+        "sendto": 44,
+        "sendmsg": 46,
+        "sendmmsg": 307,
+        "io_uring_setup": 425,
+        "x32": 1,
+    },
+    "aarch64": {
+        "arch": 0xC00000B7,
+        "socket": 198,
+        "listen": 201,
+        "sendto": 206,
+        "sendmsg": 211,
+        "sendmmsg": 269,
+        "io_uring_setup": 425,
+        "x32": 0,
+    },
+}
 
 # Runs in the child. It sets its limits first, then reads its input, then
 # runs the source with print() going to stderr, and writes one JSON object
@@ -68,32 +112,136 @@ def _limit(name, value):
     except (ValueError, OSError):
         pass
 
-def _scope():
+def _seccomp(libc, ctypes, calls):
+    # A filter for what Landlock's TCP rules leave open: sockets other than
+    # netlink, TCP and UDP (MPTCP and SCTP connect past the rules; a Unix
+    # socket reaches local services that connect for it, such as Docker's;
+    # socketpair stays), TCP Fast Open (sendto/sendmsg with MSG_FASTOPEN
+    # connects without connect), listen (its automatic bind accepts
+    # connections) and io_uring (it makes sockets the filter never sees). A
+    # system call of another architecture ends the process. Refusals are
+    # EACCES, like Landlock's.
+    allow, deny, kill = 0x7FFF0000, 0x00050000 | 13, 0x80000000
+    load, equal, test, above, ret, mask = 0x20, 0x15, 0x45, 0x35, 0x06, 0x54
+    fastopen = 0x20000000
+    code, labels = [], {}
+
+    def op(kind, k=0, yes=None, no=None):
+        code.append([kind, yes, no, k])
+
+    def at(name):
+        labels[name] = len(code)
+
+    def arg(i):
+        return 16 + 8 * i  # the low half of argument i (little-endian)
+
+    op(load, 4)
+    op(equal, calls["arch"], None, "kill")
+    op(load, 0)
+    if calls["x32"]:
+        op(above, 0x40000000, "deny")
+    op(equal, calls["socket"], "socket")
+    op(equal, calls["listen"], "deny")
+    op(equal, calls["io_uring_setup"], "deny")
+    op(equal, calls["sendto"], "flags3")
+    op(equal, calls["sendmmsg"], "flags3")
+    op(equal, calls["sendmsg"], "flags2")
+    op(ret, allow)
+    at("flags3")
+    op(load, arg(3))
+    op(test, fastopen, "deny", "allow")
+    at("flags2")
+    op(load, arg(2))
+    op(test, fastopen, "deny", "allow")
+    at("socket")
+    op(load, arg(0))
+    op(equal, 16, "allow")  # AF_NETLINK
+    op(equal, 2, "inet")  # AF_INET
+    op(equal, 10, "inet")  # AF_INET6
+    op(ret, deny)
+    at("inet")
+    op(load, arg(1))
+    op(mask, 0xF)  # the type without SOCK_NONBLOCK and SOCK_CLOEXEC
+    op(equal, 1, "stream")
+    op(equal, 2, "datagram")
+    op(ret, deny)
+    at("stream")
+    op(load, arg(2))
+    op(equal, 0, "allow")
+    op(equal, 6, "allow", "deny")  # IPPROTO_TCP
+    at("datagram")
+    op(load, arg(2))
+    op(equal, 0, "allow")
+    op(equal, 17, "allow", "deny")  # IPPROTO_UDP
+    at("allow")
+    op(ret, allow)
+    at("deny")
+    op(ret, deny)
+    at("kill")
+    op(ret, kill)
+
+    class Instruction(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
+                    ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
+
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(Instruction))]
+
+    def jump(index, label):
+        return 0 if label is None else labels[label] - index - 1
+
+    rows = [Instruction(kind, jump(i, yes), jump(i, no), k)
+            for i, (kind, yes, no, k) in enumerate(code)]
+    table = (Instruction * len(rows))(*rows)
+    program = Program(len(rows), table)
+    word = ctypes.c_ulong
+    if libc.prctl(ctypes.c_int(22), word(2), ctypes.byref(program), word(0), word(0)) != 0:
+        return "the seccomp filter was refused (errno %d)" % ctypes.get_errno()
+    return None
+
+def _scope(network):
     # A Landlock domain of its own (Linux 5.13 and later): the kernel then
     # refuses this process and its children access to every process outside
     # the domain, so the environments, memory and descriptors of the worker,
     # orrery and the user's other processes are out of reach
     # (/proc/<pid>/environ, ptrace, process_vm_readv). The ruleset handles
-    # only making block devices, which needs CAP_MKNOD anyway, so file access
-    # is unchanged. Without Landlock this is a no-op.
+    # making block devices, which needs CAP_MKNOD anyway, so file access is
+    # unchanged, and, when the network is isolated, TCP bind and connect
+    # (ABI 4) with no rule allowing any port, plus the seccomp filter above.
+    # Without Landlock this is a no-op unless the network must be isolated;
+    # then it returns why it could not be, and the source does not run.
+    isolate = network is not None
     if not sys.platform.startswith("linux"):
-        return
+        return "Landlock is Linux's" if isolate else None
     try:
         import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
     except (ImportError, OSError):
-        return
+        return "libc does not load" if isolate else None
     word = ctypes.c_ulong
     libc.syscall.restype = ctypes.c_long
-    handled = ctypes.c_uint64(1 << 11)  # LANDLOCK_ACCESS_FS_MAKE_BLOCK
-    ruleset = libc.syscall(word(444), ctypes.byref(handled), word(8), word(0))
+    if isolate:
+        abi = libc.syscall(word(444), None, word(0), word(1))
+        if abi < network["abi"]:
+            return "this kernel's Landlock ABI is %d; TCP rules need %d" % (max(abi, 0),
+                                                                            network["abi"])
+
+    def failed(what):
+        return "%s failed (errno %d)" % (what, ctypes.get_errno()) if isolate else None
+
+    # LANDLOCK_ACCESS_FS_MAKE_BLOCK; LANDLOCK_ACCESS_NET_BIND_TCP | _CONNECT_TCP
+    handled = (ctypes.c_uint64 * 2)(1 << 11, 3)
+    ruleset = libc.syscall(word(444), handled, word(16 if isolate else 8), word(0))
     if ruleset < 0:
-        return
+        return failed("landlock_create_ruleset")
     try:
-        if libc.prctl(ctypes.c_int(38), word(1), word(0), word(0), word(0)) == 0:
-            libc.syscall(word(446), word(ruleset), word(0))
+        if libc.prctl(ctypes.c_int(38), word(1), word(0), word(0), word(0)) != 0:
+            return failed("no_new_privs")
+        if libc.syscall(word(446), word(ruleset), word(0)) != 0:
+            return failed("landlock_restrict_self")
     finally:
         os.close(ruleset)
+    return _seccomp(libc, ctypes, network) if isolate else None
 
 def _tasks():
     # The processes and threads of this real user, which RLIMIT_NPROC
@@ -131,7 +279,12 @@ def _main():
     tasks = _tasks()
     if tasks:
         _limit("RLIMIT_NPROC", tasks + limits["tasks"])
-    _scope()
+    unavailable = _scope(limits["network"])
+    if unavailable is not None:
+        sys.stdout.write(json.dumps({"ok": False, "type": "SandboxUnavailable",
+                                     "error": unavailable, "traceback": ""}))
+        sys.stdout.flush()
+        return
     data = json.loads(sys.stdin.buffer.read())
     out = sys.stdout
     sys.stdout = sys.stderr
@@ -157,6 +310,92 @@ def _main():
 
 _main()
 """
+
+
+def landlock_abi() -> int:
+    """This kernel's Landlock ABI (0 without Landlock or off Linux)."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+    except OSError:
+        return 0
+    libc.syscall.restype = ctypes.c_long
+    word = ctypes.c_ulong
+    # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
+    return max(0, int(libc.syscall(word(444), None, word(0), word(1))))
+
+
+@cache
+def network_gap() -> str | None:
+    """Why this host cannot isolate a code evaluator's network, or None
+    when it can (Landlock ABI 4 and a seccomp filter for its machine)."""
+    if not sys.platform.startswith("linux"):
+        return f"this worker runs on {sys.platform}, and the network isolation is Linux's"
+    machine = os.uname().machine
+    if machine not in SECCOMP_ARCHES:
+        return f"the network isolation's seccomp filter does not know {machine} machines"
+    abi = landlock_abi()
+    if abi < LANDLOCK_NETWORK_ABI:
+        offered = f"Landlock ABI {abi}" if abi else "no Landlock"
+        return (
+            f"this kernel offers {offered}; Landlock's TCP rules need ABI "
+            f"{LANDLOCK_NETWORK_ABI} (Linux 6.7 or later)"
+        )
+    return None
+
+
+@dataclass(frozen=True)
+class SandboxPolicy:
+    """How this worker runs code evaluators, decided once as it starts."""
+
+    isolate_network: bool
+    """Whether the child must enter the network isolation or run nothing."""
+    refusal: str | None = None
+    """Why code evaluators are refused here (None: they run)."""
+
+    @property
+    def state(self) -> str:
+        """``network-isolated``, ``weak`` (allowed without it) or
+        ``refused``."""
+        if self.refusal is not None:
+            return "refused"
+        return "network-isolated" if self.isolate_network else "weak"
+
+
+def policy_for(allow_weak: bool) -> SandboxPolicy:
+    """The policy on this host: network isolation where the kernel offers
+    it; elsewhere the weaker sandbox if ``allow_weak``, else refusal."""
+    gap = network_gap()
+    if gap is None:
+        return SandboxPolicy(isolate_network=True)
+    if allow_weak:
+        return SandboxPolicy(isolate_network=False)
+    return SandboxPolicy(
+        isolate_network=False,
+        refusal=(
+            f"Code evaluators are refused on this worker: {gap}, so a code evaluator "
+            f"could open TCP connections. Run the worker on such a kernel, or set "
+            f"{ALLOW_WEAK_SETTING}=true to run code evaluators without network isolation."
+        ),
+    )
+
+
+_configured: SandboxPolicy | None = None
+
+
+def configure(allow_weak: bool) -> SandboxPolicy:
+    """Decides this process's policy (the worker does as it starts)."""
+    global _configured
+    _configured = policy_for(allow_weak)
+    return _configured
+
+
+def current_policy() -> SandboxPolicy:
+    """The configured policy; isolation or refusal before :func:`configure`."""
+    return _configured if _configured is not None else policy_for(False)
 
 
 async def _read_capped(stream: asyncio.StreamReader, cap: int) -> tuple[bytes, bool]:
@@ -193,9 +432,14 @@ async def run_code(
     *,
     timeout_seconds: int,
     memory_mb: int,
+    policy: SandboxPolicy | None = None,
 ) -> Any:
     """``evaluate(run, example)`` of ``source``, run in a separate
-    process within the limits; its return value (parsed JSON)."""
+    process within the limits; its return value (parsed JSON). ``policy``
+    defaults to :func:`current_policy`; a refusal is an evaluator error."""
+    policy = policy or current_policy()
+    if policy.refusal is not None:
+        raise EvaluatorError("code evaluators are refused on this worker", policy.refusal)
     payload = json.dumps(
         {"source": source, "run": run, "example": example}, ensure_ascii=False
     ).encode()
@@ -210,6 +454,9 @@ async def run_code(
             "memory_bytes": memory_mb * 1024 * 1024,
             "file_bytes": MAX_FILE_BYTES,
             "tasks": MAX_TASKS,
+            "network": {**SECCOMP_ARCHES[os.uname().machine], "abi": LANDLOCK_NETWORK_ABI}
+            if policy.isolate_network
+            else None,
         }
     )
     with tempfile.TemporaryDirectory(prefix="orrery-eval-") as workdir:
@@ -300,5 +547,8 @@ async def run_code(
         )
         if kind == "MemoryError":
             public = "the code evaluator exceeded its memory limit"
+        if kind == "SandboxUnavailable":
+            public = "the code sandbox could not isolate the network"
+            trace = trace or f"The code sandbox could not isolate the network: {message}"
         raise EvaluatorError(public, cut(trace or f"{kind}: {message}", 6_000))
     return answer.get("result")
