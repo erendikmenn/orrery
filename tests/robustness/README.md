@@ -38,7 +38,8 @@ only to `soak` and `proxy-cut`, not named catalog entries.
 C-OR-02 builds the orrery image with `--features failpoints`
 (`orrery_core::failpoint`), arms one point at a time in a container's
 `/tmp/orrery-failpoints`, pauses the load generator while it is armed, and checks
-each point's own outcome after the restart; the provider point is not run.
+each point's own outcome after the restart; the provider point calls the D10 stub
+through the LLM proxy with a leased judge job's key.
 
 C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 20-second pause was a different smoke. C-CH-02 pauses it for 45 seconds. The
