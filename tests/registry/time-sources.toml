@@ -905,11 +905,14 @@ sites = [
 id = "crates/orrery-meta/src/lib.rs"
 file = "crates/orrery-meta/src/lib.rs"
 criterion_ids = ["CFG-009"]
-controls = "Postgres pool acquisition deadline."
-test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer."
+controls = "Postgres pool acquisition deadline; the schema migration lock's connect and request deadline (the same acquire_timeout) and its 200 ms retry while another process holds the lock."
+test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer and tokio::time::timeout. The lock's poll interval is a fixed constant; tests hold the lock on another session to make a process wait."
 sites = [
   { function = "<module>", line = 143, code = "pub acquire_timeout: Duration," },
   { function = "connect", line = 155, code = ".acquire_timeout(config.acquire_timeout)" },
+  { function = "lock_schema", line = 193, code = "let deadline = config.acquire_timeout;" },
+  { function = "lock_schema", line = 216, code = "tokio::time::sleep(SCHEMA_LOCK_POLL).await;" },
+  { function = "within", line = 226, code = "match tokio::time::timeout(deadline, request).await {" },
 ]
 
 [[source]]
@@ -1176,14 +1179,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 184, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 185, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 187, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 218, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 242, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 247, code = "stop_timeout," },
-  { function = "stopped", line = 317, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 442, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 200, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 201, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 203, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 234, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 258, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 263, code = "stop_timeout," },
+  { function = "stopped", line = 333, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 458, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]

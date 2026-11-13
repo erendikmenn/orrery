@@ -3,3 +3,17 @@ previous_commit = "82c9724"
 previous_image = "orrery-campaign-backend:82c9724"
 current_revision = "worktree recorded by each manifest source_sha256"
 rolling_migrations = "Run the current migrator once; start N-1 ingest with --migrate false."
+
+# The binary drills (scripts/drills.sh, python/tools/drills) build each N-1 from an
+# earlier main commit with git archive into target/compat/<sha>. Each one's schema
+# differs from this tree's; a later main commit with this tree's schema is no N-1.
+[drills]
+previous = [
+  # main before the merge of the decisions campaign: Postgres 1-24 and the rule-tie
+  # migration as 25 (renumbered 37 by 5f27573e); ClickHouse 1-10.
+  "1dc63e75",
+  # main before the merge of the real-traffic and security campaign: Postgres 1-24.
+  "ee548559",
+  # the pinned image's commit: Postgres 1-9, ClickHouse 1-9 (before runs_changed_in).
+  "82c97241",
+]

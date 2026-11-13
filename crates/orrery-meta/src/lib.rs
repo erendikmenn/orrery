@@ -158,11 +158,139 @@ pub async fn connect(config: &PostgresConfig) -> Result<PgPool, MetaError> {
     Ok(pool)
 }
 
+/// The session-level advisory lock that lets one process of a deployment
+/// migrate its stores at a time. ClickHouse has neither transactions nor
+/// locks, so processes that started together each applied and recorded its
+/// migrations (AC CFG-019); sqlx's own lock covers only the Postgres sequence.
+const SCHEMA_LOCK: i64 = 0x6f72_7265_7279_0001;
+
+/// A Postgres session holding the schema migration lock. Releasing it, or
+/// dropping it (the session closes), lets the next process migrate.
+#[derive(Debug)]
+pub struct SchemaLock(sqlx::PgConnection);
+
+/// How often a process that waits for the schema migration lock asks again.
+const SCHEMA_LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// How often a process that waits for the schema migration lock says so.
+const SCHEMA_LOCK_LOG_EVERY: Duration = Duration::from_secs(10);
+
+/// Waits for the schema migration lock of the deployment `config` names,
+/// on a session of its own (no pool connection is held).
+///
+/// Startup fails fast when Postgres does not answer (AC CFG-009): opening
+/// the session and every request on it get `config.acquire_timeout`, the
+/// deadline a pool connection has. While another process holds the lock,
+/// that is, while it migrates, this one keeps asking, and logs that it waits.
+pub async fn lock_schema(config: &PostgresConfig) -> Result<SchemaLock, MetaError> {
+    use sqlx::Connection as _;
+
+    let url = config.url.expose();
+    if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+        return Err(MetaError::InvalidUrl);
+    }
+    let options = PgConnectOptions::from_str(url).map_err(|_| MetaError::InvalidUrl)?;
+    let deadline = config.acquire_timeout;
+    let mut session = within(deadline, sqlx::PgConnection::connect_with(&options)).await?;
+    let started = tokio::time::Instant::now();
+    let mut next_log = started + SCHEMA_LOCK_LOG_EVERY;
+    loop {
+        let locked: bool = within(
+            deadline,
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(SCHEMA_LOCK)
+                .fetch_one(&mut session),
+        )
+        .await?;
+        if locked {
+            return Ok(SchemaLock(session));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= next_log {
+            tracing::info!(
+                waited_secs = now.duration_since(started).as_secs(),
+                "waiting for another process to finish migrating this deployment's stores"
+            );
+            next_log = now + SCHEMA_LOCK_LOG_EVERY;
+        }
+        tokio::time::sleep(SCHEMA_LOCK_POLL).await;
+    }
+}
+
+/// `request`'s result, or [`MetaError::Unavailable`] when Postgres has not
+/// answered it within `deadline`.
+async fn within<T>(
+    deadline: Duration,
+    request: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, MetaError> {
+    match tokio::time::timeout(deadline, request).await {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(MetaError::Unavailable(sqlx::Error::Io(
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("Postgres did not answer within {deadline:?}"),
+            ),
+        ))),
+    }
+}
+
+impl SchemaLock {
+    /// Releases the lock by closing its session; `deadline` bounds the
+    /// goodbye to a Postgres that stopped answering (its session ends with
+    /// the connection either way).
+    pub async fn release(self, deadline: Duration) -> Result<(), MetaError> {
+        use sqlx::Connection as _;
+
+        within(deadline, self.0.close()).await
+    }
+}
+
+/// Migrations a database may record under an earlier version: `(recorded,
+/// current)`. The merge of the decisions campaign (5f27573e) moved main's
+/// migration 25, which scans a rule's ties again, to 37, behind the
+/// campaign's own 25 to 36. A database that main migrated from 2c71629e to
+/// 1dc63e75 records it as 25, and sqlx refuses that as an edited migration.
+pub const RENUMBERED_MIGRATIONS: &[(i64, i64)] = &[(25, 37)];
+
 /// Applies every pending migration of [`MIGRATOR`]. Concurrent callers are
 /// serialized by sqlx's advisory lock, so every process of a deployment
 /// may call it at startup.
+///
+/// A migration recorded under the version it had before a renumbering
+/// ([`RENUMBERED_MIGRATIONS`]) is first moved to its current version, but
+/// only when its recorded checksum is that of the current migration: then
+/// it is the same SQL, already applied, and the versions it was moved behind
+/// are applied after it.
 pub async fn migrate(pool: &PgPool) -> Result<(), MetaError> {
+    adopt_renumbered_migrations(pool).await?;
     MIGRATOR.run(pool).await?;
+    Ok(())
+}
+
+async fn adopt_renumbered_migrations(pool: &PgPool) -> Result<(), MetaError> {
+    let recorded: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if !recorded {
+        return Ok(());
+    }
+    for &(old, new) in RENUMBERED_MIGRATIONS {
+        let Some(migration) = MIGRATOR.iter().find(|m| m.version == new) else {
+            continue;
+        };
+        // A concurrent caller's update makes this one match no row.
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET version = $2, description = $3 \
+             WHERE version = $1 AND checksum = $4 \
+               AND NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $2)",
+        )
+        .bind(old)
+        .bind(new)
+        .bind(migration.description.as_ref())
+        .bind(migration.checksum.as_ref())
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 

@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,654** runner-discovered cases in
-the root test suites: 1,609 Rust, 5,015 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,671** runner-discovered cases in
+the root test suites: 1,616 Rust, 5,025 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,885 tests and retains 4,769 with empty mappings. The UI's browser
+body review maps 3,892 tests and retains 4,779 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -343,6 +343,22 @@ resolves to the project that had it at the time, and a replay puts a run sent un
 renamed project's old name back into that project; the fresh-database migration case now
 names the new table. Its rename trigger adds two time source anchors (`now()` when a name
 is taken away and the new one given).
+The compat lane's upgrade fix adds three Postgres cases: a database that records the
+rule-tie migration under its number before the renumbering upgrades to the fresh
+schema (CFG-011, CFG-012), other SQL under that number is still refused (CFG-011),
+and concurrent upgrades record each version once (CFG-011).
+Its first-start fix adds one: processes that migrate empty stores together record
+each ClickHouse and Postgres migration once (CFG-019, CFG-011).
+The review of that fix adds three: the schema lock and startup migration give up
+within the Postgres deadline when Postgres does not answer (CFG-009, two cases),
+and a second migrator waits for a held lock past that deadline (CFG-019).
+Its upgrade and restore drills (`scripts/drills.sh`) add nine unmapped unit cases of
+their comparison rules and guards, and the compat matrix (`scripts/compat.sh`) one of
+its cell expansion and xfail rules; their runs are evidence, not cases, and the
+compat suites under `python/compat` and `js/compat` run in each cell's own install.
+The merge of the compat lane after migration 0038 changes two `orrery-meta` unit cases'
+records only: they keep the compat side's lines and take the merged file's hash, whose
+embedded-order case lists 38; their assertions are unchanged.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
