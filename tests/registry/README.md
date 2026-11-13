@@ -386,6 +386,14 @@ case (unmapped) and against real stores (mapped to WRK-009).
 The red-team rounds also add the UI's stored-XSS corpus (X21, CWE-79), one Node case
 of `just ui-e2e`: payloads stored as trace, feedback, dataset, judge and setting content
 stay inert on every screen that shows them.
+Their fixes of the code evaluator and its results add 15 pytest cases in `python/worker`:
+RT-03 (CWE-674) four, a judge's answer or a sandbox result nested past the parser's
+depth, two mapped to EVL-012 and two to WRK-024; RT-04 (CWE-681) three, a judge number
+or a score too large for a float, mapped to EVL-012 and EVL-011; RT-05 (CWE-20) six, a
+judge string or a result that cannot travel as JSON, mapped to EVL-012 and EVL-011, and
+one unmapped case in which an evaluator error carries no lone surrogate; RT-06
+(CWE-526) one, no process outside the evaluator lends it its environment, and RT-07
+(CWE-770) one, a fork burst stops at the task limit, both mapped to WRK-024.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
