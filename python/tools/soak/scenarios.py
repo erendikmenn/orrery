@@ -1240,6 +1240,9 @@ class PayloadIntegrity(ProxyFault):
             authenticated=True,
             timeout=40,
         )
+        if status != 200:
+            with contextlib.suppress(ValueError, AttributeError, TypeError):
+                self.last_error_code = json.loads(body)["error"]["code"]
         return status, (json.loads(body) if status == 200 else None)
 
     def apply(self) -> None:
@@ -1302,13 +1305,17 @@ class PayloadIntegrity(ProxyFault):
             "payload_unreadable_after_fault",
         )
         flipped = self.flip_one_payload()
+        self.last_error_code = None
         status, data = self.read_payload(flipped)
         self.report["flipped_payload_read_status"] = status
+        self.report["flipped_payload_error_code"] = self.last_error_code
         # A blob that fails its size/BLAKE3 check is refused, never served, and RB's
-        # "clear 5xx" is held to X8, which never allows a 500. orrery answers 500 (an
-        # integrity failure is an internal error); until the coordinator decides that
-        # contract gap (D18), this check fails rather than accept the 500.
-        self.expect(status in (502, 503, 504) and data is None, "corrupt_blob_not_refused")
+        # "clear 5xx" is held to X8, which never allows a 500. Decision K1 makes it
+        # exactly 502 with the stable code blob_corrupt (data model 8.2).
+        self.expect(
+            status == 502 and data is None and self.last_error_code == "blob_corrupt",
+            "corrupt_blob_not_refused",
+        )
 
 
 # Deterministic job-output ids (data-model 3.2): uuid5(namespace, "<idempotency key>/<key>").
@@ -3619,9 +3626,8 @@ class FileRootReadOnly(FileBlobs):
             str(x): self.ready.count(x) for x in set(self.ready)
         }
         self.expect(503 in during, "read_only_blob_root_not_signalled")
-        # RB expects /readyz unavailable here. The contract's readiness check only reads
-        # the store; until the coordinator decides that gap (D18), this check fails
-        # rather than drop RB's expectation.
+        # RB expects /readyz unavailable here; decision K2 makes the writing roles'
+        # readiness probe the blob root with a cached write (architecture 15).
         self.expect(503 in self.ready, "readyz_not_unavailable_on_read_only_root")
 
 
