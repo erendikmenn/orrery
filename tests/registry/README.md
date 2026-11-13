@@ -402,6 +402,9 @@ and log; the setting, mapped to WRK-025), three in `test_evaluate_run.py` (the s
 state in the evaluator run's metadata and a refusal as an error preview, mapped to
 EVL-012 and EVL-013) and one end-to-end case against the supervised worker; the rest
 are unmapped, since no criterion covers network isolation.
+The red-team lane (`scripts/security.sh redteam`, `python/security/redteam`) is a
+driver, not a runner-discovered suite: its modules hold no `test_*` cases, so it adds
+no records, and its rounds' evidence lives outside the repository.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

@@ -61,6 +61,8 @@ NOT_A_PORT = {
     "python/oracle/live/src/orrery_oracle_live/machine.py": {35000},
     "python/oracle/src/orrery_oracle/model/rollup.py": {50000},
     "python/oracle/tests/unit/test_offload.py": {65535},
+    "python/security/redteam/content.py": {50000},
+    "python/security/redteam/sandbox.py": {50000},
     "python/security/test_scenarios.py": {60000},
     "python/tools/soak/run.py": {45000},
     "python/tools/tests/test_lab_budget.py": {50000},

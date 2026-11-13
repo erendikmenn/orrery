@@ -16,6 +16,7 @@ the campaign; shared CI timing is not treated as evidence.
 | `just security zap` | Pinned ZAP baseline and reviewed allowlist, with separate strict expected findings |
 | `just security limits` | Default-size and lowered LIM boundary probes, real-store Rust regressions and full wall-clock deadlines |
 | `just security nightly` | Ordinary gate, heavy limits, tiny real-provider sample and ZAP; timing remains separate |
+| `just security redteam` | One red-team round: at least 50 attack probes on each of ten attacker surfaces, every candidate rerun three times; exit 0 only for a dry round |
 
 Extra arguments go to pytest, for example `just security live -k lim011 -rx`.
 The Rust credential regressions still run in the ordinary live lane. Plain
@@ -46,6 +47,42 @@ Runtime logs, blob files and scanner reports live under
 `target/security/run-<uuid>/`, never in Git. CI writes a JUnit report to
 `target/security/junit.xml`. The fixture always terminates the processes it
 started; the scanner additionally removes its named container on exit.
+
+## Red-team lane
+
+`scripts/security.sh redteam [--round N] [--seed S] [--out DIR] [--surface NAME ...]`
+runs one round of [python/security/redteam](../python/security/redteam) against the
+lane's disposable stores and three orrery processes: the two of the live lane's fixture
+(local and API-key auth) and, for the code sandbox, a third that supervises the real
+Python worker. The ten surfaces are `anonymous`, `other-tenant`, `revoked-expired`,
+`job-key`, `worker-token`, `malicious-content`, `judge`, `malicious-provider`,
+`hostile-ingest` and `code-sandbox`; the seed (default: the round's number) samples
+the generated probes. Each surface needs at least 50 probes (critique X14). A probe
+that makes a claim is rerun three times; a round is dry when no probe makes a claim,
+no server logs an error or exits and the fake provider's canary listener is never
+reached, and only a dry round exits 0. `DIR` (default
+`target/security/redteam/round-N`) receives `summary.json` (counts, candidates with
+their reruns, what the code sandbox measured), `probes.jsonl` (one line per request:
+status, latency, body hash, never a credential) and the servers' logs.
+
+The `code-sandbox` surface runs every probe as a dry run of an unsaved code evaluator.
+Its oracles include the network isolation of
+[ADR 0043](../docs/adr/0043-network-isolation-for-code-evaluators.md): TCP to every
+listener of the round (orrery's three processes and gRPC, Postgres, ClickHouse, the
+S3 store, a listener of the driver), to an outside and to the instance metadata
+address, MPTCP, SCTP, TCP Fast Open, `bind`, `listen`, SMC, Unix sockets (the
+driver's, an abstract one and Docker's) and io_uring must each fail with EACCES, and
+the driver's listeners must accept nothing. What the ADR leaves open (UDP, socket
+pairs, netlink, signals, files) is measured, not judged.
+
+The round's own listeners sit at fixed offsets from the first port of its project's
+lane in [deploy/ports.toml](../deploy/ports.toml): the sandbox's orrery at +540 and
++541, the fake provider at +700 and its canary at +760, the driver's TCP listener on
+127.0.0.3 at +780 and its UDP port at +800, each plus the round's number modulo 20.
+The fixture's servers take offset +30. Provider and cloud credentials are removed
+from the round's environment, and no request goes to the instance metadata service
+from outside the sandbox: the provider probes that name it are refused by orrery's
+egress policy before a connection.
 
 ## Suite contracts and decisions
 
