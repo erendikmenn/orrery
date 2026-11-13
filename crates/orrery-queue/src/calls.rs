@@ -7,6 +7,13 @@
 //! [`QueueError::RateLimited`] until the buckets refill);
 //! [`JobQueue::finish_call`] corrects the token buckets with what the
 //! provider reported and adds it to the job's usage.
+//!
+//! The lease's reservation stays the lease's (`lease_reserved`) until its
+//! call settles: when the proxy dies between the provider's answer and the
+//! settlement (failpoint `proxy.provider_answered_before_settle`), the
+//! correction is lost but the lease's end returns the reservation, as for a
+//! lease that made no call. A settlement that comes after the lease ended
+//! (the reservation already returned) debits what the call used instead.
 
 use orrery_core::job::RateUnit;
 use orrery_core::metrics::metrics;
@@ -46,11 +53,10 @@ async fn reserve_call(
         return Err(QueueError::LeaseLost);
     }
     let units = u32::try_from(row.estimated_units).unwrap_or(0);
+    let lease = row.lease_reserved.then_some(access.attempt);
     if row.lease_reserved {
-        sqlx::query("UPDATE jobs SET lease_reserved = false WHERE id = $1")
-            .bind(access.job_id.as_uuid())
-            .execute(&mut *conn)
-            .await?;
+        // The lease's own reservation: it stays the lease's until the call
+        // settles (finish_call), so a lease that ends first returns it.
     } else if !row.rate_limit_keys.is_empty() {
         let mut locked = buckets::lock(&mut *conn, &row.rate_limit_keys).await?;
         if !locked.is_empty() {
@@ -71,6 +77,7 @@ async fn reserve_call(
         job_id: access.job_id,
         tokens: units,
         keys: row.rate_limit_keys,
+        lease,
     })
 }
 
@@ -122,21 +129,40 @@ impl JobQueue {
         };
         let mut tx = self.pool().begin().await?;
         // Completion, cancellation and the reaper also acquire the job
-        // before its buckets. Settlement must use that same order.
-        sqlx::query("SELECT id FROM jobs WHERE id = $1 FOR UPDATE")
-            .bind(reservation.job_id.as_uuid())
-            .execute(&mut *tx)
-            .await?;
-        let correction = match usage {
-            CallUsage::Reported { .. } => {
-                #[allow(clippy::cast_precision_loss)]
-                let used = prompt.saturating_add(completion) as f64;
-                Some((Some(RateUnit::Tokens), reserved - used))
-            }
-            CallUsage::Unknown => None,
-            CallUsage::None => Some((None, reserved)),
+        // before its buckets. Settlement must use that same order. A call on
+        // the lease's own reservation takes it from the lease now, unless
+        // the lease ended first and returned it.
+        let held: Option<Option<bool>> = sqlx::query_scalar(
+            "SELECT lease_reserved AND status = 'leased' AND attempts = $2 \
+             FROM jobs WHERE id = $1 FOR UPDATE",
+        )
+        .bind(reservation.job_id.as_uuid())
+        .bind(
+            reservation
+                .lease
+                .map(|lease| i32::try_from(lease).unwrap_or(-1)),
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let returned = reservation.lease.is_some() && !held.flatten().unwrap_or(false);
+        if reservation.lease.is_some() && !returned {
+            sqlx::query("UPDATE jobs SET lease_reserved = false WHERE id = $1")
+                .bind(reservation.job_id.as_uuid())
+                .execute(&mut *tx)
+                .await?;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let used = prompt.saturating_add(completion) as f64;
+        // (requests, tokens) given back to the buckets; negative debits.
+        let correction = match (usage, returned) {
+            (CallUsage::Reported { .. }, false) => Some((0.0, reserved - used)),
+            (CallUsage::Unknown, false) | (CallUsage::None, true) => None,
+            (CallUsage::None, false) => Some((1.0, reserved)),
+            // The lease's end gave the whole reservation back already.
+            (CallUsage::Reported { .. }, true) => Some((-1.0, -used)),
+            (CallUsage::Unknown, true) => Some((-1.0, -reserved)),
         };
-        if let Some((only, tokens)) = correction
+        if let Some((requests, tokens)) = correction
             && !reservation.keys.is_empty()
         {
             let mut locked = buckets::lock(&mut tx, &reservation.keys).await?;
@@ -149,9 +175,9 @@ impl JobQueue {
                 buckets::adjust_all(
                     &mut locked,
                     &reservation.keys,
-                    only,
+                    None,
                     |unit| match unit {
-                        RateUnit::Requests => 1.0,
+                        RateUnit::Requests => requests,
                         RateUnit::Tokens => tokens,
                     },
                     now,

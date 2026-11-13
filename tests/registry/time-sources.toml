@@ -999,10 +999,10 @@ criterion_ids = ["LLM-014", "KEY-009"]
 controls = "Unexpired current lease check; bucket reservation/settlement reads clock_timestamp after bucket locks; job usage updated_at uses transaction time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "reserve_call", line = 36, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
-  { function = "reserve_call", line = 57, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 145, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 166, code = "updated_at = now() \\" },
+  { function = "reserve_call", line = 43, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
+  { function = "reserve_call", line = 63, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 171, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 192, code = "updated_at = now() \\" },
 ]
 
 [[source]]

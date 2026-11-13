@@ -435,6 +435,10 @@ pub struct CallReservation {
     pub tokens: u32,
     /// The job's rate-limit keys.
     pub keys: Vec<String>,
+    /// The lease whose reservation this call uses, when it is the lease's
+    /// own (its first call): that reservation stays the lease's until the
+    /// call settles, so a lease that ends first returns it.
+    pub lease: Option<u32>,
 }
 
 /// What an LLM call used, as the provider reported it.

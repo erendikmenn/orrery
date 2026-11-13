@@ -1609,7 +1609,11 @@ buckets are corrected by the reservation minus the provider's reported
 usage (a call that never reached the provider gives everything back),
 and the usage is added to the job. A lease that ends with its
 reservation unused (completion, failure, cancellation, expiry) gives it
-back in the same transaction.
+back in the same transaction. The first call's reservation stays the
+lease's (`lease_reserved`) until that call settles, so a proxy that dies
+between the provider's answer and the settlement (chaos C-OR-02) loses
+only the correction: the lease's end returns the reservation, and a
+settlement that arrives after it debits what the call used.
 
 **Waiting:** the lease long-polls (up to 20 s). A trigger on `jobs`
 notifies `orrery_jobs` with the job's kind whenever a job becomes
