@@ -88,7 +88,11 @@ sandbox state.
 - Evaluators that used the network (an HTTP call to score with, a local
   service) now fail; there is no per-evaluator allowance.
 - Workers on macOS or on kernels before 6.7 refuse code evaluators until the
-  setting accepts the weaker sandbox; development there needs the setting.
+  setting accepts the weaker sandbox. Development there still runs them: the
+  worker's tests use the weaker sandbox where the kernel cannot isolate the
+  network (the isolation's own cases skip), and `scripts/e2e.sh`,
+  `scripts/ui-e2e.sh` and `scripts/lab.sh` set the setting, which never
+  weakens a host that can isolate.
 - The filter knows x86-64 and arm64 system call numbers; another architecture
   is refused like an old kernel until its numbers are added.
 
