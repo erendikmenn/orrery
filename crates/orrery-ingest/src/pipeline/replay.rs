@@ -416,7 +416,10 @@ impl Ingest {
         let (traces, runs) = blob.tombstoned_ids(workspace).await?;
         state.fence(traces, runs);
         for key in blob.list_archive_segments(workspace).await? {
-            let records = blob.read_archive_segment(&key).await?;
+            let records = blob.read_archive_segment(&key).await.inspect_err(|err| {
+                // The key, never the bytes (K1).
+                tracing::error!(error = %err, segment = %key, "an archive segment could not be read");
+            })?;
             report.segments += 1;
             for record in records {
                 report.records += 1;

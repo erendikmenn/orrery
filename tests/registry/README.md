@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,710** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,715** runner-discovered cases in
+the root test suites: 1,635 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,803 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,808 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -394,6 +394,10 @@ judge string or a result that cannot travel as JSON, mapped to EVL-012 and EVL-0
 one unmapped case in which an evaluator error carries no lone surrogate; RT-06
 (CWE-526) one, no process outside the evaluator lends it its environment, and RT-07
 (CWE-770) one, a fork burst stops at the task limit, both mapped to WRK-024.
+Decision K1 (chaos C-S3-04, a corrupt blob answers 502 `blob_corrupt`) adds five
+unmapped Rust cases: the code's status, the blob error's code, a checked attachment
+read that refuses another size and never ends a wrong value, and two against real
+stores (a corrupt offloaded payload on both read surfaces, a corrupt attachment).
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

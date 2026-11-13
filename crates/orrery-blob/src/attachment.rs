@@ -249,6 +249,95 @@ impl BlobStore {
         let (size, stream) = self.get_stream(key).await?;
         Ok(BlobStream { size, stream })
     }
+
+    /// Streams the attachment `attachment` of the workspace of `scope`,
+    /// checked against what its writer recorded (K1): a blob whose size
+    /// differs fails at once with [`BlobError::Corrupt`], and one whose
+    /// bytes hash differently ends its stream with that error instead of
+    /// its last chunk, so a reader never receives the whole of a wrong
+    /// value. Both are logged with the key, never the bytes.
+    pub async fn open_attachment_checked(
+        &self,
+        scope: &WorkspaceScope,
+        attachment: &Attachment,
+    ) -> Result<BlobStream, BlobError> {
+        let key = attachment.blob_key.clone();
+        let blob = self.open_attachment(scope, &key).await?;
+        if blob.size != attachment.size_bytes {
+            tracing::error!(
+                blob_key = %key,
+                stored_bytes = blob.size,
+                recorded_bytes = attachment.size_bytes,
+                "an attachment failed its integrity check: its size differs"
+            );
+            return Err(BlobError::Corrupt("size differs from the attachment"));
+        }
+        Ok(BlobStream {
+            size: blob.size,
+            stream: verified(blob.stream, key, attachment.blake3.clone()),
+        })
+    }
+}
+
+/// `stream`, holding back its last chunk until the BLAKE3 hash of all of it
+/// is known: the last chunk follows when the hash is `blake3_hex`, else
+/// [`BlobError::Corrupt`] does.
+fn verified(
+    stream: BoxStream<'static, Result<Bytes, BlobError>>,
+    key: String,
+    blake3_hex: String,
+) -> BoxStream<'static, Result<Bytes, BlobError>> {
+    struct State {
+        inner: BoxStream<'static, Result<Bytes, BlobError>>,
+        held: Option<Bytes>,
+        hasher: blake3::Hasher,
+        key: String,
+        expected: String,
+        done: bool,
+    }
+    let state = State {
+        inner: stream,
+        held: None,
+        hasher: blake3::Hasher::new(),
+        key,
+        expected: blake3_hex,
+        done: false,
+    };
+    futures_util::stream::unfold(state, |mut state| async move {
+        if state.done {
+            return None;
+        }
+        loop {
+            match state.inner.next().await {
+                Some(Ok(chunk)) => {
+                    state.hasher.update(&chunk);
+                    if let Some(previous) = state.held.replace(chunk) {
+                        return Some((Ok(previous), state));
+                    }
+                }
+                Some(Err(err)) => {
+                    state.done = true;
+                    return Some((Err(err), state));
+                }
+                None => {
+                    state.done = true;
+                    let hash = state.hasher.finalize().to_hex();
+                    if hash.as_str() == state.expected {
+                        return state.held.take().map(|last| (Ok(last), state));
+                    }
+                    tracing::error!(
+                        blob_key = %state.key,
+                        "an attachment failed its integrity check: its hash differs"
+                    );
+                    return Some((
+                        Err(BlobError::Corrupt("hash differs from the attachment")),
+                        state,
+                    ));
+                }
+            }
+        }
+    })
+    .boxed()
 }
 
 /// Collects a stream (tests and small blobs).
@@ -349,6 +438,56 @@ mod tests {
         let bytes = collect(read).await.unwrap();
         assert_eq!(bytes.len(), 20 * 1_048_576);
         assert_eq!(blake3::hash(&bytes).to_hex().as_str(), attachment.blake3);
+    }
+
+    #[tokio::test]
+    async fn a_checked_read_refuses_another_size_and_never_ends_a_wrong_value() {
+        let (dir, store) = local_store().await;
+        let workspace = WorkspaceId::new_v7();
+        let scope = WorkspaceScope::new(workspace);
+        let mut writer = store
+            .run_attachment_writer(&identity(workspace), EventId::new_v7(), 0, u64::MAX)
+            .unwrap();
+        let chunk = Bytes::from(vec![7_u8; 3 * 1_048_576]);
+        writer.write(chunk.clone()).await.unwrap();
+        let attachment = writer
+            .finish("data", "application/octet-stream")
+            .await
+            .unwrap();
+        let read = store
+            .open_attachment_checked(&scope, &attachment)
+            .await
+            .unwrap();
+        assert_eq!(collect(read).await.unwrap(), chunk);
+
+        // The same size, one bit flipped: every chunk but the last arrives,
+        // then the integrity error instead of it.
+        let file = dir.path().join(&attachment.blob_key);
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[1_048_576] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        let read = store
+            .open_attachment_checked(&scope, &attachment)
+            .await
+            .unwrap();
+        let mut received = 0;
+        let mut chunks = read.stream;
+        let mut failed = None;
+        while let Some(chunk) = chunks.next().await {
+            match chunk {
+                Ok(chunk) => received += chunk.len(),
+                Err(err) => failed = Some(err),
+            }
+        }
+        assert!(matches!(failed, Some(BlobError::Corrupt(_))), "{failed:?}");
+        assert!(received < bytes.len());
+
+        // Another size: refused before any byte.
+        std::fs::write(&file, &bytes[..10]).unwrap();
+        assert!(matches!(
+            store.open_attachment_checked(&scope, &attachment).await,
+            Err(BlobError::Corrupt(_))
+        ));
     }
 
     #[tokio::test]

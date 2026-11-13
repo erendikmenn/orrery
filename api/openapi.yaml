@@ -73,7 +73,10 @@ info:
       `Retry-After` seconds; missing master-key configuration is 503
       without Retry-After because recovery requires an operator), 500, and 501 with code `not_implemented` (an
       operation this server version does not implement yet, or a process
-      whose role does not serve the API: `ingest`, `worker`). An id in the
+      whose role does not serve the API: `ingest`, `worker`). A read that
+      needs a stored blob failing its integrity check (size or BLAKE3 hash
+      differs from its pointer) answers 502 with code `blob_corrupt` and no
+      `Retry-After`, never 500. An id in the
       path that is not a UUID names no resource: 404. Messages name what is
       wrong, never a submitted value. Secrets never appear in responses
       (provider secrets are write-only; an API key is returned once, at
@@ -530,7 +533,10 @@ paths:
       tags: [Runs]
       operationId: getRunPayload
       summary: Get a full payload value
-      description: The complete current value of one payload field, fetched from the blob store when offloaded.
+      description: |
+        The complete current value of one payload field, fetched from the
+        blob store when offloaded and checked against its pointer's size and
+        BLAKE3 hash: a blob that fails the check answers 502 `blob_corrupt`.
       responses:
         '200':
           description: The JSON value (for `error`, a JSON string).
@@ -541,6 +547,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BlobCorrupt'
   /runs/{run_id}/attachments/{name}:
     parameters:
       - $ref: '#/components/parameters/RunIdPath'
@@ -560,7 +568,11 @@ paths:
         Streams the attachment as a download (`Content-Disposition:
         attachment`, `X-Content-Type-Options: nosniff`, a sandboxing
         `Content-Security-Policy`, never cached), so an uploaded HTML file
-        cannot run on orrery's origin.
+        cannot run on orrery's origin. A stored blob of another size than
+        the attachment's answers 502 `blob_corrupt`; one of the same size
+        whose BLAKE3 hash differs ends the body with an error instead of
+        its last chunk (the 200 is sent before the bytes are read), so a
+        wrong value is never delivered whole.
       responses:
         '200':
           description: The attachment bytes, with the stored content type.
@@ -573,6 +585,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BlobCorrupt'
 
   /traces/query:
     post:
@@ -1350,7 +1364,8 @@ paths:
         The attachment of the example as of the requested version (the
         latest by default), as a download like run attachments
         (`Content-Disposition: attachment`, `nosniff`, a sandboxing
-        `Content-Security-Policy`, never cached).
+        `Content-Security-Policy`, never cached), checked like them: another
+        size answers 502 `blob_corrupt`, another hash ends the body early.
       parameters:
         - $ref: '#/components/parameters/AsOfVersion'
         - $ref: '#/components/parameters/AsOfTag'
@@ -1367,6 +1382,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BlobCorrupt'
 
   /experiments:
     get:
@@ -3125,6 +3142,16 @@ components:
             $ref: '#/components/schemas/Error'
     Conflict:
       description: The request conflicts with the current state (for example a duplicate name).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BlobCorrupt:
+      description: |
+        A stored blob (an offloaded payload or an attachment) failed its
+        integrity check: its size or BLAKE3 hash is not what its pointer
+        recorded. Code `blob_corrupt`, no `Retry-After` (a retry reads the
+        same bytes). Never a 500.
       content:
         application/json:
           schema:

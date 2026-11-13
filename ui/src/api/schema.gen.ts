@@ -251,7 +251,9 @@ export interface paths {
         };
         /**
          * Get a full payload value
-         * @description The complete current value of one payload field, fetched from the blob store when offloaded.
+         * @description The complete current value of one payload field, fetched from the
+         *     blob store when offloaded and checked against its pointer's size and
+         *     BLAKE3 hash: a blob that fails the check answers 502 `blob_corrupt`.
          */
         get: operations["getRunPayload"];
         put?: never;
@@ -285,7 +287,11 @@ export interface paths {
          * @description Streams the attachment as a download (`Content-Disposition:
          *     attachment`, `X-Content-Type-Options: nosniff`, a sandboxing
          *     `Content-Security-Policy`, never cached), so an uploaded HTML file
-         *     cannot run on orrery's origin.
+         *     cannot run on orrery's origin. A stored blob of another size than
+         *     the attachment's answers 502 `blob_corrupt`; one of the same size
+         *     whose BLAKE3 hash differs ends the body with an error instead of
+         *     its last chunk (the 200 is sent before the bytes are read), so a
+         *     wrong value is never delivered whole.
          */
         get: operations["getRunAttachment"];
         put?: never;
@@ -741,7 +747,8 @@ export interface paths {
          * @description The attachment of the example as of the requested version (the
          *     latest by default), as a download like run attachments
          *     (`Content-Disposition: attachment`, `nosniff`, a sandboxing
-         *     `Content-Security-Policy`, never cached).
+         *     `Content-Security-Policy`, never cached), checked like them: another
+         *     size answers 502 `blob_corrupt`, another hash ends the body early.
          */
         get: operations["getExampleAttachment"];
         put?: never;
@@ -3514,6 +3521,20 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /**
+         * @description A stored blob (an offloaded payload or an attachment) failed its
+         *     integrity check: its size or BLAKE3 hash is not what its pointer
+         *     recorded. Code `blob_corrupt`, no `Retry-After` (a retry reads the
+         *     same bytes). Never a 500.
+         */
+        BlobCorrupt: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description Rate limited or overloaded; retry after the given delay. */
         TooManyRequests: {
             headers: {
@@ -4030,6 +4051,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["BlobCorrupt"];
         };
     };
     getRunAttachment: {
@@ -4063,6 +4085,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["BlobCorrupt"];
         };
     };
     queryTraces: {
@@ -4972,6 +4995,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["BlobCorrupt"];
         };
     };
     listExperiments: {

@@ -94,7 +94,11 @@ impl HasErrorCode for BlobError {
             Self::TooLarge { .. } => ErrorCode::PayloadTooLarge,
             Self::Overloaded => ErrorCode::Overloaded,
             Self::ShuttingDown | Self::Unavailable { .. } => ErrorCode::Unavailable,
-            Self::InvalidUrl(_) | Self::Corrupt(_) | Self::Internal(_) => ErrorCode::Internal,
+            // Never a 500 (X8): the store answered, with bytes that are not
+            // what the pointer recorded, so the read fails as a bad
+            // upstream answer with its own code (K1).
+            Self::Corrupt(_) => ErrorCode::BlobCorrupt,
+            Self::InvalidUrl(_) | Self::Internal(_) => ErrorCode::Internal,
         }
     }
 }
@@ -126,6 +130,13 @@ mod tests {
         assert!(failed.diagnostic().unwrap().contains("s3.example.com"));
         assert_eq!(BlobError::ForeignKey.error_code(), ErrorCode::Forbidden);
         assert_eq!(BlobError::Overloaded.error_code(), ErrorCode::Overloaded);
+    }
+
+    #[test]
+    fn a_corrupt_blob_is_its_own_code_never_internal() {
+        let corrupt = BlobError::Corrupt("hash differs from the pointer");
+        assert_eq!(corrupt.error_code(), ErrorCode::BlobCorrupt);
+        assert_eq!(corrupt.error_code().http_status(), 502);
     }
 
     #[test]

@@ -33,6 +33,9 @@ pub enum GrpcCode {
     Unavailable = 14,
     /// The request has no valid credentials.
     Unauthenticated = 16,
+    /// Stored data the request needs is corrupt (a blob that fails its
+    /// integrity check); a retry reads the same bytes.
+    DataLoss = 15,
 }
 
 impl GrpcCode {

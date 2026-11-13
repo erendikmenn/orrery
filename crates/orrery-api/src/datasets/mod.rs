@@ -81,6 +81,13 @@ impl Failure {
                 tracing::warn!(error = %error, "the {store} is unavailable");
                 Self::new(code, format!("the {store} is unavailable; retry later"))
             }
+            ErrorCode::BlobCorrupt => {
+                tracing::error!(error = %error, "a {store} blob failed its integrity check");
+                Self::new(
+                    code,
+                    format!("a blob of the {store} failed its integrity check"),
+                )
+            }
             _ => {
                 tracing::error!(error = %error, "a {store} request failed");
                 Self::new(ErrorCode::Internal, "internal error")

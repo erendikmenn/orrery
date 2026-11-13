@@ -170,8 +170,18 @@ impl BlobStore {
         // Incompressible input grows by a few bytes per 128 KiB block.
         let limit = pointer.size_bytes() + pointer.size_bytes() / 64 + 1024;
         let compressed = self.get(pointer.key(), limit).await?;
-        let pointer = pointer.clone();
-        blocking(move || decode(&compressed, &pointer)).await
+        let checked = pointer.clone();
+        let text = blocking(move || decode(&compressed, &checked)).await;
+        if let Err(BlobError::Corrupt(check)) = &text {
+            // The pointer, never the bytes (K1).
+            tracing::error!(
+                blob_key = pointer.key(),
+                recorded_bytes = pointer.size_bytes(),
+                check,
+                "an offloaded payload failed its integrity check"
+            );
+        }
+        text
     }
 }
 

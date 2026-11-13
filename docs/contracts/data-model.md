@@ -910,6 +910,21 @@ BLAKE3 of the uncompressed bytes (recorded from day one for later
 content-addressed storage), `key` the blob key (may contain `/`; never `:`).
 Readers must reject other prefixes or versions.
 
+A blob whose bytes fail their integrity check (an offloaded payload whose
+size, zstd stream or BLAKE3 hash differs from its pointer; an attachment
+whose stored size or hash differs from its `run_attachments` or example
+row; an archive segment that does not decode) is never served as data and
+never answers 500. Reads through either API answer 502 with the stable code
+`blob_corrupt` (LangSmith's surface: 502 with a `detail`; OTLP: 502, gRPC
+`DATA_LOSS`), without `Retry-After`, since a retry reads the same bytes. An
+attachment of the recorded size streams with its last chunk held back until
+the hash is known, and ends in an error instead of it when the hash differs
+(the 200 was sent before its bytes were read). Each such failure is logged
+with the blob key and the check that failed, never the bytes. Archive
+segments are read only by replay, which stops at a segment that does not
+decode with that error (`blob_corrupt`) and logs the segment's key (tested: `crates/orrery-api/tests/blob_corrupt.rs`,
+`crates/orrery-blob/src/attachment.rs`).
+
 ### 8.3 Blob key layout
 
 Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity

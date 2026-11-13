@@ -47,11 +47,15 @@ pub enum ErrorCode {
     /// A provider orrery called on the client's behalf did not answer in
     /// time (HTTP 504).
     GatewayTimeout,
+    /// A stored blob (an offloaded payload, an attachment, an archive
+    /// segment) failed its integrity check: its bytes are not what its
+    /// pointer recorded (HTTP 502). Retrying reads the same bytes.
+    BlobCorrupt,
 }
 
 impl ErrorCode {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::InvalidRequest,
         Self::Unauthorized,
         Self::Forbidden,
@@ -67,6 +71,7 @@ impl ErrorCode {
         Self::UnsupportedMediaType,
         Self::BadGateway,
         Self::GatewayTimeout,
+        Self::BlobCorrupt,
     ];
 
     /// The stable string used as the `code` of API error bodies.
@@ -87,6 +92,7 @@ impl ErrorCode {
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::BadGateway => "bad_gateway",
             Self::GatewayTimeout => "gateway_timeout",
+            Self::BlobCorrupt => "blob_corrupt",
         }
     }
 
@@ -106,7 +112,7 @@ impl ErrorCode {
             Self::NotImplemented => 501,
             Self::MethodNotAllowed => 405,
             Self::UnsupportedMediaType => 415,
-            Self::BadGateway => 502,
+            Self::BadGateway | Self::BlobCorrupt => 502,
             Self::GatewayTimeout => 504,
         }
     }
@@ -204,6 +210,13 @@ mod tests {
         assert_eq!(ErrorCode::Unavailable.to_string(), "unavailable");
         assert!(ErrorCode::Unavailable.is_retryable());
         assert!(!ErrorCode::InvalidRequest.is_retryable());
+    }
+
+    #[test]
+    fn a_corrupt_blob_is_a_bad_gateway_that_retrying_does_not_fix() {
+        assert_eq!(ErrorCode::BlobCorrupt.as_str(), "blob_corrupt");
+        assert_eq!(ErrorCode::BlobCorrupt.http_status(), 502);
+        assert!(!ErrorCode::BlobCorrupt.is_retryable());
     }
 
     #[test]
