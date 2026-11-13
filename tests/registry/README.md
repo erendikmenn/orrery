@@ -373,6 +373,10 @@ The merge of the chaos lane after the compat lane changes twelve Rust unit cases
 records only: eleven in `orrery-server`'s `lib.rs` and one in `orrery-eval`'s scheduler,
 whose files both lanes changed, take the merged file's lines and hash; their assertions
 are unchanged.
+The integration case of the binary's open-file limit now points both stores at its one
+silent listener, since the merged startup takes the Postgres schema lock before it reaches
+ClickHouse; its assertions check the same limits, and two messages say a store, not
+ClickHouse.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

@@ -3,9 +3,12 @@
 //! C-NET-04 found a server that kept a container's soft limit of 1,024 and
 //! never held more than about 1,140 connections.
 //!
-//! The binary starts with a soft limit of 512 and a ClickHouse that takes
-//! connections and never answers, so it waits in its startup migration,
-//! after the point where it raises the limit. No database is needed.
+//! The binary starts with a soft limit of 512 and stores that take
+//! connections and never answer, so it waits in its startup migration,
+//! after the point where it raises the limit. No database is needed. One
+//! silent listener stands in for both ClickHouse and Postgres, since the
+//! migration takes the Postgres schema lock before it reaches ClickHouse,
+//! and the test only needs the first store connection, whichever it is.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 #[test]
@@ -41,7 +44,7 @@ fn the_server_raises_a_low_soft_open_file_limit_as_it_starts() {
         "the hard open-file limit ({hard:?}) leaves nothing to raise"
     );
 
-    // A ClickHouse that accepts and never answers.
+    // Stores that accept and never answer.
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     silent.set_nonblocking(true).unwrap();
     let blob = tempfile::tempdir().unwrap();
@@ -63,10 +66,12 @@ fn the_server_raises_a_low_soft_open_file_limit_as_it_starts() {
             "ORRERY_CLICKHOUSE_URL",
             format!("http://{}", silent.local_addr().unwrap()),
         )
-        // Never reached: the migration waits on ClickHouse first.
         .env(
             "ORRERY_DATABASE_URL",
-            "postgres://nobody:nothing@127.0.0.1:9/none",
+            format!(
+                "postgres://nobody:nothing@{}/none",
+                silent.local_addr().unwrap()
+            ),
         )
         .env(
             "ORRERY_BLOB_URL",
@@ -77,7 +82,7 @@ fn the_server_raises_a_low_soft_open_file_limit_as_it_starts() {
         .spawn()
         .unwrap();
 
-    // Its first ClickHouse connection comes after the limit is raised.
+    // Its first store connection comes after the limit is raised.
     let deadline = Instant::now() + Duration::from_secs(60);
     let held = loop {
         match silent.accept() {
@@ -93,9 +98,9 @@ fn the_server_raises_a_low_soft_open_file_limit_as_it_starts() {
                 .unwrap()
                 .read_to_string(&mut log)
                 .unwrap();
-            panic!("orrery exited before reaching ClickHouse ({status}):\n{log}");
+            panic!("orrery exited before reaching a store ({status}):\n{log}");
         }
-        assert!(Instant::now() < deadline, "orrery never reached ClickHouse");
+        assert!(Instant::now() < deadline, "orrery never reached a store");
         std::thread::sleep(Duration::from_millis(20));
     };
     let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
