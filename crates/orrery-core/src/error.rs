@@ -51,11 +51,14 @@ pub enum ErrorCode {
     /// segment) failed its integrity check: its bytes are not what its
     /// pointer recorded (HTTP 502). Retrying reads the same bytes.
     BlobCorrupt,
+    /// A page cursor of a newer version than this server reads (HTTP
+    /// 400): a client restarts the walk from the first page (ADR 0038).
+    CursorVersionUnsupported,
 }
 
 impl ErrorCode {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::InvalidRequest,
         Self::Unauthorized,
         Self::Forbidden,
@@ -72,6 +75,7 @@ impl ErrorCode {
         Self::BadGateway,
         Self::GatewayTimeout,
         Self::BlobCorrupt,
+        Self::CursorVersionUnsupported,
     ];
 
     /// The stable string used as the `code` of API error bodies.
@@ -93,13 +97,14 @@ impl ErrorCode {
             Self::BadGateway => "bad_gateway",
             Self::GatewayTimeout => "gateway_timeout",
             Self::BlobCorrupt => "blob_corrupt",
+            Self::CursorVersionUnsupported => "cursor_version_unsupported",
         }
     }
 
     /// The HTTP status code for this category.
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::InvalidRequest => 400,
+            Self::InvalidRequest | Self::CursorVersionUnsupported => 400,
             Self::Unauthorized => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
@@ -210,6 +215,16 @@ mod tests {
         assert_eq!(ErrorCode::Unavailable.to_string(), "unavailable");
         assert!(ErrorCode::Unavailable.is_retryable());
         assert!(!ErrorCode::InvalidRequest.is_retryable());
+    }
+
+    #[test]
+    fn a_newer_cursor_is_a_bad_request_with_its_own_code() {
+        assert_eq!(
+            ErrorCode::CursorVersionUnsupported.as_str(),
+            "cursor_version_unsupported"
+        );
+        assert_eq!(ErrorCode::CursorVersionUnsupported.http_status(), 400);
+        assert!(!ErrorCode::CursorVersionUnsupported.is_retryable());
     }
 
     #[test]

@@ -3,6 +3,15 @@
 //! List endpoints return a page of items and an opaque `next_cursor`, which
 //! is `null` on the last page. Cursors are produced and interpreted by the
 //! storage engine; callers pass them back unchanged.
+//!
+//! Every cursor is versioned (ADR 0038): it begins with a kind, letters
+//! naming the list and digits its version (`runs2`, `fb1`, `m1`). A version
+//! changes whenever what a cursor's position means changes. A server reads
+//! the versions it knows, and refuses a cursor of the same list with a
+//! higher version with `cursor_version_unsupported` (400), so a client
+//! handed a cursor by a newer server during a rolling upgrade knows to
+//! restart from the first page; anything else that does not parse stays
+//! an invalid cursor.
 
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +72,27 @@ pub fn validate_cursor(cursor: Option<&str>) -> Result<(), ValidationError> {
     }
 }
 
+/// A cursor kind's list and version: `runs2` is `("runs", 2)`. `None` when
+/// `kind` is not letters followed by a version without leading zeros.
+pub fn split_kind(kind: &str) -> Option<(&str, u32)> {
+    let digits = kind.len() - kind.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (family, version) = kind.split_at(kind.len() - digits);
+    let letters = !family.is_empty() && family.bytes().all(|b| b.is_ascii_alphabetic());
+    if !letters || version.is_empty() || version.starts_with('0') || version.len() > 9 {
+        return None;
+    }
+    Some((family, version.parse().ok()?))
+}
+
+/// Whether `cursor_kind` is a later version of the list `known` names, a
+/// cursor this server cannot read but a newer one issued (ADR 0038).
+pub fn is_newer_kind(known: &str, cursor_kind: &str) -> bool {
+    match (split_kind(known), split_kind(cursor_kind)) {
+        (Some((family, version)), Some((other, later))) => family == other && later > version,
+        _ => false,
+    }
+}
+
 /// `serde(default)` helper for page sizes.
 pub const fn default_page_size() -> u32 {
     DEFAULT_PAGE_SIZE
@@ -103,6 +133,30 @@ mod tests {
             serde_json::to_value(Page::<u8>::default()).unwrap(),
             serde_json::json!({"items": [], "next_cursor": null})
         );
+    }
+
+    #[test]
+    fn cursor_kinds_name_their_list_and_version() {
+        assert_eq!(split_kind("runs2"), Some(("runs", 2)));
+        assert_eq!(split_kind("m1"), Some(("m", 1)));
+        assert_eq!(split_kind("threads12"), Some(("threads", 12)));
+        for bad in [
+            "runs",
+            "2",
+            "runs02",
+            "ru2ns",
+            "",
+            "runs-2",
+            "runs9999999999",
+        ] {
+            assert_eq!(split_kind(bad), None, "{bad}");
+        }
+        assert!(is_newer_kind("runs2", "runs3"));
+        assert!(is_newer_kind("m1", "m10"));
+        assert!(!is_newer_kind("runs2", "runs2"));
+        assert!(!is_newer_kind("runs2", "runs1"));
+        assert!(!is_newer_kind("runs2", "turns3"));
+        assert!(!is_newer_kind("runs2", "runs03"));
     }
 
     #[test]

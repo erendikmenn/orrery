@@ -81,6 +81,18 @@ impl ApiError {
         Self::new(ErrorCode::InvalidRequest, error.to_string()).with_details(details)
     }
 
+    /// 400 `cursor_version_unsupported` for a page cursor a newer server
+    /// issued (ADR 0038): the client restarts from the first page.
+    pub fn cursor_version_unsupported() -> Self {
+        let mut details = Map::new();
+        details.insert("field".to_owned(), Value::from("cursor"));
+        Self::new(
+            ErrorCode::CursorVersionUnsupported,
+            "the cursor comes from a newer orrery version; restart from the first page",
+        )
+        .with_details(details)
+    }
+
     /// 404 for a missing `what`.
     pub fn not_found(what: &str) -> Self {
         Self::new(ErrorCode::NotFound, format!("{what} not found"))
@@ -133,6 +145,7 @@ impl From<StorageError> for ApiError {
                 "cursor",
                 "is not a cursor of this query",
             )),
+            StorageError::CursorVersionUnsupported => Self::cursor_version_unsupported(),
             other => Self::dependency(other.error_code(), "trace store", &other),
         }
     }
@@ -145,6 +158,7 @@ impl From<MetaError> for ApiError {
                 "cursor",
                 "is not a cursor of this list",
             )),
+            MetaError::CursorVersionUnsupported => Self::cursor_version_unsupported(),
             MetaError::Conflict { .. } => {
                 Self::new(ErrorCode::Conflict, "conflicts with an existing resource")
             }

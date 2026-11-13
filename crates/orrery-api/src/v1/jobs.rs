@@ -135,6 +135,9 @@ pub async fn list(
             QueueError::Store(orrery_meta::MetaError::InvalidCursor) => {
                 invalid("cursor", "is not a cursor of this list")
             }
+            QueueError::Store(orrery_meta::MetaError::CursorVersionUnsupported) => {
+                ApiError::cursor_version_unsupported()
+            }
             other => queue_error(other),
         })?;
     let items: Vec<Value> = page.items.iter().map(job_json).collect();

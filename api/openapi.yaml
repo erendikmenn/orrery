@@ -52,7 +52,11 @@ info:
       its lease ended is 401.
     - **Pagination.** List endpoints are cursor-paginated: pass `limit` and
       the previous page's `next_cursor` as `cursor`; `next_cursor` is `null`
-      on the last page. Cursors are opaque.
+      on the last page. Cursors are opaque and versioned (ADR 0038): a
+      cursor a newer orrery issued, which this server cannot read, is 400
+      with code `cursor_version_unsupported` and `details.field` `cursor`;
+      restart from the first page. Any other unreadable cursor is 400
+      `invalid_request`.
     - **Time.** Timestamps are RFC 3339 strings in UTC with microsecond
       precision. Durations are milliseconds.
     - **Trace-store read deadline.** Each storage read, including waiting for

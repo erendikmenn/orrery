@@ -432,6 +432,7 @@ fn clone_error(err: &StorageError) -> StorageError {
         StorageError::Corrupt(message) => StorageError::Corrupt(message.clone()),
         StorageError::Invalid(err) => StorageError::Invalid(err.clone()),
         StorageError::InvalidCursor => StorageError::InvalidCursor,
+        StorageError::CursorVersionUnsupported => StorageError::CursorVersionUnsupported,
         StorageError::Overloaded => StorageError::Overloaded,
         StorageError::TooLarge { limit } => StorageError::TooLarge { limit: *limit },
         StorageError::ShuttingDown => StorageError::ShuttingDown,

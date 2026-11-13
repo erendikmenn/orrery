@@ -78,6 +78,7 @@ pub const fn otlp_status(code: ErrorCode) -> (StatusCode, GrpcCode, bool) {
             false,
         ),
         ErrorCode::InvalidRequest
+        | ErrorCode::CursorVersionUnsupported
         | ErrorCode::NotFound
         | ErrorCode::Conflict
         | ErrorCode::Unprocessable => (StatusCode::BAD_REQUEST, GrpcCode::InvalidArgument, false),

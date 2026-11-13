@@ -186,10 +186,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,719** runner-discovered cases in
-the root test suites: 1,639 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,724** runner-discovered cases in
+the root test suites: 1,644 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,812 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,817 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -406,6 +406,12 @@ Decision K2 (chaos C-S3-08, `/readyz` of the writing roles probes the blob root)
 three unmapped Rust cases: the probe write on a read-only root, and against real
 stores a read-only root that makes a writing role unready until it is writable again
 and twenty polls inside the interval that write the probe once.
+Decision K5 (ADR 0038, versioned page cursors) adds five unmapped Rust cases: the new
+code's status, cursor kinds split into list and version, a newer metadata cursor and a
+newer dataset version cursor refused as such, and against real stores a newer runs and
+projects cursor answered 400 `cursor_version_unsupported`. Two existing cursor cases
+change: a run cursor of a later version of its list is now that refusal, not an invalid
+cursor, and the metadata list's foreign cursors name another list instead of `m2`.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

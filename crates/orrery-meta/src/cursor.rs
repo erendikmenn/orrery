@@ -43,6 +43,7 @@ impl Cursor {
             .decode(text)
             .map_err(|_| MetaError::InvalidCursor)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| MetaError::InvalidCursor)?;
+        refuse_newer(VERSION, text)?;
         let mut parts = text.split(':');
         let (Some(VERSION), Some(micros), Some(id), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -56,6 +57,17 @@ impl Cursor {
             return Err(MetaError::InvalidCursor);
         }
         Ok(Self { created_at, id })
+    }
+}
+
+/// [`MetaError::CursorVersionUnsupported`] when the decoded cursor `text`
+/// names a later version of the list `version` names (ADR 0038).
+pub(crate) fn refuse_newer(version: &str, text: &str) -> Result<(), MetaError> {
+    match text.split_once(':') {
+        Some((tag, _)) if orrery_core::page::is_newer_kind(version, tag) => {
+            Err(MetaError::CursorVersionUnsupported)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -96,7 +108,7 @@ mod tests {
         for text in [
             String::new(),
             "not base64!".to_owned(),
-            encode("m2:1:x"),
+            encode("n1:1:x"),
             encode(&format!("m1:abc:{id}")),
             encode("m1:1:not-a-uuid"),
             encode(&format!("m1:1:{id}:extra")),
@@ -109,6 +121,26 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_cursor_of_a_newer_version_is_refused_as_such() {
+        let id = Uuid::now_v7().simple().to_string();
+        for version in ["m2", "m10"] {
+            let text = URL_SAFE_NO_PAD.encode(format!("{version}:1:{id}"));
+            assert!(
+                matches!(
+                    Cursor::decode(&text),
+                    Err(MetaError::CursorVersionUnsupported)
+                ),
+                "{version}"
+            );
+        }
+        let other = URL_SAFE_NO_PAD.encode(format!("d2:1:{id}"));
+        assert!(matches!(
+            Cursor::decode(&other),
+            Err(MetaError::InvalidCursor)
+        ));
     }
 
     #[test]

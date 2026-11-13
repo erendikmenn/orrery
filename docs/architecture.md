@@ -1881,6 +1881,23 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
 | Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
 
+**Rolling upgrades** ([ADR 0038](adr/0038-migrate-then-roll-and-versioned-page-cursors.md)).
+The runbook for moving a deployment from N-1 to N:
+
+1. Run N's `orrery migrate` once. N-1 processes keep working on schema N: every
+   migration keeps the previous release's processes working (drill U-05).
+2. Replace the `ingest` and `worker` processes in any order; N-1 ones may run
+   beside N ones until the roll ends. Roll the `worker`s promptly: an N-1 worker
+   leading the rule scheduler does not advance a backfill whose stored cursor N
+   moved to a newer version.
+3. Replace the `api` processes together, or drain each behind the load balancer
+   before it stops, so one client's page walk is not served by both versions. A
+   page cursor is versioned and never portable to an older API: one a newer
+   process issued answers 400 `cursor_version_unsupported` (`details.field`
+   `cursor`), and the client restarts from the first page.
+4. Never start N-1 against schema N to roll back: it refuses (drill U-06).
+   Rolling back is a restore of the stores.
+
 Trace deletion and redaction ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md))
 reuse a fence and tombstones and remove physical data in a background pass;
 retention stays a separate decision and must reuse this path.

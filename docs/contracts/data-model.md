@@ -842,6 +842,14 @@ An explicit rule filter reaches any ended run, as before.
   to the nil id. A cursor in a tie scans that tie again, one whose receive and
   start time no other run shares scans only its own run again, and job
   idempotency keys keep either from enqueuing a run twice (tested).
+- Every cursor is versioned ([ADR 0038](../adr/0038-migrate-then-roll-and-versioned-page-cursors.md)):
+  its kind is letters naming the list and digits its version (`runs2`,
+  `turns2`, `threads1`, `traces1`, `fb1`, `cmp1`; `m1` and `d1` inside the
+  base64url of metadata cursors). A server reads the versions it knows and
+  answers a cursor of the same list with a higher version 400
+  `cursor_version_unsupported`, so a client restarts from the first page;
+  cursors are never portable to an older API (tested:
+  `crates/orrery-api/tests/cursor_versions.rs`).
 
 ## 7. Threads
 

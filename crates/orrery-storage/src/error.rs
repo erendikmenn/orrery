@@ -17,6 +17,10 @@ pub enum StorageError {
     /// query order.
     #[error("invalid cursor")]
     InvalidCursor,
+    /// A cursor of this query in a newer version than this engine reads:
+    /// a newer server issued it (ADR 0038).
+    #[error("the cursor comes from a newer version")]
+    CursorVersionUnsupported,
     /// The write buffer is full; retry later.
     #[error("the write buffer is full")]
     Overloaded,
@@ -68,6 +72,7 @@ impl StorageError {
         match self {
             Self::Invalid(_) => "invalid",
             Self::InvalidCursor => "invalid_cursor",
+            Self::CursorVersionUnsupported => "cursor_version_unsupported",
             Self::Overloaded => "overloaded",
             Self::TooLarge { .. } => "too_large",
             Self::ShuttingDown => "shutting_down",
@@ -87,6 +92,7 @@ impl HasErrorCode for StorageError {
     fn error_code(&self) -> ErrorCode {
         match self {
             Self::Invalid(_) | Self::InvalidCursor => ErrorCode::InvalidRequest,
+            Self::CursorVersionUnsupported => ErrorCode::CursorVersionUnsupported,
             Self::Overloaded => ErrorCode::Overloaded,
             Self::TooLarge { .. } => ErrorCode::PayloadTooLarge,
             Self::ShuttingDown | Self::Unavailable { .. } => ErrorCode::Unavailable,

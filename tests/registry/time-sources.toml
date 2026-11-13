@@ -98,12 +98,12 @@ criterion_ids = ["QRY-033"]
 controls = "Default read range covers project creation minus allowed ingest age through now plus allowed lead; inclusive SDK bound converted to half-open microseconds."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Explicit start/end/runs constrain inputs, not server now; ReadWindow exposes age/lead."
 sites = [
-  { function = "run_window", line = 236, code = "(api.max_start_age, api.max_start_ahead)" },
-  { function = "run_window", line = 240, code = "ingest.config().max_start_age," },
-  { function = "run_window", line = 241, code = "ingest.config().max_start_ahead," },
-  { function = "sessions_scope", line = 277, code = "to: Timestamp::now()" },
-  { function = "sessions_scope", line = 279, code = ".saturating_add_micros(1)," },
-  { function = "scope_of_body", line = 367, code = "to: to.saturating_add_micros(1)," },
+  { function = "run_window", line = 239, code = "(api.max_start_age, api.max_start_ahead)" },
+  { function = "run_window", line = 243, code = "ingest.config().max_start_age," },
+  { function = "run_window", line = 244, code = "ingest.config().max_start_ahead," },
+  { function = "sessions_scope", line = 280, code = "to: Timestamp::now()" },
+  { function = "sessions_scope", line = 282, code = ".saturating_add_micros(1)," },
+  { function = "scope_of_body", line = 370, code = "to: to.saturating_add_micros(1)," },
 ]
 
 [[source]]
@@ -856,9 +856,9 @@ criterion_ids = ["DST-005", "DST-007"]
 controls = "Dataset modified/deleted and tag updated timestamps."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "update", line = 512, code = "modified_at = now() \\" },
-  { function = "delete", line = 565, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
-  { function = "put_tag", line = 738, code = "SET version = excluded.version, updated_at = now() \\" },
+  { function = "update", line = 513, code = "modified_at = now() \\" },
+  { function = "delete", line = 566, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
+  { function = "put_tag", line = 739, code = "SET version = excluded.version, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1351,14 +1351,14 @@ sites = [
   { function = "store_group", line = 356, code = "let started = Instant::now();" },
   { function = "store_group", line = 364, code = ".observe(started.elapsed().as_secs_f64());" },
   { function = "store_group", line = 385, code = "elapsed_ms = started.elapsed().as_millis()," },
-  { function = "insert_with_retries", line = 446, code = "let deadline = tokio::time::Instant::now() + config.write_deadline;" },
-  { function = "insert_with_retries", line = 449, code = "let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))" },
-  { function = "insert_with_retries", line = 456, code = "let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));" },
-  { function = "insert_with_retries", line = 457, code = "if tokio::time::Instant::now() + backoff >= deadline {" },
-  { function = "insert_with_retries", line = 462, code = "tokio::time::sleep(backoff).await;" },
-  { function = "insert_batches", line = 493, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
-  { function = "insert_batches", line = 517, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
-  { function = "insert_batches", line = 530, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_with_retries", line = 447, code = "let deadline = tokio::time::Instant::now() + config.write_deadline;" },
+  { function = "insert_with_retries", line = 450, code = "let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))" },
+  { function = "insert_with_retries", line = 457, code = "let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));" },
+  { function = "insert_with_retries", line = 458, code = "if tokio::time::Instant::now() + backoff >= deadline {" },
+  { function = "insert_with_retries", line = 463, code = "tokio::time::sleep(backoff).await;" },
+  { function = "insert_batches", line = 494, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_batches", line = 518, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_batches", line = 531, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
 ]
 
 [[source]]
