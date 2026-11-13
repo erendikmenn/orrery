@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,739** runner-discovered cases in
-the root test suites: 1,651 Rust, 5,056 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,740** runner-discovered cases in
+the root test suites: 1,652 Rust, 5,056 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
-body review maps 3,907 tests and retains 4,832 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,833 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -429,6 +429,8 @@ lease unit case builds its lock with the two new fields.
 Decision K9 (C-OR-02's proxy failpoint) adds two unmapped Rust cases against real
 stores: a first LLM call that never settles leaves its reservation with the lease, whose
 end returns it, and a settled one takes it from the lease once.
+Its eleventh failpoint adds one unmapped Rust unit case: the eleven points of RB H5 have
+distinct names, each armed by its own name only.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
