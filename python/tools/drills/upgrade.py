@@ -335,7 +335,18 @@ def rolling(ctx: Context) -> dict[str, Any]:
         checks[f"{leg}:acknowledged_readable"] = not any(unreadable.values())
         checks[f"{leg}:corpus_chunks"] = not legs[leg]["corpus_failed_steps"]
         checks[f"{leg}:readers_agree"] = legs[leg]["readers_diff"]["equal"]
-        checks[f"{leg}:cursors_cross_versions"] = all(c["same_page"] for c in cursors.values())
+        # ADR 0038: a newer API continues an older walk; an older one refuses a newer
+        # cursor with 400 (cursor_version_unsupported once it knows the code), and N
+        # refuses a cursor of a later version than its own with that code.
+        older = cursors["N to N-1"]
+        newer = cursors["N+1 to N"]
+        checks[f"{leg}:cursors_newer_reads_older"] = cursors["N-1 to N"]["same_page"]
+        checks[f"{leg}:cursors_older_refuses_newer"] = older["same_page"] or (
+            older["status"][1] == 400
+        )
+        checks[f"{leg}:cursors_later_version_refused"] = newer["status"] == 400 and (
+            newer["code"] == "cursor_version_unsupported"
+        )
     result["legs"] = legs
     result["full_30_minute_window"] = seconds >= 1800
     return _verdict(result, checks)
@@ -365,12 +376,30 @@ def _cross_cursors(prev_api: Process, cur_api: Process, project: str) -> dict[st
         ids = [[r["id"] for r in (p or {}).get("items", [])] for _, p in (same, other)]
         out[name] = {
             "status": [same[0], other[0]],
+            "code": _error_code(other[1]),
             "same_page": bool(cursor)
             and same[0] == other[0] == 200
             and ids[0] == ids[1]
             and bool(ids[0]),
         }
+    # N's cursor as a later version would write it (`runs2.` becomes `runs3.`).
+    _, page = request(cur_api.port, "/api/v1/runs/query", method="POST", body=body)
+    cursor = (page or {}).get("next_cursor") or ""
+    kind, _, position = cursor.partition(".")
+    family = kind.rstrip("0123456789")
+    later = f"{family}{int(kind[len(family) :] or 0) + 1}.{position}" if family else cursor
+    status, answer = request(
+        cur_api.port, "/api/v1/runs/query", method="POST", body={**body, "cursor": later}
+    )
+    out["N+1 to N"] = {"cursor_kind": later.partition(".")[0], "status": status}
+    out["N+1 to N"]["code"] = _error_code(answer)
     return out
+
+
+def _error_code(body: Any) -> str | None:
+    """The `code` of an orrery API error body, if it is one."""
+    error = body.get("error") if isinstance(body, dict) else None
+    return error.get("code") if isinstance(error, dict) else None
 
 
 #: `orrery_meta::RENUMBERED_MIGRATIONS`: (recorded version, current version).
