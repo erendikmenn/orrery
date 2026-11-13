@@ -14,10 +14,15 @@ every entry's comment.
 from __future__ import annotations
 
 import json
-import math
 from typing import Any
 
-from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, cut
+from orrery_worker.evaluators.results import (
+    EvaluatorError,
+    FeedbackResult,
+    cut,
+    finite,
+    sendable,
+)
 from orrery_worker.evaluators.templates import render
 from orrery_worker.llm import ChatResult, LLMProvider, ProviderRefusedError
 
@@ -75,7 +80,7 @@ def _check(name: str, spec: dict[str, Any], value: Any) -> None:
             bad = "a boolean"
     elif kind in ("number", "integer"):
         numeric = isinstance(value, int | float) and not isinstance(value, bool)
-        if not numeric or not math.isfinite(value):
+        if not numeric or not finite(value):
             bad = "a number"
         elif kind == "integer" and not float(value).is_integer():
             bad = "an integer"
@@ -100,7 +105,8 @@ def parse_answer(content: str, config: dict[str, Any]) -> list[FeedbackResult]:
     evaluator's output schema."""
     try:
         answer = json.loads(_strip_fence(content))
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nesting past the parser's limit (CWE-674).
         raise EvaluatorError(
             "the judge's answer is not valid JSON",
             "The judge's answer is not valid JSON: " + cut(content, 2_000),
@@ -136,7 +142,7 @@ def parse_answer(content: str, config: dict[str, Any]) -> list[FeedbackResult]:
             results.append(FeedbackResult(key=name, value=value, comment=comment))
         else:
             results.append(FeedbackResult(key=name, score=value, comment=comment))
-    return results
+    return sendable(results, "the judge's answer is not valid JSON")
 
 
 async def run_judge(

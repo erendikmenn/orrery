@@ -324,3 +324,32 @@ async def test_the_answer_content_is_parsed() -> None:
     llm = LLM(json.dumps({"ok": 3}))
     with pytest.raises(EvaluatorError):
         await run_judge(JUDGE, CONTEXT, llm)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["[" * 100000 + "]" * 100000, '{"score": ' + "[" * 100000 + "]" * 100000 + "}"],
+    ids=["bare", "inside-the-answer"],
+)
+def test_an_answer_nested_past_the_parsers_depth_is_an_evaluator_error(content: str) -> None:
+    # Red-team RT-03 (CWE-674): a judge's answer nested deeper than the
+    # parser's recursion limit failed the job as a handler error.
+    with pytest.raises(EvaluatorError) as raised:
+        parse_answer(content, {"output_schema": SCHEMA})
+    assert raised.value.public == "the judge's answer is not valid JSON"
+
+
+def test_a_judge_number_too_large_for_a_float_is_an_evaluator_error() -> None:
+    # Red-team RT-04 (CWE-681): the judge's schema check raised
+    # OverflowError for an integer past the float range.
+    with pytest.raises(EvaluatorError) as raised:
+        parse_answer('{"score": 1' + "0" * 400 + ', "note": "n"}', {"output_schema": SCHEMA})
+    assert raised.value.detail == "The judge's answer for 'score' must be a number."
+
+
+def test_a_judge_string_with_a_lone_surrogate_is_an_evaluator_error() -> None:
+    # Red-team RT-05 (CWE-20): a judge answer escaping a lone surrogate
+    # parsed into a string the worker could not send to orrery.
+    with pytest.raises(EvaluatorError) as raised:
+        parse_answer('{"score": 1, "note": "a\\ud800"}', {"output_schema": SCHEMA})
+    assert raised.value.public == "the judge's answer is not valid JSON"

@@ -170,9 +170,9 @@ criterion_ids = ["WRK-021", "BYK-008"]
 controls = "Monotonic credential-check latency and fresh UUIDv7 check-job idempotency key."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. Credential-check provider can delay its response. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "call_test", line = 472, code = "let started = Instant::now();" },
-  { function = "call_test", line = 482, code = "let latency_ms = started.elapsed().as_micros() as f64 / 1_000.0;" },
-  { function = "enqueue_check", line = 526, code = "JobId::new_v7().as_uuid().simple()" },
+  { function = "call_test", line = 498, code = "let started = Instant::now();" },
+  { function = "call_test", line = 508, code = "let latency_ms = started.elapsed().as_micros() as f64 / 1_000.0;" },
+  { function = "enqueue_check", line = 552, code = "JobId::new_v7().as_uuid().simple()" },
 ]
 
 [[source]]
@@ -1383,13 +1383,13 @@ criterion_ids = ["WRK-023", "WRK-024", "EVL-004"]
 controls = "Subprocess RLIMIT_CPU and asyncio wall deadline timeout_seconds plus WALL_SLACK_SECONDS (2s)."
 test_control = "run_code accepts timeout_seconds; resource limit affects child CPU time, not parent wall time. asyncio deadline is not injected; tests use small limits and real subprocesses."
 sites = [
-  { function = "<module>", line = 44, code = "WALL_SLACK_SECONDS = 2.0" },
-  { function = "<module>", line = 63, code = "_limit(\"RLIMIT_CPU\", limits[\"cpu_seconds\"])" },
-  { function = "run_code", line = 127, code = "timeout_seconds: int," },
-  { function = "run_code", line = 142, code = "\"cpu_seconds\": timeout_seconds," },
-  { function = "run_code", line = 179, code = "_, (stdout, over), stderr, code = await asyncio.wait_for(" },
-  { function = "run_code", line = 180, code = "work, timeout=timeout_seconds + WALL_SLACK_SECONDS" },
-  { function = "run_code", line = 188, code = "f\"The code evaluator did not finish within {timeout_seconds} s.\"," },
+  { function = "<module>", line = 54, code = "WALL_SLACK_SECONDS = 2.0" },
+  { function = "<module>", line = 126, code = "_limit(\"RLIMIT_CPU\", limits[\"cpu_seconds\"])" },
+  { function = "run_code", line = 194, code = "timeout_seconds: int," },
+  { function = "run_code", line = 209, code = "\"cpu_seconds\": timeout_seconds," },
+  { function = "run_code", line = 247, code = "_, (stdout, over), stderr, code = await asyncio.wait_for(" },
+  { function = "run_code", line = 248, code = "work, timeout=timeout_seconds + WALL_SLACK_SECONDS" },
+  { function = "run_code", line = 256, code = "f\"The code evaluator did not finish within {timeout_seconds} s.\"," },
 ]
 
 [[source]]

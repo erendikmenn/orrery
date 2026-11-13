@@ -338,6 +338,7 @@ async fn assert_multipart_within_its_reservation(text: &[u8]) {
         scope: WorkspaceScope::new(WorkspaceId::from_uuid(uuid::Uuid::nil())),
         request_id: RequestId::from_uuid(uuid::Uuid::nil()),
         limit: 1024 * 1024,
+        forbidden: false,
     };
     let budget = MemoryBudget::new(1024 * 1024 * 1024, Duration::ZERO);
     let mut reservation = budget.reservation();
@@ -409,6 +410,7 @@ async fn attachments_reservation(count: usize, name_bytes: usize) -> (usize, usi
         scope: WorkspaceScope::new(WorkspaceId::from_uuid(uuid::Uuid::nil())),
         request_id: RequestId::from_uuid(uuid::Uuid::nil()),
         limit: 1024 * 1024,
+        forbidden: false,
     };
     let budget = MemoryBudget::new(1024 * 1024 * 1024, Duration::ZERO);
     let mut reservation = budget.reservation();

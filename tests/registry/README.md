@@ -184,11 +184,11 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,690** runner-discovered cases in
-the root test suites: 1,626 Rust, 5,034 pytest (including 2,509 in
-`python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,892 tests and retains 4,798 with empty mappings. The UI's browser
-tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
+[existing-tests/](existing-tests/) records **8,710** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,049 pytest (including 2,509 in
+`python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
+body review maps 3,907 tests and retains 4,803 with empty mappings. The UI's browser
+tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -377,6 +377,15 @@ The integration case of the binary's open-file limit now points both stores at i
 silent listener, since the merged startup takes the Postgres schema lock before it reaches
 ClickHouse; its assertions check the same limits, and two messages say a store, not
 ClickHouse.
+The red-team rounds of the security workflow add two unmapped Rust cases for
+RT-01 (CWE-522): a credential's base URL moved to another origin needs its secret
+again, as an origin comparison and against real stores and two local providers.
+RT-02 (CWE-863) adds two Rust cases: a job key's multipart request is refused at
+its first attachment part, before the blob store holds a byte of it, as a reader
+case (unmapped) and against real stores (mapped to WRK-009).
+The red-team rounds also add the UI's stored-XSS corpus (X21, CWE-79), one Node case
+of `just ui-e2e`: payloads stored as trace, feedback, dataset, judge and setting content
+stay inert on every screen that shows them.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

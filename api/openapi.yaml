@@ -2335,6 +2335,10 @@ paths:
         Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
         an existing credential that cannot be decrypted returns 422. These
         checks precede secret writes, test-job enqueue and provider calls.
+        A `base_url` on another origin (scheme, host or port) than the
+        stored one needs `api_key` in the same request (400 naming
+        `api_key` otherwise, nothing changed): a stored secret goes only to
+        the origin it was entered for.
       requestBody:
         required: true
         content:
@@ -5651,6 +5655,7 @@ components:
         base_url:
           type: string
           format: uri
+          description: Another origin than the stored base URL's needs `api_key` too.
         default_model:
           type: [string, 'null']
           minLength: 1

@@ -45,6 +45,7 @@ async fn read(
         scope,
         request_id: RequestId::from_uuid(uuid::Uuid::nil()),
         limit: 1024 * 1024,
+        forbidden: false,
     };
     let budget = MemoryBudget::new(256 * 1024 * 1024, Duration::ZERO);
     let mut reservation = budget.reservation();

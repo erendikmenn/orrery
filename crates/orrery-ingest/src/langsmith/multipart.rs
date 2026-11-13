@@ -157,6 +157,10 @@ pub struct AttachmentSink<'a> {
     pub request_id: RequestId,
     /// The largest attachment.
     pub limit: u64,
+    /// Whether the request may carry no attachment (a job key's: ADR 0014).
+    /// Its first attachment part refuses the request before a byte of it
+    /// is stored.
+    pub forbidden: bool,
 }
 
 /// The start time a main part names, without decoding the operation:
@@ -372,6 +376,9 @@ where
                         .push((RejectReason::MissingMainPart, Some(run_id))),
                 }
             }
+            Some(PartName::Attachment(_, _)) if sink.forbidden => {
+                return Err(IngestError::Forbidden("attachments"));
+            }
             Some(PartName::Attachment(run_id, attachment)) => {
                 held = held.saturating_add(attachment_bytes(
                     attachment.len(),
@@ -468,6 +475,7 @@ mod tests {
             scope,
             request_id: RequestId::new_v7(),
             limit: 1 << 20,
+            forbidden: false,
         };
         let chunks: Vec<Result<Bytes, IngestError>> = body
             .chunks(7)
@@ -501,6 +509,7 @@ mod tests {
             scope: WorkspaceScope::new(WorkspaceId::new_v7()),
             request_id: RequestId::new_v7(),
             limit: 1 << 20,
+            forbidden: false,
         };
         let size = 2 * 1024 * 1024;
         let main = [b"{\"t\":\"".as_slice(), &vec![0xff; size], b"\"}"].concat();
@@ -592,6 +601,78 @@ mod tests {
         );
     }
 
+    /// CWE-863 (red-team RT-02): a job key's request is refused at its
+    /// first attachment part, before a byte of it reaches the blob store.
+    /// It was refused only after the whole body was read, leaving every
+    /// attachment it carried stored in the job's workspace.
+    #[tokio::test]
+    async fn a_request_that_may_carry_no_attachment_stores_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = url::Url::from_directory_path(directory.path()).unwrap();
+        let blob = BlobStore::open(&url).await.unwrap();
+        let attachment = part(&format!("attachment.{RUN}.x"), "text/plain", b"bytes");
+        let post = part(
+            &format!("post.{RUN}"),
+            "application/json",
+            format!(r#"{{"dotted_order":"{DOTTED}","name":"a"}}"#).as_bytes(),
+        );
+        for body in [
+            [post.clone(), attachment.clone()].concat(),
+            [attachment.clone(), post.clone()].concat(),
+        ] {
+            let body = [body, b"--B--\r\n".to_vec()].concat();
+            let budget = MemoryBudget::new(64 << 20, Duration::ZERO);
+            let mut reservation = budget.reservation();
+            #[allow(clippy::disallowed_methods)]
+            let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+            let sink = AttachmentSink {
+                blob: &blob,
+                scope,
+                request_id: RequestId::new_v7(),
+                limit: 1 << 20,
+                forbidden: true,
+            };
+            let limits = PartLimits {
+                max_operations: 10,
+                max_parts: 100,
+                max_decoded: 1 << 20,
+            };
+            let read = read_multipart(
+                stream::iter(vec![Ok(Bytes::from(body))]),
+                "B",
+                &sink,
+                limits,
+                &mut reservation,
+                0,
+            )
+            .await;
+            assert!(
+                matches!(read, Err(IngestError::Forbidden("attachments"))),
+                "{read:?}"
+            );
+        }
+        let stored: Vec<_> = walk(directory.path());
+        assert!(stored.is_empty(), "{stored:?}");
+        // The same body may store its attachment when attachments are allowed.
+        let body = [post, attachment, b"--B--\r\n".to_vec()].concat();
+        let request = read(body, &blob).await.unwrap();
+        assert_eq!(request.ops[0].attachments.len(), 1);
+        assert_eq!(walk(directory.path()).len(), 1);
+    }
+
+    fn walk(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(walk(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
+    }
+
     #[tokio::test]
     async fn broken_envelopes_and_empty_bodies_fail_as_a_whole() {
         let blob = BlobStore::in_memory();
@@ -619,6 +700,7 @@ mod tests {
             scope,
             request_id: RequestId::new_v7(),
             limit: 1 << 20,
+            forbidden: false,
         };
         let chunks: Vec<Result<Bytes, IngestError>> = vec![
             Ok(Bytes::from_static(b"--B\r\n")),
@@ -672,6 +754,7 @@ mod tests {
             scope,
             request_id: RequestId::new_v7(),
             limit: 1 << 20,
+            forbidden: false,
         };
         read_multipart(
             stream::iter(vec![Ok(Bytes::from(body))]),

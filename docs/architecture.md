@@ -1396,7 +1396,12 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   adds the provider's `Authorization` header itself. Plaintext is held in
   zeroized buffers and is never logged, returned by read endpoints,
   archived or traced. Read endpoints show only name, provider, base URL,
-  model, extra headers, rate limits and timestamps.
+  model, extra headers, rate limits and timestamps. A stored secret goes
+  only to the origin it was entered for: an update that moves the base URL
+  to another origin (scheme, host or port) must send the secret again
+  (400 naming `api_key` otherwise), so whoever may edit a credential cannot
+  send its secret to a server of their own; another path of the same origin
+  keeps it.
 - **The proxy as built** (`orrery-api`'s `v1::proxy`, `orrery-llm`):
   the job key must carry an LLM grant; the request is a JSON object of at
   most 4 MiB with messages, `stream` absent or false, and the job's model
@@ -1659,7 +1664,13 @@ backed by such measurements.
   `python -I` with an empty environment and a fresh temporary
   directory, its limits lowered by the child itself before the source
   runs (soft and hard: CPU seconds, address space, 16 MiB files, 64 open
-  files, no core dumps), its session killed after the wall-clock limit
+  files, no core dumps and, on Linux, at most 128 processes and threads
+  beyond those its user already has, so a fork bomb stops there (root is
+  exempt; red-team RT-07)), then, on Linux with Landlock (5.13 and later), put
+  in a Landlock domain of its own, so the kernel refuses it the
+  environments, memory and descriptors of every process outside it (the
+  worker's token and orrery's keys in `/proc/<pid>/environ` among them;
+  red-team RT-06), its session killed after the wall-clock limit
   plus 2 s, its result at most 1 MiB of JSON on stdout (its prints go to
   stderr). The address-space limit is enforced on Linux (a test runs
   there); macOS accepts it without enforcing it. The dry run (`POST /api/v1/evaluators/test`) runs a
@@ -1668,7 +1679,17 @@ backed by such measurements.
   interactive priority and returns the job with the feedback it would
   have written, evaluator errors included; it writes none.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
-  (credential leakage through the environment, runaway loops), not attacks.
+  (credential leakage through the environment, its own or another
+  process's, runaway loops), not attacks. The red-team campaign measured
+  what an evaluator can still do on Linux with Landlock: open TCP
+  connections (to orrery's own listeners and, on a cloud host, to the
+  instance metadata address, which the campaign did not probe), read and
+  write files its user may (outside its working directory too), and start
+  a process in a session of its own that outlives the job (bounded only
+  by the CPU limit it inherits). As the same user it can also signal the
+  worker and orrery (not probed). Its limits cannot be raised, and the
+  environments, memory and ptrace of processes outside its Landlock
+  domain are refused.
   This is acceptable while orrery is private and code evaluators are written by
   workspace members. Before code evaluators are offered to untrusted tenants,
   they need real isolation: Pyodide or Deno isolates locally, Lambda tenant

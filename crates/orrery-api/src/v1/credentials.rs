@@ -109,6 +109,18 @@ fn check_base_url(state: &AppState, url: &str) -> Result<String, ApiError> {
         .map_err(|e| invalid("base_url", &e.to_string()))
 }
 
+/// Whether two base URLs name the same origin (scheme, host and port, the
+/// scheme's default port spelled or not). A stored secret goes only to the
+/// origin it was entered for: a base URL on another origin needs the secret
+/// again, or anyone who may edit the credential could send it to a server
+/// of their own (CWE-522).
+fn same_origin(stored: &str, moved: &str) -> bool {
+    match (url::Url::parse(stored), url::Url::parse(moved)) {
+        (Ok(stored), Ok(moved)) => stored.origin() == moved.origin(),
+        _ => false,
+    }
+}
+
 fn check_secret(secret: &str) -> Result<(), ApiError> {
     if secret.is_empty()
         || secret.len() > MAX_SECRET_LEN
@@ -296,6 +308,20 @@ pub async fn update(
     let api_key = body.api_key.map(SecretString::new);
     if let Some(secret) = &api_key {
         check_secret(secret.expose())?;
+    }
+    if let (Some(moved), None) = (&base_url, &api_key) {
+        let stored = state
+            .meta()
+            .provider_credentials()
+            .get(tenant.scope(), id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("credential"))?;
+        if !same_origin(&stored.base_url, moved) {
+            return Err(invalid(
+                "api_key",
+                "must be sent again when base_url moves to another origin (scheme, host or port)",
+            ));
+        }
     }
     let keys = keys(&state)?;
     let rotated = api_key.is_some();
@@ -565,7 +591,46 @@ async fn enqueue_check(
 
 #[cfg(test)]
 mod tests {
-    use super::CredentialTest;
+    use super::{CredentialTest, same_origin};
+
+    #[test]
+    fn a_secret_follows_only_its_origin() {
+        for (stored, moved) in [
+            (
+                "https://openrouter.ai/api/v1",
+                "https://openrouter.ai/other/v1",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "https://OPENROUTER.ai:443/api/v1",
+            ),
+            ("http://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v2"),
+        ] {
+            assert!(same_origin(stored, moved), "{stored} -> {moved}");
+        }
+        for (stored, moved) in [
+            (
+                "https://openrouter.ai/api/v1",
+                "https://evil.example/api/v1",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "http://openrouter.ai/api/v1",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "https://openrouter.ai:8443/api/v1",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "https://openrouter.ai.evil.example/api/v1",
+            ),
+            ("http://127.0.0.1:8080/v1", "http://127.0.0.1:8081/v1"),
+            ("not a url", "not a url"),
+        ] {
+            assert!(!same_origin(stored, moved), "{stored} -> {moved}");
+        }
+    }
 
     #[test]
     fn absent_and_empty_test_bodies_have_the_same_defaults() {

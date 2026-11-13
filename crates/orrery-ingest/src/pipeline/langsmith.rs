@@ -138,6 +138,8 @@ impl Inner {
             scope: request.scope,
             request_id: request.request_id,
             limit: u64::try_from(limits.max_decoded_bytes).unwrap_or(u64::MAX),
+            // A job key writes no attachment: refused before one is stored.
+            forbidden: request.job_trace.is_some(),
         };
         let max_operations = self.config.max_operations;
         let counts = PartLimits {

@@ -7,16 +7,23 @@ temporary working directory removed afterwards, in a session of its own.
 Before the evaluator's source runs, the child lowers its own limits, soft
 and hard alike (so the source cannot raise them): CPU seconds (the
 timeout), address space (the memory limit, where the platform enforces
-it: Linux), file size, open files and core dumps. The parent kills the
+it: Linux), file size, open files, core dumps and, where ``/proc`` shows
+its user's processes, the processes and threads it may start
+(:data:`MAX_TASKS` beyond those its user has: a fork bomb stops there;
+root is exempt). On Linux with Landlock
+(5.13 and later) it then enters a Landlock domain of its own (with
+``no_new_privs``), so the kernel refuses it the environments, memory and
+descriptors of every process outside: the worker's token and orrery's
+keys in their ``/proc/<pid>/environ`` included. The parent kills the
 whole session after the wall-clock limit. The run and example go in as
 JSON on stdin; the result comes back as JSON on stdout, at most
 :data:`MAX_OUTPUT_BYTES` (the source's own prints go to stderr, of which
 the last :data:`MAX_STDERR_BYTES` are kept for the error message).
 
 This prevents accidents (credential leaks through the environment,
-runaway loops, memory blowups), not attacks: it is not a security
-boundary (network access, the file system and the worker's process tree
-stay reachable).
+runaway loops, memory blowups, fork bombs), not attacks: it is not a security
+boundary (network access and the file system stay reachable, and the
+source can signal the worker's process tree).
 """
 
 from __future__ import annotations
@@ -40,6 +47,9 @@ MAX_STDERR_BYTES = 16 * 1024
 MAX_INPUT_BYTES = 32 * 1024 * 1024
 #: The largest file the evaluator may write.
 MAX_FILE_BYTES = 16 * 1024 * 1024
+#: The most processes and threads the evaluator may add to those its user
+#: already has (RLIMIT_NPROC counts them per user; Linux, not for root).
+MAX_TASKS = 128
 #: Seconds the wall clock allows beyond the CPU limit (start-up, I/O).
 WALL_SLACK_SECONDS = 2.0
 
@@ -47,7 +57,7 @@ WALL_SLACK_SECONDS = 2.0
 # runs the source with print() going to stderr, and writes one JSON object
 # to the real stdout. Kept free of imports beyond the standard library.
 BOOTSTRAP = r"""
-import json, resource, sys, traceback
+import json, os, resource, sys, traceback
 
 def _limit(name, value):
     which = getattr(resource, name, None)
@@ -58,6 +68,59 @@ def _limit(name, value):
     except (ValueError, OSError):
         pass
 
+def _scope():
+    # A Landlock domain of its own (Linux 5.13 and later): the kernel then
+    # refuses this process and its children access to every process outside
+    # the domain, so the environments, memory and descriptors of the worker,
+    # orrery and the user's other processes are out of reach
+    # (/proc/<pid>/environ, ptrace, process_vm_readv). The ruleset handles
+    # only making block devices, which needs CAP_MKNOD anyway, so file access
+    # is unchanged. Without Landlock this is a no-op.
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+    except (ImportError, OSError):
+        return
+    word = ctypes.c_ulong
+    libc.syscall.restype = ctypes.c_long
+    handled = ctypes.c_uint64(1 << 11)  # LANDLOCK_ACCESS_FS_MAKE_BLOCK
+    ruleset = libc.syscall(word(444), ctypes.byref(handled), word(8), word(0))
+    if ruleset < 0:
+        return
+    try:
+        if libc.prctl(ctypes.c_int(38), word(1), word(0), word(0), word(0)) == 0:
+            libc.syscall(word(446), word(ruleset), word(0))
+    finally:
+        os.close(ruleset)
+
+def _tasks():
+    # The processes and threads of this real user, which RLIMIT_NPROC
+    # counts (0 without /proc).
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return 0
+    uid, count = os.getuid(), 0
+    for name in names:
+        if not name.isdigit():
+            continue
+        owner = threads = None
+        try:
+            with open("/proc/" + name + "/status") as status:
+                for line in status:
+                    if line.startswith("Uid:"):
+                        owner = int(line.split()[1])
+                    elif line.startswith("Threads:"):
+                        threads = int(line.split()[1])
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+        if owner == uid:
+            count += threads or 1
+    return count
+
 def _main():
     limits = json.loads(sys.argv[1])
     _limit("RLIMIT_CPU", limits["cpu_seconds"])
@@ -65,6 +128,10 @@ def _main():
     _limit("RLIMIT_FSIZE", limits["file_bytes"])
     _limit("RLIMIT_NOFILE", 64)
     _limit("RLIMIT_CORE", 0)
+    tasks = _tasks()
+    if tasks:
+        _limit("RLIMIT_NPROC", tasks + limits["tasks"])
+    _scope()
     data = json.loads(sys.stdin.buffer.read())
     out = sys.stdout
     sys.stdout = sys.stderr
@@ -142,6 +209,7 @@ async def run_code(
             "cpu_seconds": timeout_seconds,
             "memory_bytes": memory_mb * 1024 * 1024,
             "file_bytes": MAX_FILE_BYTES,
+            "tasks": MAX_TASKS,
         }
     )
     with tempfile.TemporaryDirectory(prefix="orrery-eval-") as workdir:
@@ -211,7 +279,9 @@ async def run_code(
         )
     try:
         answer = json.loads(stdout)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Nesting past the parser's recursion limit is no result either,
+        # not a failure of the worker (CWE-674).
         answer = None
     if not isinstance(answer, dict):
         raise EvaluatorError(

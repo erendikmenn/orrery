@@ -320,6 +320,97 @@ async fn credentials_are_write_only_and_checked() {
     f.drop().await;
 }
 
+/// A merge patch of a credential.
+async fn patch(router: &Router, f: &Fixture, id: &str, body: &Value) -> Answer {
+    send(router, {
+        let mut r = request(
+            Method::PATCH,
+            &format!("/api/v1/provider-credentials/{id}"),
+            Some(&f.key),
+            Some(body),
+        );
+        r.headers_mut().insert(
+            "content-type",
+            "application/merge-patch+json".parse().unwrap(),
+        );
+        r
+    })
+    .await
+}
+
+/// CWE-522 (red-team RT-01): a stored secret goes only to the origin it was
+/// entered for. Moving the base URL to another origin without the secret is
+/// refused and changes nothing, so a key of the workspace cannot send the
+/// stored secret to a server of its own; a path on the same origin moves
+/// freely, and another origin with the secret again is a rotation.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_base_url_on_another_origin_needs_the_secret_again() {
+    let f = Fixture::new().await;
+    let (home_seen, away_seen) = (Seen::default(), Seen::default());
+    let home = provider(home_seen.clone()).await;
+    let away = provider(away_seen.clone()).await;
+    let router = app(&f, true);
+    let stored = credential(&f, &router, home, "ok", None).await;
+    let id = stored["id"].as_str().unwrap().to_owned();
+    let test = |router: Router, id: String, key: String| async move {
+        call(
+            &router,
+            Method::POST,
+            &format!("/api/v1/provider-credentials/{id}/test"),
+            &key,
+            None,
+        )
+        .await
+    };
+
+    let moved = json!({"base_url": format!("http://{away}/ok"), "name": "renamed"});
+    let refused = patch(&router, &f, &id, &moved).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.body["error"]["details"]["field"], "api_key");
+    let read = call(
+        &router,
+        Method::GET,
+        &format!("/api/v1/provider-credentials/{id}"),
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(read.body["base_url"], format!("http://{home}/ok"));
+    assert_eq!(read.body["name"], stored["name"]);
+    let tested = test(router.clone(), id.clone(), f.key.clone()).await;
+    assert_eq!(tested.body["ok"], true, "{}", tested.body);
+    assert!(away_seen.0.lock().unwrap().is_empty());
+    assert_eq!(
+        home_seen.0.lock().unwrap().last().unwrap(),
+        &format!("Bearer {KEY}")
+    );
+
+    // Another path of the same origin keeps the secret.
+    let same = patch(
+        &router,
+        &f,
+        &id,
+        &json!({"base_url": format!("http://{home}/ok/")}),
+    )
+    .await;
+    assert_eq!(same.status, StatusCode::OK, "{}", same.body);
+
+    // Another origin with the secret again is a rotation.
+    let rotated = patch(
+        &router,
+        &f,
+        &id,
+        &json!({"base_url": format!("http://{away}/ok"), "api_key": "sk-moved"}),
+    )
+    .await;
+    assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
+    let tested = test(router.clone(), id.clone(), f.key.clone()).await;
+    assert_eq!(tested.body["ok"], true, "{}", tested.body);
+    assert_eq!(*away_seen.0.lock().unwrap(), ["Bearer sk-moved"]);
+    f.drop().await;
+}
+
 /// Leases every queued job with a fresh worker token; returns the jobs.
 async fn lease_all(f: &Fixture, router: &Router) -> (String, Vec<Value>) {
     let token = f.pg.meta.worker_tokens().create("tests").await.unwrap();
