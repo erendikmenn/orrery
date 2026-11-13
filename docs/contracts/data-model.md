@@ -921,8 +921,9 @@ attachment of the recorded size streams with its last chunk held back until
 the hash is known, and ends in an error instead of it when the hash differs
 (the 200 was sent before its bytes were read). Each such failure is logged
 with the blob key and the check that failed, never the bytes. Archive
-segments are read only by replay, which stops at a segment that does not
-decode with that error (`blob_corrupt`) and logs the segment's key (tested: `crates/orrery-api/tests/blob_corrupt.rs`,
+segments are read only by replay, which counts a segment that does not
+decode under `failed.corrupt_segment` of its report, logs its key and
+replays the other segments (tested: `crates/orrery-ingest/tests/replay_modes.rs`, `crates/orrery-api/tests/blob_corrupt.rs`,
 `crates/orrery-blob/src/attachment.rs`).
 
 ### 8.3 Blob key layout

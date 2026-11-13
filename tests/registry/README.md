@@ -186,10 +186,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,718** runner-discovered cases in
-the root test suites: 1,638 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,719** runner-discovered cases in
+the root test suites: 1,639 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,811 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,812 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -400,6 +400,8 @@ Decision K1 (chaos C-S3-04, a corrupt blob answers 502 `blob_corrupt`) adds five
 unmapped Rust cases: the code's status, the blob error's code, a checked attachment
 read that refuses another size and never ends a wrong value, and two against real
 stores (a corrupt offloaded payload on both read surfaces, a corrupt attachment).
+Its archive half adds one more against real stores: a replay counts a segment with a
+flipped bit as failed and replays the others.
 Decision K2 (chaos C-S3-08, `/readyz` of the writing roles probes the blob root) adds
 three unmapped Rust cases: the probe write on a read-only root, and against real
 stores a read-only root that makes a writing role unready until it is writable again
