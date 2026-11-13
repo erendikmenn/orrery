@@ -144,8 +144,14 @@ pub(crate) fn first_token_time(
         .get(CLAUDE_FIRST_TOKEN_MS)
         .and_then(Json::as_f64)
         .filter(|ms| ms.is_finite() && *ms >= 0.0 && *ms < 1e12)?;
-    #[allow(clippy::cast_possible_truncation)]
-    let micros = (milliseconds * 1e3) as i64;
+    let micros = if super::normalize::decimal_delay_rules() {
+        super::normalize::delay_micros(milliseconds, 3)
+    } else {
+        // Rules 7, kept for replay: binary64 arithmetic, truncated.
+        #[allow(clippy::cast_possible_truncation)]
+        let micros = (milliseconds * 1e3) as i64;
+        micros
+    };
     Some(start_time.saturating_add_micros(micros))
 }
 
@@ -296,6 +302,25 @@ mod tests {
             Some(call.start_time.saturating_add_micros(662_000))
         );
         assert_eq!(call.fields.model.as_deref(), Some("claude-haiku-5-5"));
+    }
+
+    /// Mapping rules 8 read `ttft_ms` as the decimal it spells: 32.3 ms is
+    /// 32,300 µs, where binary64 arithmetic (rules 7, kept for replay) gives
+    /// 32,299.
+    #[test]
+    fn ttft_ms_is_the_decimal_it_spells_from_rules_8() {
+        let call = |ms: Json| {
+            let call = one(CLAUDE_SCOPE, &claude(&[("ttft_ms", ms)]));
+            call.fields
+                .first_token_time
+                .map(|time| time.micros_since(call.start_time))
+        };
+        assert_eq!(call(json!(32.3)), Some(32_300));
+        assert_eq!(call(json!(662)), Some(662_000));
+        assert_eq!(
+            crate::json::with_mapping_rules(7, || call(json!(32.3))),
+            Some(32_299)
+        );
     }
 
     /// Data-model 4.1: `ttft_ms` ranks last, so Langfuse's completion time,

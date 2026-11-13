@@ -618,19 +618,34 @@ impl<'a> Projects<'a> {
 
     /// The project a request received at `at` meant by `name`, and whether
     /// it is live: names of live projects are unique, so the same name's
-    /// projects follow each other, and the request meant the earliest one
-    /// not deleted by then (created after `at` if that request created it).
-    /// Read-only, for replay: `None` when no such project exists.
+    /// projects follow each other, and the request meant the one not
+    /// deleted by then that had the name then, by its current name or one
+    /// a rename since replaced (`project_names`, migration 0038). With
+    /// none, it is the earliest project that had the name from its creation
+    /// on, created after `at`: the one that request created. A project that
+    /// took the name by a rename after `at` was not meant. Read-only, for
+    /// replay: `None` when no such project exists.
     pub async fn named_at(
         &self,
         scope: &WorkspaceScope,
         name: &str,
         at: Timestamp,
     ) -> Result<Option<(ProjectId, bool)>, MetaError> {
+        // `since` NULL: the name was the project's from its creation.
         let row: Option<(Uuid, bool)> = sqlx::query_as(
-            "SELECT id, deleted_at IS NULL FROM projects \
-             WHERE workspace_id = $1 AND name = $2 AND (deleted_at IS NULL OR deleted_at > $3) \
-             ORDER BY created_at, id LIMIT 1",
+            "WITH held AS ( \
+               SELECT id, created_at, deleted_at, name_since AS since, \
+                 NULL::timestamptz AS until \
+               FROM projects WHERE workspace_id = $1 AND name = $2 \
+               UNION ALL \
+               SELECT p.id, p.created_at, p.deleted_at, h.named_at, h.renamed_at \
+               FROM project_names h JOIN projects p \
+                 ON p.id = h.project_id AND p.workspace_id = h.workspace_id \
+               WHERE h.workspace_id = $1 AND h.name = $2) \
+             SELECT id, deleted_at IS NULL FROM held \
+             WHERE (deleted_at IS NULL OR deleted_at > $3) \
+               AND (until IS NULL OR until > $3) AND (since IS NULL OR since <= $3) \
+             ORDER BY coalesce(since, created_at) > $3, created_at, id LIMIT 1",
         )
         .bind(scope.workspace_id().as_uuid())
         .bind(name)

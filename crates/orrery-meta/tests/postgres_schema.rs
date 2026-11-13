@@ -395,6 +395,7 @@ async fn migrations_apply_to_a_fresh_database() {
             "jobs",
             "model_prices",
             "organizations",
+            "project_names",
             "projects",
             "provider_credentials",
             "rate_limit_buckets",

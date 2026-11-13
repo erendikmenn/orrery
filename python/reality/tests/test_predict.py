@@ -179,7 +179,7 @@ SPAN = recorded(
 
 @pytest.mark.parametrize(
     ("protocol", "rules", "row"),
-    [("langsmith-run", 5, RUN), ("otlp-http-json", 7, SPAN)],
+    [("langsmith-run", 5, RUN), ("otlp-http-json", 9, SPAN)],
     ids=("langsmith", "otlp"),
 )
 def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
@@ -228,7 +228,7 @@ def test_a_recorded_claude_code_call_reaches_the_oracle_with_its_scope(
     scope: str, expected: tuple[Any, ...]
 ) -> None:
     """Rule 7 recognizes the call only in its own scope, which comes from the request."""
-    values = delivered("otlp-http-json", 7, claude_call(scope)).predictions[0].event.values
+    values = delivered("otlp-http-json", 9, claude_call(scope)).predictions[0].event.values
     names = ("run_type", "prompt_tokens", "completion_tokens", "total_tokens")
     assert tuple(values.get(name) for name in names) == expected
 
@@ -315,7 +315,7 @@ ADAPTER_SPANS = recorded(
 
 def test_the_otel_adapters_spans_reach_the_oracle_without_a_refusal() -> None:
     """Every name `emit_otel` sends is modelled by the oracle or read by no rule."""
-    instance = delivered("otlp-http-json", 7, ADAPTER_SPANS, 3)
+    instance = delivered("otlp-http-json", 9, ADAPTER_SPANS, 3)
     values = [prediction.event.values for prediction in instance.predictions]
     assert [value["run_type"] for value in values] == ["chain", "llm", "tool"]
     assert values[0]["thread_id"] == "conversation"

@@ -990,6 +990,6 @@ async fn producer_profiles_count_each_native_model_call_once() {
         .await
         .unwrap();
     let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
-    assert_eq!(records[0].envelope.mapping_rules, 7);
+    assert_eq!(records[0].envelope.mapping_rules, 9);
     h.drop().await;
 }

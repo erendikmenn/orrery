@@ -16,7 +16,18 @@ from .provision import readers
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["up", "down", "capture-schema", "run", "replay", "minimize"]
+        "command",
+        choices=[
+            "up",
+            "down",
+            "serve",
+            "serve-worker",
+            "unserve",
+            "capture-schema",
+            "run",
+            "replay",
+            "minimize",
+        ],
     )
     parser.add_argument("plan", nargs="?", type=Path)
     parser.add_argument("--output", type=Path, default=stack.STATE / ("run-" + uuid4().hex[:8]))
@@ -24,6 +35,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261029)
     parser.add_argument("--sequences", type=int, default=500)
     parser.add_argument("--steps", type=int, default=12)
+    parser.add_argument("--count", type=int, default=1, help="serve: supplemental servers")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--signature")
     parser.add_argument("--has-start", choices=["langsmith", "all_starts"], default="all_starts")
@@ -40,6 +52,15 @@ def main() -> None:
         return
     if args.command == "down":
         stack.stop()
+        return
+    if args.command == "serve":
+        print(",".join(stack.start_extra(args.count)))
+        return
+    if args.command == "serve-worker":
+        print(stack.start_worker_server())
+        return
+    if args.command == "unserve":
+        stack.stop_extra()
         return
     if args.command == "capture-schema":
         probes = Probes(stack.STATE / "blobs")

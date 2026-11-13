@@ -101,17 +101,26 @@ class Probes:
 
     def archives(self, workspace: str) -> list[ArchiveRecord]:
         UUID(workspace)
-        for path in (self.blobs / "archive/v1" / workspace).rglob("*.seg.zst"):
+        root = self.blobs / "archive/v1" / workspace
+        for path in root.rglob("*.seg.zst"):
             if path not in self.segments:
                 self.segments[path] = list(
                     read_segment(path.read_bytes(), key=path.relative_to(self.blobs).as_posix())
                 )
         return [
             record
-            for records in self.segments.values()
+            for path, records in self.segments.items()
+            if path.is_relative_to(root)
             for record in records
             if str(record.envelope.workspace_id) == workspace
         ]
+
+    def forget(self, workspaces: list[str]) -> None:
+        """Drop the decoded segments of finished workspaces: a long campaign keeps no
+        archive of a sequence it no longer checks in memory."""
+        roots = [self.blobs / "archive/v1" / workspace for workspace in workspaces]
+        for path in [path for path in self.segments if any(path.is_relative_to(r) for r in roots)]:
+            del self.segments[path]
 
     def archive(self, workspace: str, body: bytes) -> ArchiveRecord:
         matches = [

@@ -31,9 +31,9 @@
   },
   "724d4c50-d01d-a1a2-6e05-db12a656e151": {
    "completion_tokens": 103,
-   "langsmith": "ff6a94f7dec0fbd5827a2b585e297a4626ba18502a597ba32f0050476d7b51c8",
+   "langsmith": "b9bcf666a171532205d57ba832ea85dd8c84d6b1f621fd5ec4143e03ea90afc3",
    "name": "chat claude-haiku-5-5",
-   "native": "e1717a1d27d2286ec1fce51ad99519f9aaa303fdae82d569efc7330076de4d43",
+   "native": "8f7453975f0b7252fd9d04feb1f2b3e22fa8aa27f0df9cf4795eff4ac481aaf1",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
    "prompt_tokens": 1858,
    "run_type": "llm",

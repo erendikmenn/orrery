@@ -21,10 +21,60 @@ from ..stack import ENDPOINT, PROJECT, ROOT, STATE
 from .annotation import AnnotationQueueMachine
 from .common import Context, Divergence
 from .datasets import DatasetMachine
+from .experiments import ExperimentMachine
 from .feedback import FeedbackMachine
 from .queue import QueueMachine
 from .rules import RuleMachine
+from .sdk_evaluate import SdkEvaluateMachine
 from .tenancy import TenancyMachine
+
+# IO 2.2: the entry point a write belongs to. Setup writes count too (a sequence that
+# ingests the run it scores does send E3 a write); E13 counts only a rename or delete,
+# since every sequence creates its project.
+ENTRY_POINTS = (
+    (re.compile(r"^/langsmith/runs/multipart$"), "E1"),
+    (re.compile(r"^/langsmith/runs/batch$"), "E2"),
+    (re.compile(r"^/langsmith/runs(/[^/]+)?$"), "E3"),
+    (re.compile(r"^(/langsmith/otel)?/v1/traces$"), "E4"),
+    (re.compile(r"^(/langsmith|/api/v1)/feedback"), "E5"),
+    (
+        re.compile(r"^(/langsmith(/v1/platform)?/(datasets|examples)|/api/v1/datasets)"),
+        "E6",
+    ),
+    (re.compile(r"^/api/v1/(worker|jobs)"), "E8"),
+    (re.compile(r"^/api/v1/(evaluators|evaluator-rules)"), "E9"),
+    (re.compile(r"^/api/v1/experiments"), "E10"),
+    (re.compile(r"^/api/v1/annotation-queues|^/langsmith/annotation-queues"), "E11"),
+    (re.compile(r"^/api/v1/model-prices"), "E12"),
+)
+READ_POSTS = re.compile(r"/(query|search|compare|stats)$|/items/next$|/worker/jobs/lease$")
+LIFECYCLE = re.compile(r"^(/api/v1/projects|/langsmith/sessions)/[^/]+$")
+
+
+def entry_points(log: list[Any]) -> set[str]:
+    """The IO 2.2 entry points a sequence's writes reached."""
+    result: set[str] = set()
+    for record in log:
+        method, path = record["method"], record["path"].split("?")[0]
+        if method in ("PATCH", "DELETE") and LIFECYCLE.match(path):
+            result.add("E13")
+        if method == "GET" or (method == "POST" and READ_POSTS.search(path)):
+            continue
+        for pattern, name in ENTRY_POINTS:
+            if pattern.match(path):
+                result.add(name)
+                break
+    return result
+
+
+def writes(log: list[Any]) -> int:
+    return sum(
+        1
+        for record in log
+        if record["method"] != "GET"
+        and not (record["method"] == "POST" and READ_POSTS.search(record["path"].split("?")[0]))
+    )
+
 
 MACHINES: dict[str, Any] = {
     "feedback": FeedbackMachine,
@@ -33,6 +83,8 @@ MACHINES: dict[str, Any] = {
     "rule": RuleMachine,
     "tenancy": TenancyMachine,
     "annotation": AnnotationQueueMachine,
+    "experiment": ExperimentMachine,
+    "evaluate": SdkEvaluateMachine,
 }
 
 
@@ -80,7 +132,12 @@ def execute(
         ).__name__
         c.error_info = exception_chain(exc)
         c.checks.append(
-            compare(1 if transport else 0, "sequence completes", type(exc).__name__, note=failure)
+            compare(
+                1 if transport else 0,
+                "sequence completes",
+                type(exc).__name__,
+                note=failure,
+            )
         )
     finally:
         try:
@@ -134,18 +191,27 @@ def main() -> None:
     if args.sequences < 1 or args.workers < 1 or args.max_failures < 1:
         parser.error("sequences, workers and max-failures must be positive")
     dirty = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     if dirty:
         parser.error("campaign runs require a clean committed tree")
     binary_hash = hashlib.sha256((ROOT / "target/debug/orrery").read_bytes()).hexdigest()
     args.output.mkdir(parents=True, exist_ok=True)
     commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     start = time.monotonic()
     totals: Counter[str] = Counter()
     coverage: Counter[str] = Counter()
+    points: Counter[str] = Counter()
     signatures: dict[str, Any] = {}
     records: list[Any] = []
     aborted = False
@@ -177,6 +243,9 @@ def main() -> None:
             c, failure, plan = future.result()
             totals["sequences"] += 1
             totals["requests"] += len(c.log)
+            totals["writes"] += writes(c.log)
+            reached = entry_points(c.log) | c.entry_points
+            points.update(reached)
             totals["checks"] += len(c.checks)
             totals["failed" if failure else "known_divergence" if c.known else "passed"] += 1
             if totals["failed"] >= args.max_failures:
@@ -189,6 +258,8 @@ def main() -> None:
                 "known_findings": sorted(c.known),
                 "exception_chain": c.error_info,
                 "requests": len(c.log),
+                "writes": writes(c.log),
+                "entry_points": sorted(reached),
                 "checks": len(c.checks),
             }
             records.append(record)
@@ -250,6 +321,7 @@ def main() -> None:
                 "seed": args.seed,
                 "steps": args.steps,
                 "counts": dict(totals),
+                "entry_points": dict(points),
                 "coverage": dict(coverage),
                 "seconds": time.monotonic() - start,
                 "failures": signatures,
@@ -259,7 +331,11 @@ def main() -> None:
             if totals["sequences"] % 25 == 0 or totals["sequences"] == args.sequences:
                 (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     summary["provenance"]["clean_tree_at_end"] = not subprocess.run(
-        ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps({k: v for k, v in summary.items() if k != "sequences"}), flush=True)

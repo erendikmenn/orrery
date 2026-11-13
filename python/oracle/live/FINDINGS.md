@@ -58,8 +58,9 @@ them, project and bucket totals included.
 uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/ai-usage-tokens-rank.json --strict
 ```
 
-Open. Fixing it changes what a span maps to, so it needs the rules version the
-coordinator is settling.
+Fixed by OTLP mapping rules 9 (data-model 4.1 and 9): `ai.usage.tokens` stands in
+only when the three named input sources give no count, and records of rules 8 or
+earlier replay with the old reading.
 
 ### P4 — A first chunk of whole milliseconds lands a microsecond early
 
@@ -76,10 +77,10 @@ that reads `first_token_time` differs by one microsecond, and `first_token_p50_m
 uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/first-chunk-truncated.json --strict
 ```
 
-Open. The traffic sends 1001, 4.1 and 1.001 s, so the lockstep reports this until it is
-fixed. Fixing it changes stored values, so it needs the rules version the coordinator is
-settling. Sub-microsecond values stay out of the traffic: the contract gives no rounding
-below a microsecond.
+Fixed by OTLP mapping rules 8 (data-model 4.1): each delay is the decimal its value
+spells, truncated to whole microseconds, and records of rules 7 or earlier replay with the
+old arithmetic. The traffic still sends 1001, 4.1 and 1.001 s. Sub-microsecond values stay
+out of the traffic: the oracle refuses them rather than pick a rounding.
 
 ## Contract gaps exposed by live comparisons
 

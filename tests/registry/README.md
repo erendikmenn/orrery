@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,647** runner-discovered cases in
-the root test suites: 1,602 Rust, 5,015 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,654** runner-discovered cases in
+the root test suites: 1,609 Rust, 5,015 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 108 Node e2e and 1922 UI tests. The
-body review maps 3,882 tests and retains 4,765 with empty mappings. The UI's browser
+body review maps 3,885 tests and retains 4,769 with empty mappings. The UI's browser
 tests add 88 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -319,6 +319,30 @@ and what follows them, `extra`, metadata and thread) to a failure, not an oracle
 The existing case in which thread membership is a gap where `thread_id` is one now
 names its own gap table, since the OTLP table no longer lists `thread_id`; its
 assertions are unchanged.
+The fix of the live oracle's P4 (OTLP mapping rules 8: a first-chunk delay is the
+decimal it spells) adds two Rust unit cases, one mapped to OTLP-035 and the `ttft_ms`
+one unmapped; two integration cases now expect rules 8 in the archive envelope and
+replay at the current rules, with their assertions otherwise unchanged. The same fix
+turns RL-002's strict expected failure in `python/reality` into a passing regression.
+The live oracle then reads OTLP rules 8: the real-traffic case of a reviewed version
+moves from 7 to 8 and the unread one from 8 to 7, and three real-traffic cases deliver at
+rules 8 with their assertions otherwise unchanged.
+The fix of P3 (OTLP mapping rules 9: an AI SDK embedding's `ai.usage.tokens` ranks after
+the other input counts) adds one Rust unit case mapped to OTLP-037, and the two
+integration cases expect rules 9.
+The live oracle then reads OTLP rules 9: the real-traffic case of a reviewed version
+moves from 8 to 9 and the unread one from 7 to 8, and three real-traffic cases deliver at
+rules 9 with their assertions otherwise unchanged.
+Scanning rules concurrently in a scheduler tick adds one integration case mapped to
+EVL-019: a held rule of one workspace no longer keeps another workspace's rule waiting.
+The experiment read-order fix gets its regression: one unmapped integration case in
+which the last evaluation completes while a request waits for the runner table, and no
+experiment read, list or comparison answers `finished` without its feedback.
+Replay's name history (migration 0038) adds two unmapped integration cases: a name
+resolves to the project that had it at the time, and a replay puts a run sent under a
+renamed project's old name back into that project; the fresh-database migration case now
+names the new table. Its rename trigger adds two time source anchors (`now()` when a name
+is taken away and the new one given).
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

@@ -215,7 +215,7 @@ sites = [
   { function = "runs_range", line = 52, code = "to: Timestamp::now()" },
   { function = "runs_range", line = 53, code = ".saturating_add(window.max_start_ahead)" },
   { function = "runs_range", line = 54, code = ".saturating_add_micros(1)," },
-  { function = "experiments_json", line = 168, code = "let now = Timestamp::now();" },
+  { function = "experiments_json_with", line = 200, code = "let now = Timestamp::now();" },
 ]
 
 [[source]]
@@ -478,23 +478,23 @@ criterion_ids = ["EVL-018", "EVL-019", "EVL-021", "EVL-028", "EVL-029"]
 controls = "2 s scheduler ticks, 5 s leader retries, 10 s tick budget; wall-time fresh now-grace and settle now-max(grace,120s), watermark lag, duration metrics."
 test_control = "Scheduler::with_clock accepts independent wall and monotonic adapters. Real-store tests control microsecond eligibility, backward wall jumps and monotonic work budgets without sleeps. Database lease fencing stays on Postgres time; run-loop sleeps remain configured real Tokio waits."
 sites = [
-  { function = "wall", line = 61, code = "Timestamp::now()" },
-  { function = "monotonic", line = 65, code = "self.origin.elapsed()" },
-  { function = "default", line = 99, code = "tick_interval: Duration::from_secs(2)," },
-  { function = "default", line = 100, code = "leader_retry: Duration::from_secs(5)," },
-  { function = "default", line = 104, code = "tick_budget: Duration::from_secs(10)," },
-  { function = "new", line = 175, code = "origin: Instant::now()," },
-  { function = "run", line = 223, code = "_ = stop.wait_for(|stop| *stop) => None," },
-  { function = "run", line = 248, code = "_ = stop.wait_for(|stop| *stop) => break," },
-  { function = "run", line = 249, code = "() = tokio::time::sleep(wait) => {}" },
-  { function = "tick", line = 261, code = "let started = self.clock.monotonic();" },
-  { function = "tick", line = 265, code = ".observe(self.clock.monotonic().saturating_sub(started).as_secs_f64());" },
-  { function = "tick_rules", line = 281, code = "let now = self.clock.wall();" },
-  { function = "tick_rules", line = 285, code = "if self.clock.monotonic().saturating_sub(started) >= self.config.tick_budget {" },
-  { function = "tick_rules", line = 312, code = "let rule_lag = now.micros_since(rule.fresh.received_at);" },
-  { function = "scan_rule", line = 370, code = "let grace = Duration::from_secs(u64::from(rule.grace_seconds));" },
-  { function = "scan_rule", line = 371, code = "let fresh_until = now.saturating_add_micros(-micros(grace));" },
-  { function = "scan_rule", line = 378, code = "let settle_until = now.saturating_add_micros(-micros(self.config.settle_horizon));" },
+  { function = "wall", line = 62, code = "Timestamp::now()" },
+  { function = "monotonic", line = 66, code = "self.origin.elapsed()" },
+  { function = "default", line = 105, code = "tick_interval: Duration::from_secs(2)," },
+  { function = "default", line = 106, code = "leader_retry: Duration::from_secs(5)," },
+  { function = "default", line = 110, code = "tick_budget: Duration::from_secs(10)," },
+  { function = "new", line = 182, code = "origin: Instant::now()," },
+  { function = "run", line = 230, code = "_ = stop.wait_for(|stop| *stop) => None," },
+  { function = "run", line = 255, code = "_ = stop.wait_for(|stop| *stop) => break," },
+  { function = "run", line = 256, code = "() = tokio::time::sleep(wait) => {}" },
+  { function = "tick", line = 268, code = "let started = self.clock.monotonic();" },
+  { function = "tick", line = 272, code = ".observe(self.clock.monotonic().saturating_sub(started).as_secs_f64());" },
+  { function = "tick_rules", line = 288, code = "let now = self.clock.wall();" },
+  { function = "tick_rules", line = 295, code = "if self.clock.monotonic().saturating_sub(started) >= self.config.tick_budget {" },
+  { function = "tick_rules", line = 314, code = "Some((outcome, now.micros_since(rule.fresh.received_at)))" },
+  { function = "scan_rule", line = 389, code = "let grace = Duration::from_secs(u64::from(rule.grace_seconds));" },
+  { function = "scan_rule", line = 390, code = "let fresh_until = now.saturating_add_micros(-micros(grace));" },
+  { function = "scan_rule", line = 397, code = "let settle_until = now.saturating_add_micros(-micros(self.config.settle_horizon));" },
 ]
 
 [[source]]
@@ -572,7 +572,7 @@ criterion_ids = ["OTLP-035"]
 controls = "Compute first-token time from explicit completion time or start plus TTFT seconds."
 test_control = "Span attributes and start time are inputs; no clock."
 sites = [
-  { function = "first_token_time", line = 601, code = "Some(start_time.saturating_add_micros(micros))" },
+  { function = "first_token_time", line = 609, code = "Some(start_time.saturating_add_micros(micros))" },
 ]
 
 [[source]]
@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 457, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 460, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 458, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 461, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -806,6 +806,17 @@ sites = [
 ]
 
 [[source]]
+id = "crates/orrery-meta/migrations/0038_project_name_history.sql"
+file = "crates/orrery-meta/migrations/0038_project_name_history.sql"
+criterion_ids = ["PRJ-003"]
+controls = "A rename's trigger stamps when the replaced name was taken away and when the new one was given; replay resolves a name by these database-owned timestamps against a record's receive time."
+test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
+sites = [
+  { function = "<module>", line = 34, code = "VALUES (OLD.workspace_id, OLD.id, OLD.name, OLD.name_since, now());" },
+  { function = "<module>", line = 35, code = "NEW.name_since := now();" },
+]
+
+[[source]]
 id = "crates/orrery-meta/src/api_keys.rs"
 file = "crates/orrery-meta/src/api_keys.rs"
 criterion_ids = ["KEY-004", "KEY-005"]
@@ -924,9 +935,9 @@ sites = [
   { function = "try_from", line = 334, code = ".map_err(|_| MetaError::Corrupt(\"negative heartbeat TTL\"))?," },
   { function = "create_with", line = 396, code = "let id = project.id.unwrap_or_else(ProjectId::new_v7);" },
   { function = "create_with", line = 415, code = "coalesce($9, now()), $10, $11 \\" },
-  { function = "update", line = 767, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
-  { function = "update", line = 776, code = "updated_at = now() \\" },
-  { function = "delete", line = 815, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
+  { function = "update", line = 782, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
+  { function = "update", line = 791, code = "updated_at = now() \\" },
+  { function = "delete", line = 830, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
 ]
 
 [[source]]

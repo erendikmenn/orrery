@@ -116,14 +116,14 @@ async fn a_records_version_decides_whether_a_native_call_is_a_model_run() {
         records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
     }
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].envelope.mapping_rules, 7);
+    assert_eq!(records[0].envelope.mapping_rules, 9);
     let model_run = h.run(run_id(trace_bytes, call)).await.unwrap();
     assert_eq!(model_run.summary.run_type.unwrap().as_str(), "llm");
     assert_eq!(model_run.summary.tokens.prompt_tokens, Some(12_813));
 
     // The version in force reproduces what ingest stored.
     let stored = h.ch.run_event_rows().await;
-    let current = replayed(&h, &records, 7).await;
+    let current = replayed(&h, &records, orrery_ingest::otlp::MAPPING_RULES).await;
     assert_eq!(current.run_event_rows().await, stored);
     current.drop().await;
 

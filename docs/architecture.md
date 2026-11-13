@@ -719,7 +719,9 @@ sequenceDiagram
   last page and two schedulers enqueue a page once. One process leads
   (a session-level advisory lock on a dedicated connection, checked
   before every tick; the others retry every 5 s); a tick walks the
-  enabled rules, least recently scanned first, within 10 s, and adds a
+  enabled rules, least recently scanned first, up to 8 at a time (each
+  rule's pages and cursors are its own, so one slow scan or backfill page
+  does not hold the others), starting rules within 10 s, and adds a
   page or two of each rule's backfill while it has fewer than 2,000
   queued backfill jobs. Dataset rules scan the dataset's 1,000 newest
   experiments in one read; a run's reference example (with the

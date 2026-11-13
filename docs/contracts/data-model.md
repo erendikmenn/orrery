@@ -250,7 +250,7 @@ queries), **D** = `trace_runs` (trace and run detail).
 - The raw OTel attribute map is kept in `attributes`, except redacted keys
   ([4.4](#44-personal-data)), whatever the mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
-  protocol (`otlp::MAPPING_RULES`, 7); an event's rule version is recorded
+  protocol (`otlp::MAPPING_RULES`, 9); an event's rule version is recorded
   in the archive envelope, and replay applies it, under the replay rule in
   [8.4](#84-raw-event-archive). Replaying old records under later rules is not
   implemented ([section 14](#14-open-items)).
@@ -262,7 +262,17 @@ queries), **D** = `trace_runs` (trace and run detail).
   skips such a record rather than restore their values. The rules from version 7
   on apply the producer profiles of [4.2](#42-run-types) rule 7 and
   [section 9](#9-tokens-and-cost); a record of an earlier version replays without
-  them.
+  them. From version 8 on a delay in seconds or milliseconds
+  (`gen_ai.response.time_to_first_chunk`, `ai.response.msToFirstChunk`, `ttft_ms`)
+  is the decimal number its value spells, the shortest form that reads back as
+  the same binary64, truncated to whole microseconds: 1001 ms and 1.001 s are
+  1,001,000 µs. Earlier versions multiplied in binary64 and truncated, which put
+  95 of the whole milliseconds below 5 s, such as 1001, one microsecond short; a
+  record of an earlier version replays with that arithmetic. From version 9 on an
+  AI SDK embedding's `ai.usage.tokens` is read only when `gen_ai.usage.input_tokens`,
+  `gen_ai.usage.prompt_tokens` and `llm.token_count.prompt` give no count, the order
+  of [section 9](#9-tokens-and-cost); earlier versions read it in place of
+  `gen_ai.usage.input_tokens`, ahead of the other two, and replay so.
 - Attribute values are read from the span; repeated keys keep their last
   value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
   JSON alike), so one bad string never refuses a request.
@@ -1061,11 +1071,25 @@ live wrote, so it goes to fresh tables (the replay rule below).
 
 Replay only reads the metadata store: it never creates a project. A
 `session_name` (or OTLP project name) resolves as of the record's
-`received_at`, to the earliest project of that name not deleted by then, so an
-operation that named a project deleted since is dropped like one naming its
-id, however the name was reused later. A name no project ever held at that time
-(a project renamed since: renames keep no history) drops the operation as well,
-counted in the `unknown_project` drops and logged.
+`received_at`, to the project not deleted by then that had that name then:
+by its current name or by one a rename has since replaced, since each rename
+keeps the name it replaced with the times it was given and taken away
+(`project_names`, migration 0038; tested). An operation that named a project
+renamed since therefore replays into that project, as live ingest wrote it,
+even when another project took the name later. With no project having the
+name then, it resolves to the earliest project that has had the name from
+its creation on and was created after the record, since the record's own
+request may have created it; a project that took the name by a rename after
+the record is not one. An operation that named a project deleted since is
+dropped like one naming its id, however the name was reused later, and so is
+one whose name resolves to no project, counted in the `unknown_project` drops
+and logged. Renames made before migration 0038 kept no history: such a
+project resolves as if it had its current name from its creation. In a split
+deployment, a run sent under the old name through another process before
+that process heard of the rename (milliseconds, at most the 60 s cache
+lifetime when a notification is missed: architecture, project resolution)
+went to the renamed project live, and replays to the name's holder at its
+receive time. Operations naming a project by id are unaffected.
 
 **Replay rule.** Replay has two modes. Replaying **in place** (`--allow-existing`)
 writes into tables that already hold the original events: because a replayed
@@ -1594,7 +1618,7 @@ queue).
 | `worker_tokens` | Like `api_keys` with prefix `orrw_` and no workspace: the credentials of eval worker fleets for the worker API (migration 0011). Never the secret (tested). Revoking or deleting one notifies `orrery_cache` with `worker_token:<prefix>` (migration 0013; tested). |
 | `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. A shredded key is overwritten, retired and marked `shredded`. |
 | `provider_credentials` | BYOK endpoint (`base_url` of at most 2 KiB, `default_model`, non-secret `extra_headers`), rate limits (`requests_per_minute`, `tokens_per_minute`, migration 0012) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column, and no row holds the plaintext (tested). |
-| `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. Renaming or deleting a project notifies `orrery_cache` with `project:<workspace id>:<project id>` (migration 0013; tested), so every process forgets its cached lookups. |
+| `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved; `name_since` (when the current name was given, NULL for a name held since creation). `project_names` keeps each name a rename replaced, with the times it was given and taken away, for replay ([8.4](#84-raw-event-archive); migration 0038, kept by a trigger on every rename; tested). Renaming or deleting a project notifies `orrery_cache` with `project:<workspace id>:<project id>` (migration 0013; tested), so every process forgets its cached lookups. |
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions`, `dataset_splits` | [section 11](#11-datasets-examples-and-experiments). Example `inputs` / `outputs` are canonical JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, because `jsonb` rejects `\u0000` (tested). Offloaded example payloads: JSON column NULL, `*_ref` pointer. In the `jsonb` columns (example `metadata`, project `extra`, dataset `metadata`) and in dataset and project descriptions, NUL characters are replaced by U+FFFD at write (query values holding NUL are read with U+FFFD as well; names, tags and model patterns refuse it). `datasets.example_count` and `dataset_splits` (examples per split, no row for an empty split) count the latest version and are kept by every example write (tested against a recount); each revision carries its example's `created_at` (`example_created_at`, filled by a trigger when a writer leaves it out), the order of example lists, which are read in index order (migration 0009). |
 | `feedback_configs` | Per workspace and key: continuous, categorical or freeform. |
 | `evaluators`, `evaluator_revisions` | `llm_judge` (prompt messages, output schema, model; requires a credential while live) or `code` (source, limits, declared keys); the definition is JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, so a judge's output properties keep their order (migration 0014). Each create and replace writes the next immutable revision; a delete is soft (the name is free, the credential released unless a running experiment pinned it, the rules deleted, their queued jobs cancelled), and revisions stay readable for the jobs that name them (tested). A revision keeps its credential without a foreign key, so history never blocks deleting the credential; `experiment_runner_credentials` (migration 0027) is what a running experiment retains. |

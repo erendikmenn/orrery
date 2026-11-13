@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt as _;
 use orrery_core::filter::RunFilter;
 use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
 use orrery_core::job::Priority;
@@ -82,6 +83,11 @@ pub struct SchedulerConfig {
     /// How long one tick may run; the rules it does not reach come first
     /// in the next.
     pub tick_budget: Duration,
+    /// Rules one tick scans at once. Scans of different rules are
+    /// independent (each page's jobs and cursor move in one transaction on
+    /// its own rule row), so a slow rule, a backfill page or a slow store no
+    /// longer holds every other rule's tick behind it.
+    pub scan_concurrency: usize,
     /// How far behind the present the settle cursor stays.
     pub settle_horizon: Duration,
     /// Runs one backfill page reads.
@@ -102,6 +108,7 @@ impl Default for SchedulerConfig {
             max_pages: 4,
             max_rules: 1_000,
             tick_budget: Duration::from_secs(10),
+            scan_concurrency: 8,
             settle_horizon: orrery_core::rule::SETTLE_HORIZON,
             backfill_page: 200,
             backfill_pages: 2,
@@ -279,37 +286,49 @@ impl Scheduler {
             .due(self.config.max_rules)
             .await?;
         let now = self.clock.wall();
+        // The rules come least recently scanned first: up to
+        // `scan_concurrency` are scanned at once, each started only while
+        // the tick's budget lasts, so the rules it does not reach still come
+        // first in the next tick.
+        let scans = futures_util::stream::iter(rules)
+            .map(|rule| async move {
+                if self.clock.monotonic().saturating_sub(started) >= self.config.tick_budget {
+                    return None;
+                }
+                let outcome = self.scan_rule(&rule, now).await;
+                let error = match &outcome {
+                    Ok(_) => None,
+                    Err(err) => {
+                        tracing::warn!(rule = %rule.id, error = %err, "scanning a rule failed");
+                        Some(err.rule_message())
+                    }
+                };
+                if let Err(err) = self
+                    .meta
+                    .evaluator_rules()
+                    .record_tick(rule.id, error.as_deref())
+                    .await
+                {
+                    tracing::warn!(rule = %rule.id, error = %err, "recording a rule's scan failed");
+                }
+                Some((outcome, now.micros_since(rule.fresh.received_at)))
+            })
+            .buffered(self.config.scan_concurrency.max(1))
+            .collect::<Vec<_>>()
+            .await;
         let mut report = TickReport::default();
         let mut lag = 0_i64;
-        for rule in rules {
-            if self.clock.monotonic().saturating_sub(started) >= self.config.tick_budget {
-                break;
-            }
+        for (outcome, rule_lag) in scans.into_iter().flatten() {
             report.rules += 1;
-            let outcome = self.scan_rule(&rule, now).await;
-            let error = match &outcome {
+            match outcome {
                 Ok(rule_report) => {
                     report.runs_scanned += rule_report.scanned;
                     report.jobs_enqueued += rule_report.enqueued;
                     report.backfill_runs += rule_report.backfill_scanned;
                     report.backfill_jobs += rule_report.backfill_enqueued;
-                    None
                 }
-                Err(err) => {
-                    report.failed += 1;
-                    tracing::warn!(rule = %rule.id, error = %err, "scanning a rule failed");
-                    Some(err.rule_message())
-                }
-            };
-            if let Err(err) = self
-                .meta
-                .evaluator_rules()
-                .record_tick(rule.id, error.as_deref())
-                .await
-            {
-                tracing::warn!(rule = %rule.id, error = %err, "recording a rule's scan failed");
+                Err(_) => report.failed += 1,
             }
-            let rule_lag = now.micros_since(rule.fresh.received_at);
             lag = lag.max(rule_lag);
         }
         metrics().rule_watermark_lag.set(lag / 1_000_000);

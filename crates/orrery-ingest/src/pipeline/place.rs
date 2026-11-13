@@ -219,7 +219,8 @@ impl Inner {
     /// first use. A replay only reads, as of the request's receive time, so
     /// it never adds to the live metadata, and a project that was deleted
     /// since stays deleted: its operations are refused like those naming
-    /// its id. A name no project has now (renamed since) is refused too.
+    /// its id. A project renamed since is found by the name it had then;
+    /// a name no project had then, or from its creation on, is refused.
     pub(super) async fn named_project(
         &self,
         request: &InFlight,

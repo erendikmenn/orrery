@@ -37,7 +37,7 @@ from .drivers import Operation, object_json
 # The mapping rules this model was read against, per protocol family. Any other version
 # stops at the archive boundary, so nobody runs the model on rules nobody read; README.md
 # says what each version changed and how the model answers it.
-REVIEWED_RULES = {"langsmith": 5, "otlp": 7}
+REVIEWED_RULES = {"langsmith": 5, "otlp": 9}
 
 SCALARS = (
     "name",
@@ -279,7 +279,8 @@ def normalize(
         if truncated:
             raw["truncated"] = {"span": sorted(truncated, key=str)}
         if removed:
-            raw["redacted"] = {"span": removed}
+            redacted: list[Json] = list(removed)
+            raw["redacted"] = {"span": redacted}
         values["attributes"] = raw
         values.update(
             otel_usage(
