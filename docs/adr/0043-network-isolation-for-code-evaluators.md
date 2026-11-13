@@ -77,7 +77,9 @@ sandbox state.
 - A code evaluator can no longer reach orrery's API, its stores, other hosts
   or the instance metadata service over TCP, nor Docker or other services over
   Unix sockets, nor accept TCP connections. Tests in `python/worker` and an
-  end-to-end test against the supervised worker fail without the isolation.
+  end-to-end test against the supervised worker fail without the isolation,
+  and every round of the red-team lane (`scripts/security.sh redteam`) probes
+  it on its code-sandbox surface.
 - Still open, and documented in architecture section 10: UDP in both
   directions (a datagram to any address and a bound UDP port), socket pairs,
   netlink, the file system as the worker's user, signals to the user's

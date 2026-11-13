@@ -1696,12 +1696,14 @@ backed by such measurements.
   listeners, its stores, an outside address and the instance metadata
   address 169.254.169.254 fails with `EACCES` before a packet leaves, as
   do `bind`, `listen`, MPTCP, TCP Fast Open and Unix sockets (Docker's
-  among them); tests in `python/worker` and `python/e2e` probe it. What an
-  evaluator can still do, as measured: send UDP to any address and receive
-  it on a port it binds, use socket pairs, read and write files its user
-  may (outside its working directory too), signal the worker and the other
-  processes of its user, and start a process in a session of its own that
-  outlives the job (bounded only by the CPU limit it inherits). Its limits cannot be raised, and the
+  among them); tests in `python/worker` and `python/e2e` and every red-team
+  round (`scripts/security.sh redteam`) probe it. What an evaluator can
+  still do, as those rounds measure: send UDP to any address and receive it
+  on a port it binds, use socket pairs and netlink, read and write files
+  its user may (outside its working directory too), signal the worker,
+  orrery and the other processes of its user, and start a process in a
+  session of its own that outlives the job (bounded only by the CPU limit
+  it inherits). Its limits cannot be raised, and the
   environments, memory and ptrace of processes outside its Landlock domain
   are refused. With `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX` on a kernel
   without the isolation, TCP and Unix sockets stay open as well.
