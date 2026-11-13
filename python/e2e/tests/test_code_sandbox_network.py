@@ -16,8 +16,16 @@ import pytest
 from langsmith import traceable, tracing_context
 
 from orrery_e2e import api
+from orrery_worker.evaluators.sandbox import network_gap
 
-pytestmark = pytest.mark.e2e
+# The supervised worker runs on this host: where the kernel cannot isolate the
+# network, there is no isolation to test, and this case skips.
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.skipif(
+        network_gap() is not None, reason="this kernel cannot isolate the network (ADR 0043)"
+    ),
+]
 
 # Each target is tried with connect() only: a refused connect sends no SYN,
 # so nothing reaches the outside or metadata addresses.

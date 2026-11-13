@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import socket
+import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
@@ -356,3 +358,37 @@ def test_the_worker_says_how_code_evaluators_run_as_it_starts(
         [line] = lines
         assert line.getMessage().startswith(message)
         assert "no Landlock here" in str(line.error)  # type: ignore[attr-defined]
+
+
+def test_the_sandbox_tests_run_where_the_kernel_cannot_isolate_the_network() -> None:
+    # Review of ADR 0043: run_code refuses by default where the kernel cannot
+    # isolate the network, so the sandbox's other tests failed on macOS and
+    # on Linux before 6.7 (52 of them). Under a simulated old kernel they
+    # run the weaker sandbox, as conftest.py's policy allows, and pass.
+    tests = Path(__file__).parent
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "old_kernel",
+            "-p",
+            "no:cacheprovider",
+            # Leaves out the three that wait seconds for a limit.
+            "-k",
+            "not runaway_code and not slack_past and not fork_burst",
+            str(tests / "test_sandbox_contract.py"),
+            str(tests / "test_evaluators.py"),
+        ],
+        cwd=tests.parents[1],
+        env={**os.environ, "PYTHONPATH": str(tests)},
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-4000:]
+    assert "refused on this worker" not in done.stdout
+    assert " passed" in done.stdout

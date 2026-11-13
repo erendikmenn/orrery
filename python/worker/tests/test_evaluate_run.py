@@ -321,7 +321,13 @@ async def test_rule_and_runner_evaluations_keep_distinct_provenance() -> None:
 @pytest.mark.parametrize(
     "policy",
     [
-        SandboxPolicy(isolate_network=True),
+        pytest.param(
+            SandboxPolicy(isolate_network=True),
+            marks=pytest.mark.skipif(
+                sandbox.network_gap() is not None,
+                reason="this kernel cannot isolate the network (Landlock ABI 4)",
+            ),
+        ),
         SandboxPolicy(isolate_network=False),
         SandboxPolicy(isolate_network=False, refusal="no Landlock here; set the setting"),
     ],
