@@ -11,7 +11,13 @@ import httpx
 import pytest
 from fake_orrery import JOB_KEY, job
 
-from orrery_worker.jobs import FatalError, JobError, LeasedJob, RetryableError
+from orrery_worker.jobs import (
+    FatalError,
+    JobError,
+    LeasedJob,
+    OrreryUnavailableError,
+    RetryableError,
+)
 from orrery_worker.llm import (
     ChatResult,
     CredentialUnusableError,
@@ -141,7 +147,7 @@ async def test_anything_else_in_a_200_is_not_a_chat_completion(response: httpx.R
     [
         (429, RetryableError),
         (502, RetryableError),
-        (503, RetryableError),
+        (503, OrreryUnavailableError),
         (504, RetryableError),
         (500, FatalError),
         (400, FatalError),

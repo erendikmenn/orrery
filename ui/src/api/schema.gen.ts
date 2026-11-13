@@ -1744,7 +1744,12 @@ export interface paths {
          *     `retry_after_seconds` when that is later (a provider's
          *     `Retry-After`, at most an hour), while it has attempts left; else,
          *     and for a non-retryable failure, the job ends `failed` with
-         *     `error` as its `last_error`. Fenced like the heartbeat.
+         *     `error` as its `last_error`. Fenced like the heartbeat. With `cause:
+         *     orrery_unavailable` the attempt is not consumed: the job is queued
+         *     again after 1 s doubling per such requeue to at most 60 s (at least
+         *     `retry_after_seconds`, capped at 60 s), unless it is older than the
+         *     queue's age deadline (a day) or a dependency is gone, when it ends
+         *     `failed`.
          */
         post: operations["failJob"];
         delete?: never;
@@ -3345,8 +3350,13 @@ export interface components {
             payload: components["schemas"]["JsonObject"];
             status: components["schemas"]["JobStatus"];
             priority: components["schemas"]["JobPriority"];
-            /** @description Leases so far. In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`). */
+            /** @description Leases so far, the lease epoch (it never decreases). In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`). */
             attempts: number;
+            /** @description The attempts the job consumed (`attempts - requeues`), the current lease's included while leased; only these count against `max_attempts` (ADR 0039). */
+            charged_attempts?: number;
+            /** @description Leases that ended because orrery could not answer (a worker's `orrery_unavailable` failure, a lease that expired under a Postgres restart). They consume no attempt. */
+            requeues?: number;
+            /** @description The attempts the job may consume (`charged_attempts`). */
             max_attempts: number;
             run_after: components["schemas"]["Timestamp"];
             locked_until?: components["schemas"]["NullableTimestamp"];
@@ -3440,8 +3450,17 @@ export interface components {
             error: string;
             /** @description Whether another attempt may succeed (a provider 429 or 5xx, a timeout, a shutdown). */
             retryable: boolean;
-            /** @description A provider's `Retry-After`, honored when the job is queued again. */
+            /** @description A provider's `Retry-After` (or orrery's, with `orrery_unavailable`), honored when the job is queued again. */
             retry_after_seconds?: number;
+            /**
+             * @description `job`: the job's own failure, which consumes its attempt.
+             *     `orrery_unavailable`: orrery could not answer the worker (503 or
+             *     429, a timeout, no connection), which requeues the job without
+             *     consuming an attempt and ignores `retryable` (ADR 0039).
+             * @default job
+             * @enum {string}
+             */
+            cause: "job" | "orrery_unavailable";
         };
         /** @description An OpenAI chat completion request; fields other than `model` and `stream` are sent to the provider as they are. */
         ChatCompletionRequest: {

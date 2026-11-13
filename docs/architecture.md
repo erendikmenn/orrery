@@ -1588,6 +1588,18 @@ three more attempts than it has made (attempt numbers never repeat, so
 fencing holds). Users cancel `queued` and `leased` jobs; a cancelled
 lease's key stops working at once.
 
+**Attempts are the job's own** ([ADR 0039](adr/0039-attempts-are-consumed-only-by-a-jobs-own-failures.md)):
+`attempts` is the lease epoch (every lease, never decreasing, the fence);
+`requeues` counts the leases that ended because orrery could not answer,
+and only `attempts - requeues` (`charged_attempts`) counts against
+`max_attempts`. A worker reports such an ending with `cause:
+orrery_unavailable` (orrery answered 503 or 429, timed out or was
+unreachable); the reaper treats an expired lease last renewed before
+Postgres last started the same way. Either requeues the job after 1 s
+doubling to 60 s (equal jitter, at least orrery's `Retry-After`) without
+consuming an attempt, until the job is older than `max_job_age` (a day),
+when it fails with an age-deadline error.
+
 **Rate-limit accounting:** a lease takes one call's worth from each of
 a job's buckets (one request; `estimated_units` tokens) and marks the
 job `lease_reserved`. The job's first call through the LLM proxy uses
@@ -1975,7 +1987,8 @@ plus blob lifecycle rules).
     requests that returned nothing after waiting),
     `queue_rate_limited_total` (jobs deferred and calls refused by a
     bucket), `queue_job_outcomes_total{kind, outcome}` (`succeeded`,
-    `failed`, `retried`, `expired`, `cancelled`) and
+    `failed`, `retried`, `expired`, `requeued` (a lease that ended because
+    orrery could not answer; ADR 0039), `cancelled`) and
     `queue_jobs{kind, status}` (queued and leased jobs, sampled every
     15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
     this version knows, else `other`; `queue_compaction_backlog` (terminal jobs

@@ -28,6 +28,8 @@ pub fn job_json(job: &Job) -> Value {
         "status": job.status.as_str(),
         "priority": job.priority.as_str(),
         "attempts": job.attempts,
+        "charged_attempts": job.charged_attempts(),
+        "requeues": job.requeues,
         "max_attempts": job.max_attempts,
         "run_after": job.run_after,
         "locked_until": job.locked_until,

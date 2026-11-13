@@ -63,13 +63,13 @@ const MARK_LEASED: &str = concat!(
     "UPDATE jobs j SET status = 'leased', locked_by = $2, \
          locked_until = now() + make_interval(secs => $3), attempts = j.attempts + 1, \
          lease_key_sha256 = u.hash, lease_reserved = u.reserved, updated_at = now(), \
-         first_leased_at = coalesce(j.first_leased_at, now()) \
+         first_leased_at = coalesce(j.first_leased_at, now()), renewed_at = now() \
      FROM unnest($1::uuid[], $4::bytea[], $5::bool[]) AS u(id, hash, reserved) \
      WHERE j.id = u.id RETURNING ",
     "j.id, j.workspace_id, j.kind, j.payload, j.status, j.priority, j.attempts, \
      j.max_attempts, j.run_after, j.locked_until, j.idempotency_key, j.last_error, j.result, \
      j.prompt_tokens, j.completion_tokens, j.llm_calls, j.rule_id, j.experiment_id, j.runner_owned, \
-     j.created_at, j.updated_at, j.finished_at, j.first_leased_at"
+     j.created_at, j.updated_at, j.finished_at, j.first_leased_at, j.requeues"
 );
 
 /// The most queued jobs of a group one deferral moves along with the job

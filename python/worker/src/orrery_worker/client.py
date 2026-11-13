@@ -135,16 +135,25 @@ class WorkerClient:
         await self._post(f"{job.id}/complete", body, self._timeout)
 
     async def fail(
-        self, job: LeasedJob, error: str, retryable: bool, retry_after: float | None = None
+        self,
+        job: LeasedJob,
+        error: str,
+        retryable: bool,
+        retry_after: float | None = None,
+        cause: str = "job",
     ) -> None:
         """Ends ``job``'s lease with a failure (queued again later when
-        ``retryable`` and it has attempts left)."""
+        ``retryable`` and it has attempts left). ``cause`` is ``job``, the
+        job's own failure, or ``orrery_unavailable``: orrery could not
+        answer, which requeues the job without consuming an attempt."""
         body: dict[str, Any] = {
             "worker_id": self._worker_id,
             "attempt": job.attempt,
             "error": error[:2048] or "the job failed",
             "retryable": retryable,
         }
+        if cause != "job":
+            body["cause"] = cause
         if retry_after is not None:
             body["retry_after_seconds"] = max(0, min(3600, round(retry_after)))
         await self._post(f"{job.id}/fail", body, self._timeout)

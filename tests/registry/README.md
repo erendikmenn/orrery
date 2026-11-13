@@ -174,7 +174,10 @@ network deadlines, shutdown, and worker CPU/wall limits. Each source names its
 functions, affected criteria and current test controls. `just registry` checks
 the anchors against the checkout and exports them in the matrix. Decision K2 adds three
 anchors in `orrery-api`'s `health.rs`: the blob-root write probe's interval and its
-monotonic-clock check. This is an
+monotonic-clock check. Decision K3 adds eleven: the heartbeat's `renewed_at` (the lease's
+anchor now includes it), the requeue backoff, the reaper's (its retry backoff anchor
+moves with it into `decide`) and their cap, the age deadline and its default, and the
+reaper's comparison with the Postgres start time. This is an
 implementation inventory, not a new clock abstraction or a coverage claim.
 
 Notable controls already available are `SeqClock::with_time_source`, explicit
@@ -186,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,724** runner-discovered cases in
-the root test suites: 1,644 Rust, 5,049 pytest (including 2,509 in
-`python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,817 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **8,737** runner-discovered cases in
+the root test suites: 1,649 Rust, 5,056 pytest (including 2,509 in
+`python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
+body review maps 3,907 tests and retains 4,830 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -412,6 +415,17 @@ newer dataset version cursor refused as such, and against real stores a newer ru
 projects cursor answered 400 `cursor_version_unsupported`. Two existing cursor cases
 change: a run cursor of a later version of its list is now that refusal, not an invalid
 cursor, and the metadata list's foreign cursors name another list instead of `m2`.
+Decision K3 (ADR 0039, attempts consumed only by a job's own failures) adds 13 unmapped
+cases: four Rust cases of the queue against real stores (orrery-side endings consume no
+attempt while the lease epoch keeps fencing, the job's own failures still exhaust its
+attempts, the age deadline ends the requeues, an expiry under a Postgres restart is
+requeued uncharged) and one of the worker API (the `cause` field); seven pytest cases
+in `python/worker` (the cause reported and sent, 429 and 503 and silence as orrery
+unavailable, the last attempt counted in consumed attempts and never ended by orrery's
+unavailability, the consumed attempts read with a fallback); and one UI case, the jobs
+table showing consumed attempts. Three parameter cases of `python/worker` are renamed,
+their expected error now `OrreryUnavailableError`, with bodies unchanged, and the queue's
+lease unit case builds its lock with the two new fields.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

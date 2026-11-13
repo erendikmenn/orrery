@@ -30,7 +30,7 @@ from orrery_worker.client import (
     WorkerApiError,
     WorkerClient,
 )
-from orrery_worker.jobs import JobError, LeasedJob
+from orrery_worker.jobs import JobError, LeasedJob, OrreryUnavailableError
 from orrery_worker.llm import ProxyProvider
 from orrery_worker.registry import JobContext, Registry
 from orrery_worker.settings import Settings
@@ -235,9 +235,11 @@ class Worker:
                 "job failed",
                 extra=self._extra(job, retryable=error.retryable, error=str(error)),
             )
-            await self._report(
-                job, self.client.fail, job, str(error), error.retryable, error.retry_after
-            )
+            report: tuple[Any, ...] = (job, str(error), error.retryable, error.retry_after)
+            if isinstance(error, OrreryUnavailableError):
+                # orrery could not answer: no attempt consumed (ADR 0039).
+                report = (*report, "orrery_unavailable")
+            await self._report(job, self.client.fail, *report)
         except Exception as error:
             # The message may quote payload content: report the type only.
             message = f"the job's handler failed ({type(error).__name__})"

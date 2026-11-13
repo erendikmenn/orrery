@@ -34,7 +34,7 @@ from orrery_worker.evaluators.results import (
 )
 from orrery_worker.evaluators.sandbox import run_code
 from orrery_worker.job_api import JobApi
-from orrery_worker.jobs import FatalError, JobError, RetryableError
+from orrery_worker.jobs import FatalError, JobError, OrreryUnavailableError, RetryableError
 from orrery_worker.llm import CredentialUnusableError, LeaseEndedError, ProviderRefusedError
 from orrery_worker.tracing import EvaluatorTrace, TracingLLM, now
 
@@ -222,7 +222,13 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         # Data model 12.1 row 12: the run keeps a record of why it has no score.
         error = EvaluatorError("the provider credential is unusable", str(failure))
     except RetryableError as failure:
-        if job.attempt < job.max_attempts or dry_run:
+        # orrery's own unavailability consumes no attempt (ADR 0039): never
+        # the last one, so it never turns into error feedback.
+        if (
+            isinstance(failure, OrreryUnavailableError)
+            or job.consumed < job.max_attempts
+            or dry_run
+        ):
             transient = failure
         else:
             # The last attempt: the run gets error feedback after all.

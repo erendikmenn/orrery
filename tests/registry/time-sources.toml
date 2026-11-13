@@ -272,7 +272,7 @@ sites = [
   { function = "lease", line = 89, code = "lease_for: Duration::from_secs(body.lease_seconds)," },
   { function = "lease", line = 90, code = "wait: Duration::from_secs(body.wait_seconds)," },
   { function = "heartbeat", line = 148, code = ".heartbeat(&fence, Duration::from_secs(body.extend_seconds))" },
-  { function = "fail", line = 207, code = "retry_after: body.retry_after_seconds.map(Duration::from_secs)," },
+  { function = "fail", line = 217, code = "retry_after: body.retry_after_seconds.map(Duration::from_secs)," },
 ]
 
 [[source]]
@@ -390,10 +390,13 @@ sites = [
   { function = "<module>", line = 341, code = "pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);" },
   { function = "retry_delay", line = 351, code = "let exponential = BACKOFF_BASE" },
   { function = "retry_delay", line = 361, code = "retry_after.map_or(delay, |after| delay.max(after.min(MAX_RETRY_AFTER)))" },
-  { function = "seconds_between", line = 586, code = "fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {" },
-  { function = "level", line = 593, code = "let refilled = self.tokens + self.refill_per_second * seconds_between(self.updated_at, now);" },
-  { function = "take", line = 614, code = "Err(Duration::from_secs_f64(" },
-  { function = "adjust", line = 622, code = "self.tokens = (self.level(now) + amount).min(self.capacity);" },
+  { function = "<module>", line = 366, code = "pub const REQUEUE_CAP: Duration = Duration::from_secs(60);" },
+  { function = "requeue_delay", line = 375, code = "let exponential = BACKOFF_BASE" },
+  { function = "requeue_delay", line = 385, code = "retry_after.map_or(delay, |after| delay.max(after.min(REQUEUE_CAP)))" },
+  { function = "seconds_between", line = 610, code = "fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {" },
+  { function = "level", line = 617, code = "let refilled = self.tokens + self.refill_per_second * seconds_between(self.updated_at, now);" },
+  { function = "take", line = 638, code = "Err(Duration::from_secs_f64(" },
+  { function = "adjust", line = 646, code = "self.tokens = (self.level(now) + amount).min(self.capacity);" },
 ]
 
 [[source]]
@@ -1034,7 +1037,7 @@ sites = [
   { function = "<module>", line = 57, code = "WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 AND kind = ANY($2) \\" },
   { function = "<module>", line = 64, code = "locked_until = now() + make_interval(secs => $3), attempts = j.attempts + 1, \\" },
   { function = "<module>", line = 65, code = "lease_key_sha256 = u.hash, lease_reserved = u.reserved, updated_at = now(), \\" },
-  { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()) \\" },
+  { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()), renewed_at = now() \\" },
   { function = "<module>", line = 80, code = "const DEFER: &str = \"UPDATE jobs SET run_after = $3, updated_at = now() \\" },
   { function = "<module>", line = 86, code = "const BUMP_GROUPS: &str = \"UPDATE job_groups SET last_leased_at = clock_timestamp() \\" },
   { function = "reserve", line = 131, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
@@ -1055,32 +1058,40 @@ criterion_ids = ["QUE-018"]
 controls = "Five-second fallback poll interval for long-poll leasing."
 test_control = "QueueConfig.poll_interval constructor input; no database-clock injection."
 sites = [
-  { function = "default", line = 88, code = "poll_interval: Duration::from_secs(5)," },
+  { function = "<module>", line = 73, code = "pub const DEFAULT_MAX_JOB_AGE: Duration = Duration::from_secs(24 * 3600);" },
+  { function = "default", line = 95, code = "poll_interval: Duration::from_secs(5)," },
 ]
 
 [[source]]
 id = "crates/orrery-queue/src/lifecycle.rs"
 file = "crates/orrery-queue/src/lifecycle.rs"
 criterion_ids = ["QUE-012", "QUE-013", "QUE-014", "QUE-015", "QUE-016", "WRK-002"]
-controls = "Holder fencing checks wall time after acquiring the job row lock; heartbeat extends from clock_timestamp. Completion/failure/cancellation/manual retry, reaper expiry and retry scheduling also use database time."
+controls = "Holder fencing checks wall time after acquiring the job row lock; heartbeat extends from clock_timestamp. Completion/failure/cancellation/manual retry, reaper expiry and retry scheduling also use database time. K3 (ADR 0039): a requeue's age deadline compares created_at with now(), its backoff schedules run_after from now(), and the reaper compares renewed_at with pg_postmaster_start_time()."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "db_now", line = 129, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "extend_lease", line = 161, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
-  { function = "complete_with", line = 275, code = "finished_at = now(), updated_at = now() \\" },
-  { function = "fail_with", line = 323, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
-  { function = "fail_with", line = 327, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
-  { function = "fail_with", line = 328, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
-  { function = "fail_with", line = 330, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
-  { function = "cancel_with", line = 466, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
-  { function = "cancel_with", line = 467, code = "updated_at = now() \\" },
-  { function = "retry_with", line = 525, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
-  { function = "retry_with", line = 527, code = "updated_at = now() \\" },
-  { function = "reap", line = 556, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
-  { function = "reap", line = 598, code = "retry_delay(" },
-  { function = "reap", line = 609, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
-  { function = "reap", line = 611, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
-  { function = "reap", line = 614, code = "lease_reserved = false, updated_at = now() \\" },
+  { function = "decide", line = 130, code = "requeue_delay(" },
+  { function = "decide", line = 136, code = "retry_delay(" },
+  { function = "lock", line = 185, code = "coalesce(created_at < now() - make_interval(secs => $3), false) AS too_old \\" },
+  { function = "db_now", line = 218, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "extend_lease", line = 250, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
+  { function = "extend_lease", line = 251, code = "renewed_at = clock_timestamp(), updated_at = clock_timestamp() \\" },
+  { function = "complete_with", line = 366, code = "finished_at = now(), updated_at = now() \\" },
+  { function = "fail_with", line = 416, code = "let delay = retry_delay(" },
+  { function = "fail_with", line = 424, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "fail_with", line = 425, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
+  { function = "fail_with", line = 427, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
+  { function = "requeue_with", line = 485, code = "let delay = requeue_delay(requeues, requeue.retry_after, random_jitter());" },
+  { function = "requeue_with", line = 495, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "cancel_with", line = 634, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
+  { function = "cancel_with", line = 635, code = "updated_at = now() \\" },
+  { function = "retry_with", line = 693, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
+  { function = "retry_with", line = 695, code = "updated_at = now() \\" },
+  { function = "reap", line = 720, code = "coalesce(renewed_at < pg_postmaster_start_time(), false) AS orrery_side, \\" },
+  { function = "reap", line = 721, code = "created_at < now() - make_interval(secs => $2) AS too_old \\" },
+  { function = "reap", line = 722, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
+  { function = "reap", line = 770, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
+  { function = "reap", line = 772, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
+  { function = "reap", line = 775, code = "lease_reserved = false, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1092,8 +1103,8 @@ test_control = "LeaseRequest and heartbeat durations are inputs; pure validation
 sites = [
   { function = "<module>", line = 20, code = "pub const MAX_LEASE_WAIT: Duration = Duration::from_secs(20);" },
   { function = "<module>", line = 22, code = "pub const LEASE_RANGE: (Duration, Duration) = (Duration::from_secs(10), Duration::from_secs(600));" },
-  { function = "validate", line = 317, code = "\"lease_seconds\"," },
-  { function = "validate", line = 323, code = "\"wait_seconds\"," },
+  { function = "validate", line = 333, code = "\"lease_seconds\"," },
+  { function = "validate", line = 339, code = "\"wait_seconds\"," },
 ]
 
 [[source]]
@@ -1376,7 +1387,7 @@ sites = [
   { function = "lease", line = 119, code = "answer = await self._post(\"lease\", body, self._timeout + wait_seconds)" },
   { function = "heartbeat", line = 129, code = "answer = await self._post(f\"{job.id}/heartbeat\", body, self._timeout)" },
   { function = "complete", line = 135, code = "await self._post(f\"{job.id}/complete\", body, self._timeout)" },
-  { function = "fail", line = 150, code = "await self._post(f\"{job.id}/fail\", body, self._timeout)" },
+  { function = "fail", line = 159, code = "await self._post(f\"{job.id}/fail\", body, self._timeout)" },
 ]
 
 [[source]]
@@ -1433,10 +1444,10 @@ sites = [
   { function = "_pause", line = 184, code = "await asyncio.wait_for(stop.wait(), timeout=seconds)" },
   { function = "_drain", line = 197, code = "_, pending = await asyncio.wait(tasks, timeout=self.settings.shutdown_grace_seconds)" },
   { function = "_run_job", line = 211, code = "timeout=self.settings.http_timeout_seconds," },
-  { function = "_heartbeat", line = 266, code = "interval = max(1.0, self.settings.lease_seconds / 3)" },
-  { function = "_heartbeat", line = 268, code = "await self._sleep(interval)" },
-  { function = "_heartbeat", line = 270, code = "await self.client.heartbeat(job, self.settings.lease_seconds)" },
-  { function = "_report", line = 300, code = "await self._sleep(delay)" },
+  { function = "_heartbeat", line = 268, code = "interval = max(1.0, self.settings.lease_seconds / 3)" },
+  { function = "_heartbeat", line = 270, code = "await self._sleep(interval)" },
+  { function = "_heartbeat", line = 272, code = "await self.client.heartbeat(job, self.settings.lease_seconds)" },
+  { function = "_report", line = 302, code = "await self._sleep(delay)" },
 ]
 
 [[source]]

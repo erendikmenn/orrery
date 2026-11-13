@@ -2,6 +2,13 @@
 //! (fenced by holder and attempt), and what users and the reaper do to
 //! jobs: cancel, retry, requeue expired leases.
 //!
+//! An attempt is consumed only by the job's own failure (ADR 0039): a
+//! lease that ends because orrery could not answer ([`JobQueue::requeue`],
+//! or an expiry under a Postgres restart) counts in `requeues` instead and
+//! backs off up to [`orrery_core::job::REQUEUE_CAP`], until the job is older
+//! than [`crate::QueueConfig::max_job_age`]. `attempts`, the lease epoch,
+//! still grows with every lease, so fencing never repeats a number.
+//!
 //! Whenever a lease ends with its rate-limit reservation unused (no LLM
 //! call took it), the reservation goes back to the buckets in the same
 //! transaction.
@@ -10,7 +17,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use orrery_core::ids::{JobId, RunId, TraceId, WorkspaceScope};
-use orrery_core::job::{JobKind, JobStatus, random_jitter, retry_delay};
+use orrery_core::job::{JobKind, JobStatus, random_jitter, requeue_delay, retry_delay};
 use orrery_core::metrics::{JobOutcomeLabels, metrics};
 use orrery_core::time::Timestamp;
 use serde_json::Value;
@@ -20,7 +27,7 @@ use uuid::Uuid;
 use crate::JobQueue;
 use crate::buckets;
 use crate::error::QueueError;
-use crate::model::{Failure, Fence, Job, JobRow, MAX_ERROR_LEN};
+use crate::model::{Failure, Fence, Job, JobRow, MAX_ERROR_LEN, Requeue};
 
 /// The largest result a job keeps, as JSON text.
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
@@ -53,7 +60,10 @@ pub(crate) async fn settle<T>(
 struct JobLock {
     status: String,
     attempts: i32,
+    requeues: i32,
     max_attempts: i32,
+    /// Whether the job is older than the queue's `max_job_age`.
+    too_old: bool,
     locked_by: Option<String>,
     locked_until: Option<chrono::DateTime<chrono::Utc>>,
     lease_reserved: bool,
@@ -76,6 +86,78 @@ impl JobLock {
     }
 }
 
+/// An expired lease, as the reaper reads it.
+#[derive(sqlx::FromRow)]
+struct Expired {
+    id: Uuid,
+    attempts: i32,
+    requeues: i32,
+    max_attempts: i32,
+    lease_reserved: bool,
+    rate_limit_keys: Vec<String>,
+    estimated_units: i32,
+    /// Renewed before Postgres last started: orrery could not answer.
+    orrery_side: bool,
+    too_old: bool,
+}
+
+/// What the reaper does with each expired lease, in its order.
+struct Decided {
+    retry: Vec<bool>,
+    uncharged: Vec<bool>,
+    delays: Vec<f64>,
+    errors: Vec<&'static str>,
+}
+
+/// Decides each expired lease: an orrery-side one is requeued uncharged
+/// unless the job is too old; any other consumes its attempt (ADR 0039).
+fn decide(expired: &[Expired]) -> Decided {
+    let retry: Vec<bool> = expired
+        .iter()
+        .map(|job| {
+            if job.orrery_side {
+                !job.too_old
+            } else {
+                job.attempts.saturating_sub(job.requeues) < job.max_attempts
+            }
+        })
+        .collect();
+    let uncharged: Vec<bool> = expired.iter().map(|job| job.orrery_side).collect();
+    let delays: Vec<f64> = expired
+        .iter()
+        .map(|job| {
+            let delay = if job.orrery_side {
+                requeue_delay(
+                    u32::try_from(job.requeues).unwrap_or(0).saturating_add(1),
+                    None,
+                    random_jitter(),
+                )
+            } else {
+                retry_delay(
+                    u32::try_from(job.attempts.saturating_sub(job.requeues)).unwrap_or(1),
+                    None,
+                    random_jitter(),
+                )
+            };
+            delay.as_secs_f64()
+        })
+        .collect();
+    let errors: Vec<&str> = expired
+        .iter()
+        .map(|job| match (job.orrery_side, job.too_old) {
+            (true, true) => TOO_OLD,
+            (true, false) => "the lease expired while orrery could not answer (Postgres restarted)",
+            (false, _) => "the lease expired before the job finished",
+        })
+        .collect();
+    Decided {
+        retry,
+        uncharged,
+        delays,
+        errors,
+    }
+}
+
 /// Counts a job's outcome.
 pub fn record_outcome(kind: &'static str, outcome: &'static str) {
     record_outcomes(kind, outcome, 1);
@@ -89,23 +171,30 @@ pub fn record_outcomes(kind: &'static str, outcome: &'static str, count: u64) {
         .inc_by(count);
 }
 
-/// Locks job `id` (of `workspace`, when scoped).
+/// Locks job `id` (of `workspace`, when scoped); `max_age`, when given,
+/// decides [`JobLock::too_old`].
 async fn lock(
     conn: &mut PgConnection,
     id: Uuid,
     workspace: Option<Uuid>,
+    max_age: Option<Duration>,
 ) -> Result<JobLock, QueueError> {
     let row: Option<JobLock> = sqlx::query_as(
-        "SELECT status, attempts, max_attempts, locked_by, locked_until, lease_reserved, \
-             rate_limit_keys, estimated_units \
+        "SELECT status, attempts, requeues, max_attempts, locked_by, locked_until, \
+             lease_reserved, rate_limit_keys, estimated_units, \
+             coalesce(created_at < now() - make_interval(secs => $3), false) AS too_old \
          FROM jobs WHERE id = $1 AND ($2::uuid IS NULL OR workspace_id = $2) FOR UPDATE",
     )
     .bind(id)
     .bind(workspace)
+    .bind(max_age.map(|age| age.as_secs_f64()))
     .fetch_optional(&mut *conn)
     .await?;
     row.ok_or(QueueError::NotFound)
 }
+
+/// What a requeue that would outlive the job's age deadline says.
+const TOO_OLD: &str = "the job passed its age deadline while orrery could not answer";
 
 /// Gives a lease's unused reservation back to its buckets.
 async fn release_reservation(conn: &mut PgConnection, job: &JobLock) -> Result<(), QueueError> {
@@ -151,7 +240,7 @@ async fn extend_lease(
     fence: &Fence,
     extend: Duration,
 ) -> Result<Timestamp, QueueError> {
-    let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
+    let job = lock(&mut *conn, fence.job_id.as_uuid(), None, None).await?;
     // Check after obtaining the row lock: time spent waiting for a
     // previous holder must not extend an already expired lease.
     if !job.holds(fence, db_now(&mut *conn).await?) {
@@ -159,7 +248,8 @@ async fn extend_lease(
     }
     let until: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
         "UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \
-             updated_at = clock_timestamp() WHERE id = $1 RETURNING locked_until",
+             renewed_at = clock_timestamp(), updated_at = clock_timestamp() \
+         WHERE id = $1 RETURNING locked_until",
     )
     .bind(fence.job_id.as_uuid())
     .bind(extend.as_secs_f64())
@@ -210,6 +300,7 @@ impl JobQueue {
             conn,
             fence.job_id.as_uuid(),
             Some(scope.workspace_id().as_uuid()),
+            None,
         )
         .await?;
         if !job.holds(fence, db_now(conn).await?) {
@@ -264,7 +355,7 @@ impl JobQueue {
             )
             .into());
         }
-        let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
+        let job = lock(&mut *conn, fence.job_id.as_uuid(), None, None).await?;
         if !job.holds(fence, db_now(conn).await?) {
             return Err(QueueError::LeaseLost);
         }
@@ -309,7 +400,7 @@ impl JobQueue {
         fence: &Fence,
         failure: &Failure,
     ) -> Result<Job, QueueError> {
-        let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
+        let job = lock(&mut *conn, fence.job_id.as_uuid(), None, None).await?;
         if !job.holds(fence, db_now(conn).await?) {
             return Err(QueueError::LeaseLost);
         }
@@ -319,8 +410,14 @@ impl JobQueue {
                 .bind(fence.job_id.as_uuid())
                 .fetch_one(&mut *conn)
                 .await?;
-        let retry = failure.retryable && job.attempts < job.max_attempts && dependency.is_none();
-        let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());
+        // Only the attempts the job consumed count (ADR 0039).
+        let charged = job.attempts.saturating_sub(job.requeues);
+        let retry = failure.retryable && charged < job.max_attempts && dependency.is_none();
+        let delay = retry_delay(
+            u32::try_from(charged).unwrap_or(1),
+            failure.retry_after,
+            random_jitter(),
+        );
         let row: JobRow = sqlx::query_as(concat!(
             "UPDATE jobs SET \
                  status = CASE WHEN $2 THEN 'queued' ELSE 'failed' END, \
@@ -335,6 +432,77 @@ impl JobQueue {
         .bind(retry)
         .bind(delay.as_secs_f64())
         .bind(dependency.unwrap_or_else(|| cut(&failure.error)))
+        .fetch_one(&mut *conn)
+        .await?;
+        Job::try_from(row)
+    }
+
+    /// Ends the lease of `fence` because orrery could not answer its worker
+    /// (ADR 0039): queued again after a backoff that doubles with each such
+    /// requeue up to [`orrery_core::job::REQUEUE_CAP`], consuming no attempt;
+    /// failed only when a dependency is gone or the job is older than
+    /// [`crate::QueueConfig::max_job_age`].
+    pub async fn requeue(&self, fence: &Fence, requeue: &Requeue) -> Result<Job, QueueError> {
+        let mut tx = self.pool().begin().await?;
+        let requeued = self.requeue_with(&mut tx, fence, requeue).await;
+        let job = settle(tx, requeued).await?;
+        record_outcome(
+            job.kind.metric_label(),
+            if job.status == JobStatus::Queued {
+                "requeued"
+            } else {
+                "failed"
+            },
+        );
+        Ok(job)
+    }
+
+    /// The transactional form of [`Self::requeue`].
+    pub async fn requeue_with(
+        &self,
+        conn: &mut PgConnection,
+        fence: &Fence,
+        requeue: &Requeue,
+    ) -> Result<Job, QueueError> {
+        let job = lock(
+            &mut *conn,
+            fence.job_id.as_uuid(),
+            None,
+            Some(self.config().max_job_age),
+        )
+        .await?;
+        if !job.holds(fence, db_now(conn).await?) {
+            return Err(QueueError::LeaseLost);
+        }
+        release_reservation(&mut *conn, &job).await?;
+        let dependency: Option<String> =
+            sqlx::query_scalar("SELECT job_dependency_error(j) FROM jobs j WHERE id = $1")
+                .bind(fence.job_id.as_uuid())
+                .fetch_one(&mut *conn)
+                .await?;
+        let again = dependency.is_none() && !job.too_old;
+        let requeues = u32::try_from(job.requeues).unwrap_or(0).saturating_add(1);
+        let delay = requeue_delay(requeues, requeue.retry_after, random_jitter());
+        let error = match (&dependency, job.too_old) {
+            (Some(dependency), _) => dependency.clone(),
+            (None, true) => TOO_OLD.to_owned(),
+            (None, false) => cut(&requeue.error),
+        };
+        let row: JobRow = sqlx::query_as(concat!(
+            "UPDATE jobs SET \
+                 status = CASE WHEN $2 THEN 'queued' ELSE 'failed' END, \
+                 requeues = requeues + 1, \
+                 run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \
+                 finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \
+                 last_error = $4, locked_by = NULL, locked_until = NULL, \
+                 lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \
+             WHERE id = $1 RETURNING ",
+            job_columns!()
+        ))
+        .bind(fence.job_id.as_uuid())
+        .bind(again)
+        .bind(delay.as_secs_f64())
+        .bind(error)
         .fetch_one(&mut *conn)
         .await?;
         Job::try_from(row)
@@ -456,7 +624,7 @@ impl JobQueue {
         id: JobId,
     ) -> Result<Job, QueueError> {
         let workspace = Some(scope.workspace_id().as_uuid());
-        let job = lock(&mut *conn, id.as_uuid(), workspace).await?;
+        let job = lock(&mut *conn, id.as_uuid(), workspace, None).await?;
         if job.status()?.is_finished() {
             return Err(QueueError::Conflict("the job has finished"));
         }
@@ -492,7 +660,7 @@ impl JobQueue {
         id: JobId,
     ) -> Result<Job, QueueError> {
         let workspace = Some(scope.workspace_id().as_uuid());
-        let job = match lock(&mut *conn, id.as_uuid(), workspace).await {
+        let job = match lock(&mut *conn, id.as_uuid(), workspace, None).await {
             Err(QueueError::NotFound) => {
                 let receipt: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM job_receipts WHERE job_id = $1 AND workspace_id = $2 AND compacted)",
@@ -523,7 +691,7 @@ impl JobQueue {
         let more = i32::try_from(self.inner.config.manual_retry_attempts).unwrap_or(1);
         let row: JobRow = sqlx::query_as(concat!(
             "UPDATE jobs SET status = 'queued', run_after = now(), \
-                 max_attempts = attempts + $2, result = NULL, finished_at = NULL, \
+                 max_attempts = attempts - requeues + $2, result = NULL, finished_at = NULL, \
                  updated_at = now() \
              WHERE id = $1 RETURNING ",
             job_columns!()
@@ -539,24 +707,23 @@ impl JobQueue {
     /// expired (after the backoff of their attempt), or fails those
     /// without attempts left; returns how many it handled. Safe to run in
     /// every process at once (expired rows are taken with `SKIP LOCKED`).
+    ///
+    /// A lease last taken or extended before Postgres last started expired
+    /// because orrery could not answer its heartbeats (ADR 0039): it is
+    /// requeued like [`Self::requeue`], consuming no attempt, unless the job
+    /// is past [`crate::QueueConfig::max_job_age`].
     pub async fn reap(&self) -> Result<usize, QueueError> {
-        #[derive(sqlx::FromRow)]
-        struct Expired {
-            id: Uuid,
-            attempts: i32,
-            max_attempts: i32,
-            lease_reserved: bool,
-            rate_limit_keys: Vec<String>,
-            estimated_units: i32,
-        }
         let mut tx = self.pool().begin().await?;
         let expired: Vec<Expired> = sqlx::query_as(
-            "SELECT id, attempts, max_attempts, lease_reserved, rate_limit_keys, \
-                 estimated_units \
+            "SELECT id, attempts, requeues, max_attempts, lease_reserved, rate_limit_keys, \
+                 estimated_units, \
+                 coalesce(renewed_at < pg_postmaster_start_time(), false) AS orrery_side, \
+                 created_at < now() - make_interval(secs => $2) AS too_old \
              FROM jobs WHERE status = 'leased' AND locked_until < now() \
              ORDER BY locked_until LIMIT $1 FOR UPDATE SKIP LOCKED",
         )
         .bind(i64::from(self.inner.config.reap_batch))
+        .bind(self.inner.config.max_job_age.as_secs_f64())
         .fetch_all(&mut *tx)
         .await?;
         if expired.is_empty() {
@@ -579,7 +746,9 @@ impl JobQueue {
             let locked = JobLock {
                 status: "leased".to_owned(),
                 attempts: job.attempts,
+                requeues: job.requeues,
                 max_attempts: job.max_attempts,
+                too_old: job.too_old,
                 locked_by: None,
                 locked_until: None,
                 lease_reserved: true,
@@ -588,47 +757,42 @@ impl JobQueue {
             };
             release_reservation(&mut tx, &locked).await?;
         }
-        let retry: Vec<bool> = expired
-            .iter()
-            .map(|job| job.attempts < job.max_attempts)
-            .collect();
-        let delays: Vec<f64> = expired
-            .iter()
-            .map(|job| {
-                retry_delay(
-                    u32::try_from(job.attempts).unwrap_or(1),
-                    None,
-                    random_jitter(),
-                )
-                .as_secs_f64()
-            })
-            .collect();
-        let outcomes: Vec<(String, String)> = sqlx::query_as(
+        let Decided {
+            retry,
+            uncharged,
+            delays,
+            errors,
+        } = decide(&expired);
+        let outcomes: Vec<(String, String, bool)> = sqlx::query_as(
             "UPDATE jobs j SET \
                  status = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN 'queued' ELSE 'failed' END, \
+                 requeues = j.requeues + CASE WHEN u.uncharged THEN 1 ELSE 0 END, \
                  run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \
                                   ELSE j.run_after END, \
                  finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \
-                 last_error = coalesce(job_dependency_error(j), 'the lease expired before the job finished'), \
+                 last_error = coalesce(job_dependency_error(j), u.error), \
                  locked_by = NULL, locked_until = NULL, lease_key_sha256 = NULL, \
                  lease_reserved = false, updated_at = now() \
-             FROM unnest($1::uuid[], $2::bool[], $3::float8[]) AS u(id, retry, delay) \
-             WHERE j.id = u.id RETURNING j.kind, j.status",
+             FROM unnest($1::uuid[], $2::bool[], $3::float8[], $4::bool[], $5::text[]) \
+                 AS u(id, retry, delay, uncharged, error) \
+             WHERE j.id = u.id RETURNING j.kind, j.status, u.uncharged",
         )
         .bind(&ids)
         .bind(&retry)
         .bind(&delays)
+        .bind(&uncharged)
+        .bind(&errors)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
-        for (kind, status) in outcomes {
+        for (kind, status, uncharged) in outcomes {
             let kind = JobKind::new(&kind).map_or("other", |kind| kind.metric_label());
             record_outcome(
                 kind,
-                if status == "queued" {
-                    "expired"
-                } else {
-                    "failed"
+                match (status == "queued", uncharged) {
+                    (true, true) => "requeued",
+                    (true, false) => "expired",
+                    (false, _) => "failed",
                 },
             );
         }
@@ -646,7 +810,9 @@ mod tests {
         let lock = JobLock {
             status: "leased".to_owned(),
             attempts: 1,
+            requeues: 0,
             max_attempts: 3,
+            too_old: false,
             locked_by: Some("token/w".to_owned()),
             locked_until: Some(end.to_datetime()),
             lease_reserved: true,

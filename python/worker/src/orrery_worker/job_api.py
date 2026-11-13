@@ -2,10 +2,12 @@
 the evaluator revision, the run and the reference example its grants
 name, ingest its evaluator run tree, write its feedback.
 
-Errors map to job errors: 429 and 5xx are retryable (honoring
-``Retry-After``), 401 means the lease ended, 404 means what the job names
-is gone (an evaluator error), other statuses are fatal. Messages hold the
-status and the server's error code, never a body.
+Errors map to job errors: 503, 429 and no answer at all mean orrery itself
+could not answer (``OrreryUnavailableError``, which consumes no attempt;
+ADR 0039), other 5xx are retryable (honoring ``Retry-After``), 401 means
+the lease ended, 404 means what the job names is gone (an evaluator error),
+other statuses are fatal. Messages hold the status and the server's error
+code, never a body.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import Any
 import httpx
 
 from orrery_worker.evaluators.results import EvaluatorError
-from orrery_worker.jobs import FatalError, RetryableError
+from orrery_worker.jobs import FatalError, OrreryUnavailableError, RetryableError
 from orrery_worker.llm import LeaseEndedError
 
 #: The largest payload field read for an evaluation (an offloaded one is
@@ -53,7 +55,9 @@ def check(response: httpx.Response, what: str) -> None:
     message = f"orrery answered {status} ({_code(response)}) to {what}"
     if status == 401:
         raise LeaseEndedError(message)
-    if status == 429 or status >= 500:
+    if status in (429, 503):
+        raise OrreryUnavailableError(message, _retry_after(response))
+    if status >= 500:
         raise RetryableError(message, _retry_after(response))
     if status == 404:
         raise EvaluatorError(f"{what}: not found", f"orrery found nothing for {what}.")
@@ -93,7 +97,9 @@ class JobApi:
         try:
             response = await self._api.get(path, params=params or None)
         except httpx.TransportError as error:
-            raise RetryableError(f"orrery is unreachable ({type(error).__name__})") from None
+            raise OrreryUnavailableError(
+                f"orrery is unreachable ({type(error).__name__})"
+            ) from None
         check(response, what)
         return decode(response, what)
 
@@ -170,7 +176,9 @@ class JobApi:
                 f"{self._url}/langsmith/runs/batch", json={"post": posts, "patch": patches}
             )
         except httpx.TransportError as error:
-            raise RetryableError(f"orrery is unreachable ({type(error).__name__})") from None
+            raise OrreryUnavailableError(
+                f"orrery is unreachable ({type(error).__name__})"
+            ) from None
         check(response, "ingesting the evaluator run")
 
     async def feedback(self, body: dict[str, Any]) -> str:
@@ -179,7 +187,9 @@ class JobApi:
         try:
             response = await self._api.post("/feedback", json=body)
         except httpx.TransportError as error:
-            raise RetryableError(f"orrery is unreachable ({type(error).__name__})") from None
+            raise OrreryUnavailableError(
+                f"orrery is unreachable ({type(error).__name__})"
+            ) from None
         if response.status_code == 400:
             raise EvaluatorError(
                 "orrery refused the evaluator's feedback",
@@ -196,6 +206,8 @@ class JobApi:
         try:
             response = await self._api.delete(f"/feedback/{feedback_id}", params={"key": key})
         except httpx.TransportError as error:
-            raise RetryableError(f"orrery is unreachable ({type(error).__name__})") from None
+            raise OrreryUnavailableError(
+                f"orrery is unreachable ({type(error).__name__})"
+            ) from None
         if response.status_code != 404:
             check(response, "removing superseded feedback")
