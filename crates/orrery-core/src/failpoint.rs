@@ -122,10 +122,23 @@ pub fn crash(name: &str) {
 
 /// Never finishes if the failpoint `name` is armed: keeps one half of a
 /// two-part write from starting, so the crash at the other half lands
-/// between the two.
-pub async fn hold(name: &str) {
-    if armed(name) {
-        std::future::pending::<()>().await;
+/// between the two. Without the feature it is a ready future that keeps
+/// nothing of `name`, so a default build holds no point's name.
+#[inline]
+pub fn hold(name: &str) -> impl Future<Output = ()> + Send + 'static {
+    #[cfg(feature = "failpoints")]
+    {
+        let armed = armed(name);
+        async move {
+            if armed {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    #[cfg(not(feature = "failpoints"))]
+    {
+        let _ = name;
+        std::future::ready(())
     }
 }
 
