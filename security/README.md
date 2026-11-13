@@ -58,9 +58,10 @@ Python worker. The ten surfaces are `anonymous`, `other-tenant`, `revoked-expire
 `job-key`, `worker-token`, `malicious-content`, `judge`, `malicious-provider`,
 `hostile-ingest` and `code-sandbox`; the seed (default: the round's number) samples
 the generated probes. Each surface needs at least 50 probes (critique X14). A probe
-that makes a claim is rerun three times; a round is dry when no probe makes a claim,
-no server logs an error or exits and the fake provider's canary listener is never
-reached, and only a dry round exits 0. `DIR` (default
+that makes a claim is rerun three times; a round is dry when every selected surface
+completed, no probe makes a claim, no server logs an error or exits and the fake
+provider's canary listener is never reached, and only a dry round exits 0 (a round
+that crashes records `"completed": false` and its error in `summary.json`). `DIR` (default
 `target/security/redteam/round-N`) receives `summary.json` (counts, candidates with
 their reruns, what the code sandbox measured), `probes.jsonl` (one line per request:
 status, latency, body hash, never a credential) and the servers' logs.

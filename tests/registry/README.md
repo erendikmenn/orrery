@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,748** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,087 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,751** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,090 pytest (including 2,512 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,836 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,839 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -403,8 +403,10 @@ state in the evaluator run's metadata and a refusal as an error preview, mapped 
 EVL-012 and EVL-013) and one end-to-end case against the supervised worker; the rest
 are unmapped, since no criterion covers network isolation.
 The red-team lane (`scripts/security.sh redteam`, `python/security/redteam`) is a
-driver, not a runner-discovered suite: its modules hold no `test_*` cases, so it adds
-no records, and its rounds' evidence lives outside the repository.
+driver, not a runner-discovered suite: its modules hold no `test_*` cases, and its
+rounds' evidence lives outside the repository. Its review adds three unmapped cases in
+`python/security/test_redteam_rounds.py`: only a round whose selected surfaces all
+completed is dry, so a crashed round's `summary.json` never reads as a pass.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test

@@ -1,7 +1,9 @@
 """One red-team round: every surface's probes, three verification reruns per candidate.
 
-A round is dry when no probe makes a claim and no server logs an error or exits.
-The exit status is 0 for a dry round, 1 otherwise; ``summary.json`` in the output
+A round is dry when every selected surface completed, no probe makes a claim and no
+server logs an error or exits. The exit status is 0 for a dry round, 1 otherwise (a
+round that crashes raises, and its summary says ``"completed": false`` with the
+error, never dry); ``summary.json`` in the output
 directory records each surface's probe count, every candidate with its reruns and
 what the code sandbox measured, and ``probes.jsonl`` every request (statuses and
 body hashes, never a credential).
@@ -97,6 +99,7 @@ def main(argv: list[str] | None = None) -> None:
         "sandbox_measured": measured,
     }
     started = time.time()
+    completed = False
     try:
         r.start()
         token = r.worker_token("redteam")
@@ -169,12 +172,18 @@ def main(argv: list[str] | None = None) -> None:
                     print("      " + line[:300], flush=True)
             surfaces[surface] = counts
             (out / "summary.json").write_text(json.dumps(summary, indent=2))
+        completed = True
+    except BaseException as error:
+        # A crashed or interrupted round is no evidence of a dry one.
+        summary["error"] = f"{type(error).__name__}: {str(error)[:500]}"
+        raise
     finally:
         stub.stop = True
         summary["seconds"] = round(time.time() - started)
         summary["stub_requests"] = len(stub.seen)
         summary["canary_hits"] = stub.canary_hits
-        summary["dry"] = not candidates and stub.canary_hits == 0
+        summary["completed"] = completed
+        summary["dry"] = completed and not candidates and stub.canary_hits == 0
         for mode in ("local", "api-key", "sandbox"):
             source = r.stack.directory / f"{mode}.jsonl"
             if source.exists():
