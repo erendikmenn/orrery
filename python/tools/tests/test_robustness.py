@@ -363,3 +363,181 @@ def test_diagnostic_evidence_never_contains_arbitrary_log_values() -> None:
     assert result["Postgres error:"] == 1
     assert result["SSLRequest"] == 1
     assert synthetic not in json.dumps(result)
+
+
+def test_third_opinion_reports_a_split_between_model_rust_and_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from soak import audit
+
+    run = str(uuid.uuid4())
+    model = {"name": "a", "status": "success", "end_time": 5}
+    monkeypatch.setattr(audit, "rust_merge", lambda records: {run: {"run_id": run, **model}})
+    agreed = audit.third_opinion({run: model}, {run: dict(model)}, [])
+    assert agreed["split_count"] == 0
+    assert agreed["runs_compared"] == 1
+
+    monkeypatch.setattr(
+        audit, "rust_merge", lambda records: {run: {"run_id": run, **model, "end_time": 6}}
+    )
+    split = audit.third_opinion({run: model}, {run: dict(model)}, [])
+    assert split["split_count"] == 1
+    assert split["splits"][0] == {
+        "run": run,
+        "field": "end_time",
+        "model": 5,
+        "rust": 6,
+        "live": 5,
+    }
+
+    monkeypatch.setattr(audit, "rust_merge", lambda records: {})
+    absent = audit.third_opinion({run: model}, {run: dict(model)}, [])
+    assert absent["splits"] == [{"run": run, "reason": "absent from the Rust merge"}]
+
+
+def test_every_admitted_scenario_names_an_implemented_fault() -> None:
+    from soak.catalog import ACTIONS, CATALOG, read_scenario
+    from soak.scenarios import SCENARIOS
+
+    admitted = [read_scenario(path.stem) for path in sorted(CATALOG.glob("*.toml"))]
+    for spec in admitted:
+        action = spec["fault"]["action"]
+        assert action in ACTIONS
+        if not spec["blocked_reason"]:
+            assert action != "blocked", spec["id"]
+            assert 0 < spec["recovery_deadline_s"] <= 300
+            assert spec["schedule"]["fault_s"] <= 300
+        overlay = SCENARIOS[action].overlay if action in SCENARIOS else None
+        if overlay:
+            assert (Path(__file__).resolve().parents[3] / overlay).is_file(), overlay
+
+
+def test_a_status_line_is_read_and_anything_else_is_none() -> None:
+    import socket
+
+    from soak.scenarios import read_status
+
+    for payload, expected in (
+        (b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n", 400),
+        (b"garbage\r\n", None),
+        (b"", None),
+    ):
+        left, right = socket.socketpair()
+        with left, right:
+            right.sendall(payload)
+            right.shutdown(socket.SHUT_WR)
+            assert read_status(left, 2) == expected
+
+
+def test_the_otlp_request_is_a_length_delimited_span() -> None:
+    from soak.scenarios import otlp_request, protobuf_field
+
+    assert protobuf_field(1, 300) == b"\x08\xac\x02"
+    assert protobuf_field(2, b"ab") == b"\x12\x02ab"
+    message = otlp_request("n", 1000)
+    # resource_spans (field 1) wrapping scope_spans and the padded span name.
+    assert message[0] == 0x0A
+    assert 1000 < len(message) < 1200
+
+
+def test_the_balancer_retries_a_dead_backend_on_the_survivor() -> None:
+    import http.server
+    import threading
+
+    from soak.common import request
+    from soak.scenarios import Balancer, free_lane_port
+
+    class Ok(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            return
+
+    survivor = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ok)
+    threading.Thread(target=survivor.serve_forever, daemon=True).start()
+    dead = free_lane_port(set())
+    balancer = Balancer(free_lane_port({dead}), [dead, survivor.server_address[1]])
+    try:
+        status, _, _ = request(balancer.server.server_address[1], "/x", method="POST", body=b"{}")
+        assert status == 202
+        assert balancer.retries == 1
+    finally:
+        balancer.close()
+        survivor.shutdown()
+
+
+def test_a_cut_link_holds_bytes_until_it_is_restored() -> None:
+    import socket
+    import threading
+
+    from soak.scenarios import TcpLink
+
+    server = socket.create_server(("127.0.0.1", 0))
+    accepted: list[socket.socket] = []
+    threading.Thread(target=lambda: accepted.append(server.accept()[0]), daemon=True).start()
+    link = TcpLink(server.getsockname()[1], set())
+    try:
+        client = socket.create_connection(("127.0.0.1", link.port), timeout=5)
+        link.cut.set()
+        client.sendall(b"held")
+        for _ in range(50):
+            if accepted:
+                break
+            threading.Event().wait(0.05)
+        upstream = accepted[0]
+        upstream.settimeout(0.5)
+        with pytest.raises(TimeoutError):
+            upstream.recv(4)
+        link.cut.clear()
+        upstream.settimeout(5)
+        assert upstream.recv(4) == b"held"
+        client.close()
+        upstream.close()
+    finally:
+        link.close()
+        server.close()
+
+
+def test_a_single_body_starts_its_dotted_order_with_its_start_time() -> None:
+    from datetime import UTC, datetime
+
+    from soak.scenarios import single_body
+
+    start = datetime(2026, 11, 12, 1, 2, 3, 456789, tzinfo=UTC)
+    body = json.loads(single_body("r", start, None, 1))
+    assert body["dotted_order"] == "20261112T010203456789Zr"
+    assert "end_time" not in body
+    assert body["outputs"] == {"probe": 1}
+
+
+def test_a_run_waits_for_a_free_stack_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from soak import run as runner
+
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-robustness-7"})
+    listings = iter(
+        [
+            "orrery-trial\norrery-w4\norrery-uiw\nscoliva115\n",
+            "orrery-trial\norrery-w4\norrery-campaign-robustness-7\n",
+        ]
+    )
+    monkeypatch.setattr(stack, "command", lambda args, **_: next(listings))
+    monkeypatch.setattr("soak.run.time.sleep", lambda seconds: None)
+    # Three other orrery projects: wait; two plus this one's own: go.
+    assert runner.wait_for_stack_slot(stack) >= 0
+    with pytest.raises(StopIteration):
+        next(listings)
+
+
+def test_clickhouse_error_markers_keep_only_the_numeric_code() -> None:
+    synthetic = "SYNTHETIC_PRIVATE_LOG_VALUE"
+    logs = f"storage error: ClickHouse error 81 (UNKNOWN_DATABASE) {synthetic} ClickHouse error 81 "
+    result = probes.diagnostic_markers(logs)
+    assert result["storage error:"] == 1
+    assert result["ClickHouse error 81"] == 2
+    assert synthetic not in json.dumps(result)
+    assert "UNKNOWN_DATABASE" not in json.dumps(result)

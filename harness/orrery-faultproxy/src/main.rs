@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use anyhow::{Context, bail};
 use clap::Parser;
-use orrery_faultproxy::{Fault, control_router, serve};
+use orrery_faultproxy::{Fault, Stats, control_router_with_stats, serve_with_stats};
 use tokio::{net::TcpListener, sync::watch};
 
 #[derive(Parser)]
@@ -33,16 +33,18 @@ async fn main() -> anyhow::Result<()> {
         .context("bind control API")?;
     let (faults, receiver) = watch::channel(Fault::default());
     let (shutdown, stopped) = watch::channel(false);
-    let mut proxy = tokio::spawn(serve(
+    let stats = std::sync::Arc::new(Stats::default());
+    let mut proxy = tokio::spawn(serve_with_stats(
         listener,
         args.upstream,
         receiver,
         stopped,
         args.max_connections,
+        std::sync::Arc::clone(&stats),
     ));
     let control_shutdown = shutdown.subscribe();
     let mut api = tokio::spawn(async move {
-        axum::serve(control, control_router(faults))
+        axum::serve(control, control_router_with_stats(faults, stats))
             .with_graceful_shutdown(async move {
                 let mut receiver = control_shutdown;
                 let _ = receiver.wait_for(|stopped| *stopped).await;

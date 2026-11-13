@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CLK-06"
 description = "orrery process 10 min behind Postgres"
 expected_behavior = "leases, `run_after` and buckets use Postgres `now()` (consistent); the proxy and worker deadlines use process time: lease expiry versus heartbeat interval must still leave margin"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; image built with --features test-clock; two real orrery-worker processes"
+coverage = "single-create durability and archive audit (receive-time bound widened by 10 min); every orrery process runs 10 min behind Postgres from its start (ORRERY_TEST_CLOCK_OFFSET_MS) while a code rule's 24 runs are leased and completed: every job succeeds, each run has exactly one feedback, and no two seq blocks of one process overlap"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing process test clock and live worker/lease timing fixture."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,13 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "clock_skew"
+startup_offset_ms = -600000
+service = "ingest"
+write_window_s = 40
+sleep_s = 2
+steps = [[40, {}]]

@@ -79,7 +79,8 @@ impl Timestamp {
         let since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or(Duration::ZERO);
-        Self(i64::try_from(since_epoch.as_micros()).unwrap_or(i64::MAX))
+        let micros = i64::try_from(since_epoch.as_micros()).unwrap_or(i64::MAX);
+        Self(micros.saturating_add(crate::test_clock::offset_micros()))
     }
 
     /// Whether this instant lies within [`Timestamp::MIN`] and

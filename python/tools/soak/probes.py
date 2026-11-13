@@ -20,6 +20,34 @@ from typing import Any
 from .common import ROLES, Stack, append_json, now_us, request
 
 
+def file_blob_counts(stack: Stack) -> dict[str, Any]:
+    """The same inventory for a file:// blob root, listed inside the ingest container."""
+    listing = stack.command(
+        [
+            "docker",
+            "exec",
+            stack.container("ingest"),
+            "find",
+            "/var/lib/orrery/blobs",
+            "-type",
+            "f",
+            "-printf",
+            "%s %P\\n",
+        ],
+        timeout=30,
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for line in listing.splitlines():
+        size, _, key = line.partition(" ")
+        prefix = key.split("/")[0]
+        if prefix not in ("archive", "payloads", "attachments", "examples"):
+            prefix = "other"
+        count = counts.setdefault(prefix, {"objects": 0, "bytes": 0})
+        count["objects"] += 1
+        count["bytes"] += int(size or 0)
+    return {"prefixes": counts, "complete": True}
+
+
 def blob_counts(port: int) -> dict[str, Any]:
     """SigV4 ListObjectsV2, bounded at 10,000 objects; report incomplete inventories."""
     counts: dict[str, dict[str, int]] = {}
@@ -106,6 +134,9 @@ def sample(stack: Stack, ports: dict[str, int], output: Path) -> dict[str, Any]:
                     "worker": "ORRERY_WORKER_PORT",
                 }[role]
             ]
+            if role == "ingest" and stack.env.get("ORRERY_INGEST_METRICS_PORT"):
+                # A separate metrics listener (C-NET-04) takes /metrics off the main one.
+                port = int(stack.env["ORRERY_INGEST_METRICS_PORT"])
             status, _, metrics = request(port, "/metrics")
             if status != 200:
                 raise ValueError("metrics unavailable")
@@ -148,7 +179,11 @@ def sample(stack: Stack, ports: dict[str, int], output: Path) -> dict[str, Any]:
     except Exception as error:
         row["errors"]["postgres"] = type(error).__name__
     try:
-        row["blobs"] = blob_counts(ports["ORRERY_S3_PORT"])
+        row["blobs"] = (
+            file_blob_counts(stack)
+            if stack.env.get("ORRERY_CHAOS_FILE_BLOBS")
+            else blob_counts(ports["ORRERY_S3_PORT"])
+        )
     except Exception as error:
         row["errors"]["blobs"] = type(error).__name__
     row["free_disk_bytes"] = shutil.disk_usage(output).free
@@ -252,11 +287,17 @@ def canaries(
     stop: threading.Event,
     interval: float,
     failed: threading.Event,
+    paused: threading.Event | None = None,
 ) -> None:
+    """Writes a canary every `interval`; none while `paused` is set (a scenario
+    that needs the only write in flight, such as an armed failpoint)."""
     sequence = 0
     try:
         while not stop.is_set():
             started = time.monotonic()
+            if paused is not None and paused.is_set():
+                stop.wait(0.2)
+                continue
             append_json(output / "canaries.jsonl", canary(ports, run_id, sequence))
             sequence += 1
             stop.wait(max(0, interval - (time.monotonic() - started)))
@@ -302,5 +343,12 @@ def diagnostic_markers(logs: str) -> dict[str, int]:
             "terminating connection due to administrator command",
             "57P03",
             "57P01",
+            "storage error:",
+            "ClickHouse rejected the request",
+            "ClickHouse client error",
         )
+    } | {
+        # Only the numeric code of "ClickHouse error <code> (<NAME>)" is kept.
+        f"ClickHouse error {code}": logs.count(f"ClickHouse error {code} ")
+        for code in sorted(set(re.findall(r"ClickHouse error (\d{1,4}) ", logs)))
     }

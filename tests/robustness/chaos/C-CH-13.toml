@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CH-13"
 description = "SIGKILL during `orrery migrate` at each statement of migrations 0001\u20130010 on an empty database, and during 0007 (column DEFAULTs over existing parts) and 0008/0009 (`IDEMPOTENT_COPIES` of feedback) over loaded data; and two processes migrating at once (H-13)"
 expected_behavior = "restart completes every migration (statements are idempotent by design, `crates/orrery-storage/src/migrations.rs`)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; migrations of separate databases through one-off containers"
+coverage = "single-create durability and archive audit; orrery migrate SIGKILLed at a seeded point of a clean migration's duration on each of 12 fresh databases, each then migrated again to completion, and two migrations run at once on another: every ClickHouse table and the Postgres schema equal a clean migration's, and at least half of the kills interrupt a migration; statement-boundary hooks and the loaded-data variants (0007-0009) of RB are not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing statement-boundary migration fault hooks and populated old-schema fixtures."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,10 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 240
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
+action = "migration_kill"
 service = "none"
+kills = 12

@@ -3,7 +3,7 @@ schema_version = 1
 # Implementation inventory at f47b651, with existing anchors refreshed after milestone 2b.
 # Later clock additions are not yet inventoried; associations are not test coverage.
 # Every site is file:function plus a literal source line. <module> denotes constants/SQL DDL.
-# No process-wide test clock is available; some tests of one timer run on Tokio's paused clock (test-util, dev-only).
+# No process-wide test clock is available outside the test-only `test-clock` feature (orrery_core::test_clock, chaos scenarios C-CLK-03..06); some tests of one timer run on Tokio's paused clock (test-util, dev-only).
 
 [[source]]
 id = "crates/orrery-api/src/attachments.rs"
@@ -467,8 +467,8 @@ sites = [
   { function = "now", line = 79, code = "let since_epoch = SystemTime::now()" },
   { function = "now", line = 80, code = ".duration_since(UNIX_EPOCH)" },
   { function = "now", line = 81, code = ".unwrap_or(Duration::ZERO);" },
-  { function = "saturating_add", line = 133, code = "self.saturating_add_micros(micros)" },
-  { function = "saturating_sub", line = 140, code = "self.saturating_add_micros(micros.saturating_neg())" },
+  { function = "saturating_add", line = 134, code = "self.saturating_add_micros(micros)" },
+  { function = "saturating_sub", line = 141, code = "self.saturating_add_micros(micros.saturating_neg())" },
 ]
 
 [[source]]
@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 488, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 489, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 530, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 545, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 562, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 574, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 606, code = "RequestId::new_v7()," },
-  { function = "create_filed", line = 642, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 492, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 493, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 534, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 549, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 566, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 578, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 610, code = "RequestId::new_v7()," },
+  { function = "create_filed", line = 646, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -582,8 +582,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "check_feedback", line = 176, code = "max_age: self.config.max_start_age," },
-  { function = "check_feedback", line = 177, code = "max_ahead: self.config.max_start_ahead," },
+  { function = "check_feedback", line = 177, code = "max_age: self.config.max_start_age," },
+  { function = "check_feedback", line = 178, code = "max_ahead: self.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -594,8 +594,8 @@ controls = "Periodic deferred resolution and wall-time comparison against each u
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. deferred_interval is configurable; received_at can be backdated in component tests; resolve_workspace receives now internally and final_pass bypasses delay."
 sites = [
   { function = "resolve_loop", line = 28, code = "let mut ticks = tokio::time::interval(inner.config.deferred_interval);" },
-  { function = "resolve_deferred", line = 70, code = "let now = Timestamp::now();" },
-  { function = "resolve_workspace", line = 292, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
+  { function = "resolve_deferred", line = 73, code = "let now = Timestamp::now();" },
+  { function = "resolve_workspace", line = 295, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
 ]
 
 [[source]]
@@ -947,7 +947,7 @@ sites = [
 id = "crates/orrery-meta/src/rules.rs"
 file = "crates/orrery-meta/src/rules.rs"
 criterion_ids = ["EVL-020", "EVL-023", "EVL-025"]
-controls = "Initial/reset watermarks, backfill started/finished and last scheduler tick/error times; grace persisted."
+controls = "Initial/reset watermarks from the process wall clock (ADR 0026: the clock of receive times and of the scheduler); backfill started/finished and last scheduler tick/error times from Postgres now(); grace persisted."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
   { function = "<module>", line = 52, code = "pub grace_seconds: u32," },
@@ -956,14 +956,14 @@ sites = [
   { function = "<module>", line = 223, code = "filter, sampling_rate, grace_seconds, watermark, watermark_start_time, \\" },
   { function = "try_from", line = 301, code = "grace_seconds: u32::try_from(row.grace_seconds).unwrap_or(0)," },
   { function = "grace", line = 332, code = "i32::try_from(write.grace_seconds).unwrap_or(i32::MAX)" },
-  { function = "create", line = 382, code = "project_id, dataset_id, filter, sampling_rate, grace_seconds, watermark, \\" },
-  { function = "create", line = 386, code = "ELSE now() END AS at) s \\" },
-  { function = "replace", line = 482, code = "sampling_rate = $10, grace_seconds = $11, updated_at = now(), \\" },
-  { function = "replace", line = 497, code = "THEN 'epoch'::timestamptz ELSE now() END AS at \\" },
-  { function = "start_backfill", line = 566, code = "backfill_started_at = now(), backfill_finished_at = NULL \\" },
-  { function = "advance_backfill_with", line = 661, code = "backfill_finished_at = CASE WHEN $7 THEN now() ELSE NULL END, \\" },
-  { function = "record_tick", line = 687, code = "\"UPDATE evaluator_rules SET last_tick_at = now(), \\" },
-  { function = "record_tick", line = 689, code = "last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at ELSE now() END \\" },
+  { function = "create", line = 398, code = "project_id, dataset_id, filter, sampling_rate, grace_seconds, watermark, \\" },
+  { function = "create", line = 416, code = ".bind((self.clock)().to_datetime())" },
+  { function = "replace", line = 499, code = "sampling_rate = $10, grace_seconds = $11, updated_at = now(), \\" },
+  { function = "replace", line = 529, code = ".bind((self.clock)().to_datetime())" },
+  { function = "start_backfill", line = 584, code = "backfill_started_at = now(), backfill_finished_at = NULL \\" },
+  { function = "advance_backfill_with", line = 679, code = "backfill_finished_at = CASE WHEN $7 THEN now() ELSE NULL END, \\" },
+  { function = "record_tick", line = 705, code = "\"UPDATE evaluator_rules SET last_tick_at = now(), \\" },
+  { function = "record_tick", line = 707, code = "last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at ELSE now() END \\" },
 ]
 
 [[source]]
@@ -1179,14 +1179,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 200, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 201, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 203, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 234, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 258, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 263, code = "stop_timeout," },
-  { function = "stopped", line = 333, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 458, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 217, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 218, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 220, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 251, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 275, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 280, code = "stop_timeout," },
+  { function = "stopped", line = 350, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 475, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]
@@ -1343,19 +1343,19 @@ sites = [
   { function = "default", line = 79, code = "flush_interval: Duration::from_millis(250)," },
   { function = "default", line = 82, code = "insert_timeout: Duration::from_secs(20)," },
   { function = "default", line = 84, code = "write_deadline: Duration::from_secs(30)," },
-  { function = "collect", line = 299, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
-  { function = "collect", line = 315, code = "() = tokio::time::sleep_until(deadline) => break," },
-  { function = "store_group", line = 355, code = "let started = Instant::now();" },
-  { function = "store_group", line = 363, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "store_group", line = 384, code = "elapsed_ms = started.elapsed().as_millis()," },
-  { function = "insert_with_retries", line = 445, code = "let deadline = tokio::time::Instant::now() + config.write_deadline;" },
-  { function = "insert_with_retries", line = 448, code = "let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))" },
-  { function = "insert_with_retries", line = 455, code = "let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));" },
-  { function = "insert_with_retries", line = 456, code = "if tokio::time::Instant::now() + backoff >= deadline {" },
-  { function = "insert_with_retries", line = 461, code = "tokio::time::sleep(backoff).await;" },
-  { function = "insert_batches", line = 492, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
-  { function = "insert_batches", line = 516, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
-  { function = "insert_batches", line = 529, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "collect", line = 300, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
+  { function = "collect", line = 316, code = "() = tokio::time::sleep_until(deadline) => break," },
+  { function = "store_group", line = 356, code = "let started = Instant::now();" },
+  { function = "store_group", line = 364, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "store_group", line = 385, code = "elapsed_ms = started.elapsed().as_millis()," },
+  { function = "insert_with_retries", line = 446, code = "let deadline = tokio::time::Instant::now() + config.write_deadline;" },
+  { function = "insert_with_retries", line = 449, code = "let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))" },
+  { function = "insert_with_retries", line = 456, code = "let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));" },
+  { function = "insert_with_retries", line = 457, code = "if tokio::time::Instant::now() + backoff >= deadline {" },
+  { function = "insert_with_retries", line = 462, code = "tokio::time::sleep(backoff).await;" },
+  { function = "insert_batches", line = 493, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_batches", line = 517, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_batches", line = 530, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
 ]
 
 [[source]]

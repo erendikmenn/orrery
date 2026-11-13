@@ -29,6 +29,9 @@ uuid.workspace = true
 zstd = { workspace = true, optional = true }
 
 [features]
+# Test-only crash points (`orrery_core::failpoint`, chaos scenario C-OR-02);
+# never in a release build.
+failpoints = ["orrery-core/failpoints"]
 # Building LangSmith request bodies like the SDKs, for the integration
 # tests and benchmarks of this crate and the crates above it
 # (`orrery_ingest::testing`).

@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-WK-04"
 description = "worker ignoring SIGTERM during orrery shutdown"
 expected_behavior = "SIGKILL after a third of the shutdown timeout; its jobs return through the reaper"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles plus an all process supervising a worker that ignores SIGTERM (overlay worker-ignores-term.yml), S3, TCP store proxies"
+coverage = "single-create durability and archive audit; docker stop of the all process: the worker is SIGKILLed after a third of the 25 s shutdown timeout, orrery exits 0 within 25 s; held jobs returning through the reaper are not covered (the worker holds none)"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing SIGTERM-ignoring Python worker fixture and lease-reaper observations."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 40
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "worker_ignores_term"
+service = "worker"

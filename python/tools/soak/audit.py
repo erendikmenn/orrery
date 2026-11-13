@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
@@ -24,7 +25,22 @@ from orrery_oracle.merge import merge
 from orrery_oracle.model.archive import ArchiveRecord, read_segment
 from orrery_oracle.model.events import Identity, make_event, timestamp_us
 
-from .common import acknowledged, request
+from .common import ROOT, acknowledged, request
+
+# The Rust reference merge (`MergedRun::merge`), built by the runner as an example
+# of orrery-core: a diagnostic third opinion beside the oracle and the live read.
+MERGECHECK = ROOT / "target/debug/examples/mergecheck"
+THIRD_OPINION_KEYS = (
+    "name",
+    "run_type",
+    "dotted_order",
+    "tags",
+    "inputs",
+    "outputs",
+    "start_time",
+    "end_time",
+    "status",
+)
 
 
 def s3_get(
@@ -135,18 +151,87 @@ def expected_fields(record: ArchiveRecord) -> dict[str, Any]:
     }
 
 
+def rust_event(record: ArchiveRecord) -> dict[str, Any]:
+    """One single-create archive record as the input line of `mergecheck`."""
+    wire = json.loads(record.body)
+    envelope = record.envelope
+    return {
+        "workspace_id": str(envelope.workspace_id),
+        "trace_id": wire["trace_id"],
+        "run_id": wire["id"],
+        "request_id": str(envelope.request_id),
+        "index": 0,
+        "seq": envelope.seq_base,
+        "kind": "start",
+        "start_time_us": timestamp_us(wire["start_time"]),
+        "received_at_us": envelope.received_us,
+        "fields": {
+            **{name: wire.get(name) for name in ("name", "run_type", "dotted_order", "tags")},
+            **{name: wire[name] for name in ("inputs", "outputs", "error") if name in wire},
+            "end_time_us": timestamp_us(wire["end_time"]) if wire.get("end_time") else None,
+        },
+    }
+
+
+def rust_merge(records: list[ArchiveRecord]) -> dict[str, dict[str, Any]]:
+    """Merge every archived event of the given runs with `MergedRun::merge`."""
+    lines = "".join(json.dumps(rust_event(record)) + "\n" for record in records)
+    result = subprocess.run(
+        [str(MERGECHECK)], input=lines, capture_output=True, text=True, timeout=300, check=False
+    )
+    if result.returncode:
+        raise RuntimeError("mergecheck failed; output suppressed")
+    merged = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    return {row["run_id"]: row for row in merged}
+
+
+def third_opinion(
+    expected: dict[str, dict[str, Any]],
+    live: dict[str, dict[str, Any]],
+    records: list[ArchiveRecord],
+) -> dict[str, Any]:
+    """Compare oracle, live read and Rust merge per run and field (rule O1)."""
+    rust = rust_merge(records)
+    splits: list[dict[str, Any]] = []
+    for run, model in expected.items():
+        reference = rust.get(run)
+        if reference is None:
+            splits.append({"run": run, "reason": "absent from the Rust merge"})
+            continue
+        for key in THIRD_OPINION_KEYS:
+            opinions = {
+                "model": model.get(key),
+                "rust": reference.get(key),
+                "live": live.get(run, {}).get(key),
+            }
+            if not opinions["model"] == opinions["rust"] == opinions["live"]:
+                splits.append({"run": run, "field": key, **opinions})
+    return {
+        "oracle": "orrery_core::run::MergedRun::merge (examples/mergecheck.rs)",
+        "runs_compared": len(expected),
+        "archived_events_merged": len(records),
+        "splits": splits[:50],
+        "split_count": len(splits),
+    }
+
+
 def audit_single(
     ledger: Path,
     records: list[ArchiveRecord],
     port: int,
     *,
     snapshots: dict[str, Any] | None = None,
+    skew_us: int = 1000000,
 ) -> dict[str, Any]:
+    """`skew_us` bounds receive times around the client's send and answer times
+    (rule O9); a scenario that offsets orrery's clock widens it by that offset."""
     by_hash: dict[str, list[ArchiveRecord]] = {}
     for record in records:
         if record.protocol == "langsmith-run":
             by_hash.setdefault(blake3(record.body).hexdigest(), []).append(record)
     violations = []
+    expected_by_run: dict[str, dict[str, Any]] = {}
+    live_by_run: dict[str, dict[str, Any]] = {}
     rows = [json.loads(line) for line in ledger.read_text().splitlines()]
     acknowledged_count = sum(acknowledged(row["status"]) for row in rows)
 
@@ -166,7 +251,7 @@ def audit_single(
             return
         record = matches[0]
         record.envelope.validate_observation(
-            row["sent_at_us"], row["completed_at_us"], skew_us=1000000
+            row["sent_at_us"], row["completed_at_us"], skew_us=skew_us
         )
         wire = json.loads(record.body)
         if any(field_hash(wire.get(k)) != v for k, v in row["ops"][0]["fields"].items() if v):
@@ -181,12 +266,15 @@ def audit_single(
         actual = json.loads(body)
         if snapshots is not None:
             snapshots[run] = actual
-        for key, expected in expected_fields(record).items():
+        expected_by_run[run] = expected_fields(record)
+        observed = live_by_run.setdefault(run, {})
+        for key, expected in expected_by_run[run].items():
             value = actual.get(key)
             if key in ("inputs", "outputs"):
                 value = value.get("value") if isinstance(value, dict) else None
             if key in ("start_time", "end_time") and value is not None:
                 value = timestamp_us(value)
+            observed[key] = value
             if value != expected:
                 finding("I1", field=key, expected=expected, actual=value)
 
@@ -194,7 +282,18 @@ def audit_single(
         list(pool.map(check, rows))
     if not acknowledged_count:
         violations.append({"invariant": "nonvacuity", "reason": "no acknowledged operations"})
+    runs = set(expected_by_run)
+    merged = third_opinion(
+        expected_by_run,
+        live_by_run,
+        [
+            record
+            for record in records
+            if record.protocol == "langsmith-run" and json.loads(record.body).get("id") in runs
+        ],
+    )
     return {
+        "third_opinion": merged,
         "acknowledged_operations": acknowledged_count,
         "archive_records": len(records),
         "violations": violations,

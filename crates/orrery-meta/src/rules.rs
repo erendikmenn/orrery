@@ -349,15 +349,31 @@ fn cut(error: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 pub struct EvaluatorRules<'a> {
     pool: &'a PgPool,
+    /// The wall clock new cursors start from (ADR 0026: the clock of ingest
+    /// receive times and of the scheduler, not Postgres).
+    clock: fn() -> Timestamp,
 }
 
 impl<'a> EvaluatorRules<'a> {
     pub(crate) const fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            clock: Timestamp::now,
+        }
+    }
+
+    /// The repository with another wall clock, for tests of cursor starts.
+    #[must_use]
+    pub const fn with_clock(self, clock: fn() -> Timestamp) -> Self {
+        Self { clock, ..self }
     }
 
     /// Creates a rule. Its cursors start now, or for an experiment rule at
-    /// the beginning of time (every run of the experiment). An evaluator,
+    /// the beginning of time (every run of the experiment). "Now" is this
+    /// process's wall clock, the clock of ingest receive times and of the
+    /// scheduler (ADR 0026), never Postgres `now()`: with orrery's clocks
+    /// behind Postgres, a database-stamped start would leave the rule's
+    /// first runs below both cursors (chaos scenario C-CLK-06). An evaluator,
     /// project or dataset of no workspace of the caller's (or a deleted
     /// evaluator) is [`MetaError::MissingReference`] on its constraint.
     pub async fn create(
@@ -383,7 +399,7 @@ impl<'a> EvaluatorRules<'a> {
                  settle_watermark) \
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, s.at, s.at \
              FROM (SELECT CASE WHEN $5 = 'experiment' THEN 'epoch'::timestamptz \
-                               ELSE now() END AS at) s \
+                               ELSE $11 END AS at) s \
              RETURNING ",
             rule_columns!()
         ))
@@ -397,6 +413,7 @@ impl<'a> EvaluatorRules<'a> {
         .bind(filter_json(write.filter.as_ref())?)
         .bind(write.sampling_rate)
         .bind(grace(write))
+        .bind((self.clock)().to_datetime())
         .fetch_one(self.pool)
         .await?;
         Rule::try_from(row)
@@ -494,7 +511,7 @@ impl<'a> EvaluatorRules<'a> {
                        OR ($5 AND NOT o.enabled) AS restart, \
                        CASE WHEN $6 = 'experiment' AND (o.target_kind, o.project_id) \
                                 IS DISTINCT FROM ($6, $7) \
-                            THEN 'epoch'::timestamptz ELSE now() END AS at \
+                            THEN 'epoch'::timestamptz ELSE $12 END AS at \
                    FROM evaluator_rules o WHERE o.id = $1 AND o.workspace_id = $2 FOR UPDATE) s \
              WHERE r.id = s.id RETURNING r.*",
         )
@@ -509,6 +526,7 @@ impl<'a> EvaluatorRules<'a> {
         .bind(filter_json(write.filter.as_ref())?)
         .bind(write.sampling_rate)
         .bind(grace(write))
+        .bind((self.clock)().to_datetime())
         .fetch_optional(self.pool)
         .await?;
         row.map(Rule::try_from).transpose()

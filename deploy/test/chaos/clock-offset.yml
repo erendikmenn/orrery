@@ -1,0 +1,8 @@
+# C-CLK-03/04/06: every role starts with ORRERY_CHAOS_OFFSET_MS on its test clock
+# (0 unless the scenario sets it); scenarios step offsets further at run time.
+x-offset: &offset
+  ORRERY_TEST_CLOCK_OFFSET_MS: ${ORRERY_CHAOS_OFFSET_MS:-0}
+services:
+  ingest: {environment: *offset}
+  api: {environment: *offset}
+  worker: {environment: *offset}

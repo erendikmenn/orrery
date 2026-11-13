@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CH-12"
 description = "`parts_to_throw_insert = 300`, single-op storm (L-07 at 256)"
 expected_behavior = "`TOO_MANY_PARTS` \u2192 503 + `Retry-After`, never 500"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; ClickHouse parts_to_throw_insert = 300 (overlay clickhouse-parts.yml)"
+coverage = "single-create durability and archive audit; merges stopped for 150 s under 16 extra single-create threads: a partition reaches 300 active parts, inserts are refused with 503 and Retry-After, never 500, and writes resume after merges restart"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing parts-limit overlay and single-operation saturation workload with merge recovery checks."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,10 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 150
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "too_many_parts"
+service = "clickhouse"
+storm_threads = 16

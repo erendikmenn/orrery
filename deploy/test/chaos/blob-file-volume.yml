@@ -1,0 +1,22 @@
+# C-S3-08: a file:// blob root on a named volume shared by every role (made unwritable mid-run).
+x-blobs: &blobs
+  ORRERY_BLOB_URL: file:///var/lib/orrery/blobs
+services:
+  ingest:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  api:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  worker:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  blob-holder:
+    image: ${ORRERY_FAULTPROXY_IMAGE:?runner must choose the proxy image}
+    entrypoint: [sleep, infinity]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+volumes:
+  chaos-blobs: {}

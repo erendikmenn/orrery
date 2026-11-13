@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-WK-06"
 description = "fake provider faults: latency above `ORRERY_LLM_TIMEOUT_MS` (504), 429 with `Retry-After: 30` (job deferred \u2265 30 s, \u2264 1 h), 500 (502, retried), 400 (422, error feedback, job `failed` without retry, ADR 0016), body > 8 MiB (502), redirect (outcome `redirected`, not followed), invalid JSON answer (evaluator error feedback), `json_schema` refusal (one JSON-mode retry)"
 expected_behavior = "each outcome visible in `orrery_llm_calls_total{caller,outcome}`, the job's `last_error`, the rule stats"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; the D10 provider stub over HTTPS on the Docker host (overlay provider-stub.yml); two real orrery-worker processes"
+coverage = "single-create durability and archive audit; a judge rule calls a stub provider that answers, per run, normally, too late for the 5 s LLM timeout, 429 with Retry-After 30, 500, a 9 MiB body, 400, or a redirect: timeouts, 5xx and oversize bodies are retried to success, the 429 retry comes at least 30 s later, the 400 fails the job without a retry and with error feedback, the redirect is never followed; outcome counters are recorded. Invalid-JSON and json_schema-refusal answers are not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing HTTP-aware provider fault stub and evaluator outcome/feedback ledger."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 30
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "provider_faults"
+service = "api"

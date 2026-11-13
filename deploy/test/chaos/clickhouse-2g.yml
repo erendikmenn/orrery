@@ -1,0 +1,4 @@
+# C-CH-06: ClickHouse limited to 2 GiB of memory.
+services:
+  clickhouse:
+    mem_limit: 2g

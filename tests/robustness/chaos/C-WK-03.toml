@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-WK-03"
 description = "worker that exits at once (crash loop)"
 expected_behavior = "supervisor restarts with backoff 1 s doubling to 60 s; orrery stays healthy; a 60 s run resets the backoff"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles plus an all process supervising a worker command that exits at once (overlay worker-crash-loop.yml), S3, TCP store proxies"
+coverage = "single-create durability and archive audit; supervised restarts back off from 1 s doubling to 60 s, a start that runs 65 s resets the backoff to 1 s, and the all process answers /healthz throughout"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing supervised crash-loop worker fixture and restart/backoff observations."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,10 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 240
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "worker_crash_loop"
+service = "worker"
+long_after_s = 100

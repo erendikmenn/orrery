@@ -1,0 +1,6 @@
+# C-OR-05: the default budgets (a 1 GiB request buffer and 2 x 256 MiB of writer
+# buffer, 1.5 GiB in all) sized under the ingest container's 2 GiB limit, stated
+# here so the scenario does not depend on split.yml's value.
+services:
+  ingest:
+    mem_limit: 2g

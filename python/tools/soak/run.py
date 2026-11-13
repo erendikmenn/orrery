@@ -33,6 +33,7 @@ from .common import (
 )
 from .conservation import check_runs, ledger_summary
 from .probes import canaries, diagnostic_markers, info_probe, sampler
+from .scenarios import SCENARIOS, Context, Scenario, overlay_args
 
 
 def options() -> argparse.Namespace:
@@ -140,6 +141,26 @@ def wait_ready(ports: dict[str, int], timeout: float) -> float:
     raise StepError("wait-ready", None, f"readiness deadline of {timeout:g} s exceeded")
 
 
+# The campaign host runs at most this many orrery* compose projects at once,
+# every lane's included (campaign rules; the user's own trial stack counts too).
+MAX_ORRERY_STACKS = 3
+
+
+def wait_for_stack_slot(stack: Stack, timeout: float = 3600) -> float:
+    """Waits until starting this project keeps the host within MAX_ORRERY_STACKS."""
+    started = time.monotonic()
+    while True:
+        listed = stack.command(
+            ["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}']
+        )
+        others = {name for name in listed.split() if name.startswith("orrery")} - {stack.project}
+        if len(others) < MAX_ORRERY_STACKS:
+            return time.monotonic() - started
+        if time.monotonic() - started > timeout:
+            raise StepError("stack-slot", None, "no free orrery stack slot within the bound")
+        time.sleep(10)
+
+
 def wait_ports_released(stack: Stack, timeout: float = 30) -> None:
     """OrbStack can release published ports after containers disappear."""
     deadline = time.monotonic() + timeout
@@ -213,7 +234,13 @@ def experiment(args: argparse.Namespace) -> int:
     probe_failed = threading.Event()
     threads: list[threading.Thread] = []
     load: subprocess.Popen[str] | None = None
-    fault: Fault | None = None
+    fault: Fault | Scenario | None = None
+    scenario: Scenario | None = None
+    context = Context(stack, ports, output, args.seed, run_id)
+    if args.catalog and args.catalog["fault"]["action"] in SCENARIOS:
+        scenario = SCENARIOS[args.catalog["fault"]["action"]](context, args.catalog["fault"])
+        stack.env.update(scenario.environment())
+        stack.compose.extend(overlay_args(scenario))
     owns_project = False
     phase = "preflight"
 
@@ -244,6 +271,8 @@ def experiment(args: argparse.Namespace) -> int:
             "compose": stack.command(["docker", "compose", "version", "--short"]).strip(),
         }
         progress("build")
+        features = scenario.image_features if scenario else ""
+        manifest["image_features"] = features
         for dockerfile, name in (
             ("orrery", "ORRERY_TEST_IMAGE"),
             ("faultproxy", "ORRERY_FAULTPROXY_IMAGE"),
@@ -252,6 +281,11 @@ def experiment(args: argparse.Namespace) -> int:
                 [
                     "docker",
                     "build",
+                    *(
+                        ["--build-arg", f"ORRERY_FEATURES={features}"]
+                        if features and dockerfile == "orrery"
+                        else []
+                    ),
                     "-f",
                     f"deploy/test/{dockerfile}.Dockerfile",
                     "-t",
@@ -274,12 +308,28 @@ def experiment(args: argparse.Namespace) -> int:
             ],
             timeout=600,
         )
+        stack.command(
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "-p",
+                "orrery-core",
+                "--example",
+                "mergecheck",
+                "--target-dir",
+                "target",
+            ],
+            timeout=600,
+        )
         manifest["loadgen_sha256"] = hashlib.sha256(
             (ROOT / "target/debug/orrery-loadgen").read_bytes()
         ).hexdigest()
         stack.env["ORRERY_CURRENT_IMAGE"] = stack.env["ORRERY_TEST_IMAGE"]
         if args.scenario in ("U-01", "U-02"):
             stack.env["ORRERY_TEST_IMAGE"] = "orrery-campaign-backend:82c9724"
+        progress("wait-for-stack-slot")
+        manifest["timings"]["stack_slot_wait_seconds"] = wait_for_stack_slot(stack)
         progress("start-stores")
         owns_project = True
         stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3")
@@ -333,9 +383,13 @@ def experiment(args: argparse.Namespace) -> int:
         for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
             os.environ[name] = stack.env[name]
         manifest["workspace"] = workspace
+        context.workspace = workspace
         stack.env["ORRERY_WORKSPACE"] = workspace
-        stack.call("up", "-d", *ROLES)
+        stack.call("up", "-d", *ROLES, *(scenario.services if scenario else ()))
         wait_ready(ports, 90)
+        if scenario:
+            progress("scenario-prepare")
+            scenario.prepare()
         manifest["containers"] = {
             service: json.loads(
                 stack.command(
@@ -361,8 +415,19 @@ def experiment(args: argparse.Namespace) -> int:
         progress("load-and-sample")
         for target, parameters in (
             (sampler, (stack, ports, output, stopped, args.sample_every, probe_failed)),
-            (info_probe, (ports, output, stopped, 1, probe_failed)),
-            (canaries, (ports, run_id, output, stopped, args.canary_every, probe_failed)),
+            (info_probe, (context.client_ports, output, stopped, 1, probe_failed)),
+            (
+                canaries,
+                (
+                    context.client_ports,
+                    run_id,
+                    output,
+                    stopped,
+                    args.canary_every,
+                    probe_failed,
+                    context.writes_paused,
+                ),
+            ),
         ):
             thread = threading.Thread(target=target, args=parameters, daemon=True)
             threads.append(thread)
@@ -371,7 +436,7 @@ def experiment(args: argparse.Namespace) -> int:
             [
                 str(ROOT / "target/debug/orrery-loadgen"),
                 "--endpoint",
-                f"http://127.0.0.1:{ports['ORRERY_INGEST_PORT']}",
+                f"http://127.0.0.1:{context.client_ports['ORRERY_INGEST_PORT']}",
                 "--kind",
                 "single",
                 "--seed",
@@ -395,6 +460,7 @@ def experiment(args: argparse.Namespace) -> int:
             stderr=subprocess.PIPE,
             text=True,
         )
+        context.load = load
         started = time.monotonic()
         manifest["timings"]["load_started_at_us"] = now_us()
         while args.do_fault and time.monotonic() - started < args.fault_after:
@@ -407,7 +473,7 @@ def experiment(args: argparse.Namespace) -> int:
             progress("fault")
             fault_start = now_us()
             if args.catalog:
-                fault = Fault(stack, args.catalog["fault"])
+                fault = scenario or Fault(stack, args.catalog["fault"])
                 fault.apply()
             else:
                 stack.fault(args.fault_store + "-proxy", {"mode": "cut"})
@@ -505,7 +571,10 @@ def experiment(args: argparse.Namespace) -> int:
             name: sum(name in row and name not in row["errors"] for row in samples)
             for name in (*ROLES, "clickhouse", "postgres", "blobs")
         }
-        if not all(manifest["telemetry_summary"].values()):
+        optional = set(scenario.optional_telemetry) if scenario else set()
+        if not all(
+            count for name, count in manifest["telemetry_summary"].items() if name not in optional
+        ):
             raise StepError("sampler", None, "a required telemetry source never succeeded")
         recovered_canaries = [
             row for row in canary_rows if row["at_us"] >= fault_end and row.get("readback_ok")
@@ -519,12 +588,25 @@ def experiment(args: argparse.Namespace) -> int:
         live_snapshot: dict[str, Any] = {}
         manifest["audit"] = audit_single(
             output / "ledger.jsonl",
-            archives(ports["ORRERY_S3_PORT"], workspace),
+            scenario.read_archives()
+            if scenario and scenario.file_blobs
+            else archives(ports["ORRERY_S3_PORT"], workspace),
             ports["ORRERY_HTTP_PORT"],
             snapshots=live_snapshot,
+            skew_us=context.clock_skew_us,
         )
         if manifest["audit"]["violations"]:
             manifest["findings"].append("ledger_read_archive_divergence")
+        if manifest["audit"]["third_opinion"]["split_count"]:
+            manifest["findings"].append("model_rust_live_merge_split")
+        if scenario:
+            progress("scenario-verify")
+            scenario.verify()
+            manifest["scenario_checks"] = {
+                "report": scenario.report,
+                "findings": scenario.findings,
+            }
+            manifest["findings"].extend("scenario:" + name for name in scenario.findings)
         recovery = manifest["timings"]["first_post_fault_canary_seconds"]
         if fault_end and (recovery is None or recovery > args.recovery_timeout):
             manifest["findings"].append("recovery_deadline_exceeded")
@@ -593,6 +675,9 @@ def experiment(args: argparse.Namespace) -> int:
         if fault:
             with contextlib.suppress(Exception):
                 fault.restore()
+        if scenario:
+            with contextlib.suppress(Exception):
+                scenario.cleanup()
         for thread in threads:
             thread.join(50)
         manifest["cleanup"] = "not-started"

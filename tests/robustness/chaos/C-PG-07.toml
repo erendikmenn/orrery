@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-PG-07"
 description = "Postgres disk full"
 expected_behavior = "writes fail 503; cached ingest continues; rule ticks fail without advancing cursors (enqueue and cursor share a transaction, ADR 0016)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; Postgres data on a 256 MiB tmpfs (overlay postgres-tmpfs.yml); two real orrery-worker processes"
+coverage = "single-create durability and archive audit; the Postgres tmpfs filled for 20 s while a code rule evaluates 24 runs (Postgres started again if it stopped): once space returns every rule job succeeds and each run has exactly one feedback (no run skipped by an advanced cursor); write statuses while full are recorded"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing bounded Postgres disk-pressure overlay and online-rule cursor workload."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,11 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+writes_may_fail = true
+action = "postgres_disk_full"
+service = "postgres"
+full_s = 20

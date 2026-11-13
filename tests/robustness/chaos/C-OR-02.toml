@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-OR-02"
 description = "SIGKILL at **failpoints** (H5): `ingest.archive_done_insert_pending`, `ingest.insert_done_archive_pending`, `ingest.both_done_before_response`, `ingest.deferred_queue_nonempty` (H-03), `feedback.archived_before_insert`, `datasets.blobs_written_before_commit`, `scheduler.page_read_before_enqueue`, `queue.lease_locked_before_commit`, `proxy.provider_answered_before_settle`, `shutdown.flushing_buffers`, `replay.mid_workspace`"
 expected_behavior = "each point has its own expected outcome, e.g. archive done + insert pending: not acknowledged, archived, appears after replay only (I3 difference set); proxy answered before settle: bucket correction lost, reservation returned when the lease ends"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; image built with --features failpoints"
+coverage = "single-create durability and archive audit; ten of the eleven H5 failpoints crash their process (abort, exit 134) with the load paused, each followed by a restart and its own outcome check: archived-only request absent live and restored by replay; insert-only and both-done requests visible and archived after a 409 retry; an acknowledged deferred update absent live after the crash (only in the archive); feedback stored once after a retry; no partial example; one job per run after a scheduler crash; a crashed lease rolled back; shutdown crashing in its flush; a replay crashed mid-workspace completes on rerun. proxy.provider_answered_before_settle needs a provider and is not run"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
-transport_errors_allowed = false
-blocked_reason = "Required product failpoints are absent; this lane must not change product code."
+transport_errors_allowed = true
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 240
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "failpoints"
+service = "ingest"

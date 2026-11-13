@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-S3-05"
 description = "SIGKILL orrery during a 50 MiB attachment's multipart upload (8 MiB parts)"
 expected_behavior = "no visible attachment; an incomplete multipart upload remains (listed; AWS lifecycle rule later)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies (S3 link limited to 4 MB/s during the upload)"
+coverage = "single-create durability and archive audit; ingest SIGKILLed while it uploads a 50 MiB multipart attachment to S3: an unacknowledged run and attachment stay invisible (an acknowledged one would have to be whole); the incomplete S3 upload count is recorded, the orphan sweep is not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
-transport_errors_allowed = false
-blocked_reason = "Missing large multipart attachment producer and in-flight multipart inventory audit."
+transport_errors_allowed = true
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -23,5 +23,5 @@ fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "s3"
+action = "attachment_kill"
+service = "ingest"

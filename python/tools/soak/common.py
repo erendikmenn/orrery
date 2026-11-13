@@ -213,6 +213,8 @@ class Stack:
             "deploy/test/chaos.yml",
         ]
         self.slow_steps: list[dict[str, Any]] = []
+        # A replay of every workspace; scenarios with many workspaces need longer.
+        self.replay_timeout: float = STEP_TIMEOUT_SECONDS
 
     def command(
         self, args: list[str], *, timeout: float = STEP_TIMEOUT_SECONDS, step: str | None = None

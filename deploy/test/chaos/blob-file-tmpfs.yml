@@ -1,0 +1,23 @@
+# C-S3-06: a file:// blob root on a 256 MiB tmpfs volume shared by every role; blob-holder keeps it mounted while the roles are stopped.
+x-blobs: &blobs
+  ORRERY_BLOB_URL: file:///var/lib/orrery/blobs
+services:
+  ingest:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  api:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  worker:
+    environment: *blobs
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+  blob-holder:
+    image: ${ORRERY_FAULTPROXY_IMAGE:?runner must choose the proxy image}
+    entrypoint: [sleep, infinity]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["chaos-blobs:/var/lib/orrery/blobs"]
+volumes:
+  chaos-blobs:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=268435456,uid=10001,gid=10001,mode=0750"}

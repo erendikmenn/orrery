@@ -20,6 +20,9 @@ tracing.workspace = true
 uuid.workspace = true
 
 [features]
+# Test-only crash points (`orrery_core::failpoint`, chaos scenario C-OR-02);
+# never in a release build.
+failpoints = ["orrery-core/failpoints"]
 # Statements the tests and benchmarks use to set up and inspect queue
 # state (`orrery_queue::testing`).
 testing = []

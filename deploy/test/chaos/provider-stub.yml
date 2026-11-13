@@ -1,0 +1,21 @@
+# C-WK-06: the D10 provider stub on the Docker host, reached over HTTPS as
+# chaos-provider (host-gateway) with a run-local test CA added to the bundle the
+# image trusts; a throwaway master key for the fake credential; LLM timeout 5 s.
+x-provider: &provider
+  ORRERY_MASTER_KEY: ${ORRERY_CHAOS_MASTER_KEY:?runner must supply a test master key}
+  ORRERY_LLM_ALLOWED_HOSTS: chaos-provider
+  ORRERY_LLM_TIMEOUT_MS: "5000"
+services:
+  api:
+    environment: *provider
+    extra_hosts: ["chaos-provider:host-gateway"]
+    volumes:
+      - ${ORRERY_CHAOS_CA_BUNDLE:?runner must supply a CA bundle}:/etc/ssl/certs/ca-certificates.crt:ro
+  worker:
+    environment: *provider
+    extra_hosts: ["chaos-provider:host-gateway"]
+    volumes:
+      - ${ORRERY_CHAOS_CA_BUNDLE:?runner must supply a CA bundle}:/etc/ssl/certs/ca-certificates.crt:ro
+  ingest:
+    environment:
+      ORRERY_MASTER_KEY: ${ORRERY_CHAOS_MASTER_KEY:?runner must supply a test master key}

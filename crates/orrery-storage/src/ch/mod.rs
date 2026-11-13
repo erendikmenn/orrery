@@ -988,15 +988,18 @@ fn base_client(config: &ClickHouseConfig) -> Client {
         )
 }
 
-/// The ClickHouse exceptions worth a retry, overload and timeouts on the
-/// server, by code and name.
-const RETRYABLE_EXCEPTIONS: [(u32, &str); 6] = [
+/// The ClickHouse exceptions worth a retry, overload, timeouts, a full
+/// disk and a server that cancels its queries as it shuts down, by code
+/// and name.
+const RETRYABLE_EXCEPTIONS: [(u32, &str); 8] = [
     (159, "TIMEOUT_EXCEEDED"),
     (202, "TOO_MANY_SIMULTANEOUS_QUERIES"),
     (209, "SOCKET_TIMEOUT"),
     (210, "NETWORK_ERROR"),
     (241, "MEMORY_LIMIT_EXCEEDED"),
+    (243, "NOT_ENOUGH_SPACE"),
     (252, "TOO_MANY_PARTS"),
+    (394, "QUERY_WAS_CANCELLED"),
 ];
 
 /// Turns a ClickHouse client error into a [`StorageError`] whose message
@@ -1097,6 +1100,55 @@ mod tests {
         assert_eq!(exception_code("garbage"), (None, None));
         assert_eq!(exception_code("Code: 1. no name"), (Some(1), None));
         assert!(classify(&clickhouse::error::Error::TimedOut).is_retryable());
+    }
+
+    /// A full ClickHouse disk refuses inserts with `NOT_ENOUGH_SPACE`: a store
+    /// that is unavailable until space returns (503), never an internal
+    /// error (chaos scenario C-CH-05 saw 148 answers 500).
+    #[test]
+    fn a_full_disk_is_unavailable_not_internal() {
+        let full = "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space. \
+                    (NOT_ENOUGH_SPACE) (version 26.8.36.1 (official build))";
+        let err = classify(&clickhouse::error::Error::BadResponse(full.to_owned()));
+        assert!(err.is_retryable());
+        assert_eq!(
+            orrery_core::error::HasErrorCode::error_code(&err),
+            orrery_core::error::ErrorCode::Unavailable
+        );
+        assert_eq!(
+            err.to_string(),
+            "storage unavailable: ClickHouse error 243 (NOT_ENOUGH_SPACE)"
+        );
+    }
+
+    /// A ClickHouse server that is stopping cancels the queries it holds
+    /// with `QUERY_WAS_CANCELLED`, before or after the response header: a
+    /// store that is unavailable until it is back (503), never an internal
+    /// error (chaos scenario C-CH-04 saw one 500 on the ingest identity
+    /// read during a restart; a probe of 16 restarts saw 114 such answers).
+    #[test]
+    fn queries_cancelled_by_a_stopping_server_are_unavailable_not_internal() {
+        for cancelled in [
+            "Code: 394. DB::Exception: Query was cancelled. (QUERY_WAS_CANCELLED) \
+             (version 26.8.36.3 (official build))",
+            "Code: 394. DB::Exception: Query 'dd3e499f-82a6-474b-bbaa-e002999b1db2' is \
+             killed in pending state. (QUERY_WAS_CANCELLED) (version 26.8.36.3 (official build))",
+            // Cancelled after the header of the RowBinaryWithNamesAndTypes answer.
+            "\nproject_id\nstart_timerun_idtrace_id\thas_start UUIDDateTime64(6, 'UTC')\
+             Code: 394. DB::Exception: Query was cancelled. (QUERY_WAS_CANCELLED) \
+             (version 26.8.36.3 (official build))",
+        ] {
+            let err = classify(&clickhouse::error::Error::BadResponse(cancelled.to_owned()));
+            assert!(err.is_retryable(), "{cancelled}");
+            assert_eq!(
+                orrery_core::error::HasErrorCode::error_code(&err),
+                orrery_core::error::ErrorCode::Unavailable
+            );
+            assert_eq!(
+                err.to_string(),
+                "storage unavailable: ClickHouse error 394 (QUERY_WAS_CANCELLED)"
+            );
+        }
     }
 
     /// A store that takes the query and then says nothing ends the

@@ -1,0 +1,8 @@
+# C-PG-05: the application roles reach Postgres by its service name, with no
+# proxy in between, so a new container address is theirs to follow.
+x-direct: &direct
+  ORRERY_DATABASE_URL: postgres://orrery:orrery-dev@postgres:5432/${ORRERY_TEST_DATABASE}
+services:
+  ingest: {environment: *direct}
+  api: {environment: *direct}
+  worker: {environment: *direct}

@@ -4,6 +4,11 @@
 root dependencies, then runs it as UID/GID 10001. The executable is PID 1, so
 container stop and kill signals reach it directly. The image accepts the normal
 `--role all|api|ingest|worker` flags; no test feature is implicitly enabled.
+The build argument `ORRERY_FEATURES` adds test-only cargo features: `failpoints`
+builds in the crash points of `orrery_core::failpoint` (chaos scenario C-OR-02),
+`test-clock` adds a per-process clock offset (`orrery_core::test_clock`, chaos
+scenarios C-CLK-03..06), and `orrery --version` then names each feature
+(`+failpoints`, `+test-clock`); release builds never set it.
 The Dockerfile-specific context allowlist excludes secrets, reports, host build
 outputs and the independent Rust harness. It supports Linux arm64 and amd64 via
 native builds or Docker Buildx; verification on one architecture does not prove
@@ -142,6 +147,16 @@ Bash HTTP client through `docker exec`, selected by exact project/service
 labels. No proxy ports are published. Store DNS is resolved when each proxy
 starts; recreating a store with a new IP requires restarting its proxy. This
 does not implement the campaign's later DNS-rebinding scenarios.
+
+A proxy fault (`proxy set '<json>'`) can also add a seeded `jitter_ms` around
+`latency_ms` (per 1 KiB chunk, as Toxiproxy's latency toxic), or an `http`
+object that switches connections accepted after it to an HTTP/1.1-aware relay:
+`slowdown_put_percent` answers that share of PUTs `503 SlowDown` without
+forwarding them, `truncate_get_percent` cuts that share of `200` GET bodies
+half way and closes, and `close_after_response` marks every response
+`Connection: close` and closes after it. Choices come from `seed`.
+`proxy stats` prints the relay's counters (connections, HTTP requests,
+slowdowns, truncations, closes).
 
 The runner always builds both local test images, builds the locked loadgen,
 rejects existing resources under its project label, starts fresh project-owned

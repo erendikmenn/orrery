@@ -1,0 +1,6 @@
+# C-CH-12: ClickHouse refuses inserts at 300 active parts in a partition.
+# Paths resolve against deploy/, the directory of the first compose file.
+services:
+  clickhouse:
+    volumes:
+      - ./test/chaos/clickhouse-parts.xml:/etc/clickhouse-server/config.d/zz-chaos-parts.xml:ro

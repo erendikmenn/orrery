@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-CLK-01"
 description = "producer clock +2 h; start +25 h"
 expected_behavior = "event time clamped to receive + 5 min (later server-timestamped updates still win); +25 h start rejected and counted (OTLP `partial_success`, LangSmith batch drop)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest, S3, TCP store proxies; producer clock offsets"
+coverage = "single-create durability and archive audit; starts 2 h ahead are accepted with their start time, and a later server-timestamped PATCH wins over the clamped start; starts 25 h ahead are refused 422 and never readable"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing intentional-invalid-operation accounting and producer clock/skew update workload."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,12 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 30
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "producer_clock"
+service = "ingest"
+per_case = 5
+patch = true
+cases = [["ahead_2h", 7200, true], ["ahead_25h", 90000, false]]

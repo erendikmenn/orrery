@@ -4,9 +4,17 @@ FROM rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea96
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+# The workspace patches sqlx-sqlite with this empty stand-in (7bd62e35).
+COPY vendor/ vendor/
+# Contract vectors the crates embed with include_str!.
+COPY docs/contracts/ docs/contracts/
 ARG CARGO_BUILD_JOBS=4
+# Test-only cargo features, e.g. `failpoints` for chaos scenario C-OR-02; the
+# binary's --version then names them. Empty by default.
+ARG ORRERY_FEATURES=""
 ENV CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=debuginfo
-RUN cargo build --locked --release --package orrery-server --bin orrery --jobs "$CARGO_BUILD_JOBS"
+RUN cargo build --locked --release --package orrery-server --bin orrery --jobs "$CARGO_BUILD_JOBS" \
+    ${ORRERY_FEATURES:+--features "$ORRERY_FEATURES"}
 
 FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS runtime
 LABEL org.opencontainers.image.title="orrery campaign test image" \

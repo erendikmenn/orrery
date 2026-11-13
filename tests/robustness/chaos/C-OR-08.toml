@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-OR-08"
 description = "two `all` processes on one set of stores by mistake"
 expected_behavior = "both run reaper, scheduler, sweep; correctness by compare-and-set; archive segments with different node ids"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles plus a second all process on the same stores (overlay second-all.yml), S3, TCP store proxies"
+coverage = "single-create durability and archive audit; 20 runs written through the second process are readable, and exactly one process leads the rule scheduler; the queue, reaper and sweep audits of RB I9 are not covered"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Missing dual-all-process overlay and queue/scheduler/sweep concurrency workload."
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -23,5 +23,6 @@ fault_s = 20
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "dual_all"
+service = "ingest"
+side_runs = 20

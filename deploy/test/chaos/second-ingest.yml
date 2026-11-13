@@ -1,0 +1,31 @@
+# C-OR-06: a second ingest process on the same stores, behind the runner's balancer.
+# Same image, limits and store links as the roles of split.yml and chaos.yml.
+services:
+  ingest2:
+    image: ${ORRERY_TEST_IMAGE:?runner must choose the test image}
+    read_only: true
+    tmpfs: ["/tmp:size=16777216,uid=10001,gid=10001,mode=0700"]
+    mem_limit: 2g
+    cpus: 2
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 35s
+    command: [--role, ingest, --migrate, "false"]
+    ports: ["127.0.0.1:${ORRERY_SECOND_INGEST_PORT:?runner must choose a port}:8484"]
+    environment:
+      ORRERY_LISTEN: 0.0.0.0:8484
+      ORRERY_OTLP_GRPC_LISTEN: 0.0.0.0:4317
+      ORRERY_AUTH: api-key
+      ORRERY_LOG_FORMAT: json
+      ORRERY_URL_SIGNING_KEY: ${ORRERY_URL_SIGNING_KEY:?runner must supply a signing key}
+      ORRERY_CLICKHOUSE_URL: http://clickhouse-proxy:29001
+      ORRERY_CLICKHOUSE_USER: orrery
+      ORRERY_CLICKHOUSE_PASSWORD: orrery-dev
+      ORRERY_CLICKHOUSE_DATABASE: ${ORRERY_TEST_DATABASE:?runner must choose fresh databases}
+      ORRERY_DATABASE_URL: postgres://orrery:orrery-dev@postgres-proxy:29001/${ORRERY_TEST_DATABASE}
+      ORRERY_BLOB_URL: s3://orrery-test
+      AWS_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://s3-proxy:29001
+      AWS_ALLOW_HTTP: "true"
+      AWS_ACCESS_KEY_ID: orrery
+      AWS_SECRET_ACCESS_KEY: orrery-dev-secret

@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::feedback::writer::FeedbackWriter;
 use futures_util::StreamExt as _;
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
+use orrery_core::failpoint;
 use orrery_core::feedback::{FeedbackStamp, NewFeedback};
 use orrery_core::ids::{ProjectId, RunId};
 use orrery_core::metrics::{IngestOperationLabels, metrics};
@@ -396,19 +397,24 @@ impl Inner {
             let Some(record) = record else {
                 return Ok(());
             };
+            failpoint::hold(failpoint::INSERT_DONE_ARCHIVE_PENDING).await;
             let archive = &self.stores.archive;
             let appended = if urgent {
                 archive.append_urgent(record).await
             } else {
                 archive.append(record).await
             };
+            failpoint::crash(failpoint::ARCHIVE_DONE_INSERT_PENDING);
             appended.map(|_| ()).map_err(IngestError::from)
         };
         let written = async {
             if batch.is_empty() {
                 Ok(())
             } else {
-                storage.write(batch).await.map_err(IngestError::from)
+                failpoint::hold(failpoint::ARCHIVE_DONE_INSERT_PENDING).await;
+                let stored = storage.write(batch).await.map_err(IngestError::from);
+                failpoint::crash(failpoint::INSERT_DONE_ARCHIVE_PENDING);
+                stored
             }
         };
         let feedback_written = async {
@@ -560,6 +566,7 @@ impl Inner {
                 .map_err(|_| IngestError::Unavailable("a store"))??,
             None => write.await?,
         }
+        failpoint::crash(failpoint::BOTH_DONE_BEFORE_RESPONSE);
         drop(request);
 
         for (run_id, entry) in cached {

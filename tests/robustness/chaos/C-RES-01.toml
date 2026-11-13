@@ -2,15 +2,15 @@ schema_version = 1
 id = "C-RES-01"
 description = "`ulimit -n 1024` on orrery, connection storm"
 expected_behavior = "`EMFILE` handled (accept back-off, no busy loop, no crash)"
-topology = "not implemented; scenario description records required topology"
-coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+topology = "split roles, one ingest with nofile 1024 (overlay ingest-low-fd.yml), S3, TCP store proxies"
+coverage = "single-create durability and archive audit; 3,000 idle connections held against a 1,024-descriptor ingest process for 60 s: no crash or restart, mean CPU below one core (no busy accept loop)"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
-transport_errors_allowed = false
-blocked_reason = "Missing low-FD overlay and connection-storm producer with accept-loop CPU observations."
+transport_errors_allowed = true
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,10 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 60
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "connection_storm"
+service = "ingest"
+connections = 3000

@@ -1,0 +1,8 @@
+# C-PG-07: Postgres data on a 256 MiB tmpfs that the runner fills; never a host mount.
+services:
+  postgres:
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql
+        tmpfs:
+          size: 268435456

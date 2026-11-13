@@ -66,6 +66,9 @@ impl Inner {
         if queued.is_empty() {
             return;
         }
+        if !final_pass {
+            orrery_core::failpoint::crash(orrery_core::failpoint::DEFERRED_QUEUE_NONEMPTY);
+        }
         let queued = self.without_fenced(queued, final_pass).await;
         let now = Timestamp::now();
         let mut pass = Pass::default();

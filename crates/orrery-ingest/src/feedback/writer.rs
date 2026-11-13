@@ -447,9 +447,13 @@ impl FeedbackWriter {
             };
             let (raw, snapshots) = tokio::join!(original, resolved);
             raw?;
-            snapshots
+            snapshots?;
+            orrery_core::failpoint::crash(orrery_core::failpoint::FEEDBACK_ARCHIVED_BEFORE_INSERT);
+            Ok::<(), FeedbackError>(())
         };
         let written = async {
+            orrery_core::failpoint::hold(orrery_core::failpoint::FEEDBACK_ARCHIVED_BEFORE_INSERT)
+                .await;
             let mut batch = WriteBatch::new(*scope);
             batch.feedback = writes.clone();
             batch.urgent = true;

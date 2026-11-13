@@ -18,19 +18,40 @@ scripts/robustness.sh C-CH-01 --seed 3
 ```
 
 The 63 [chaos specifications](chaos/) record fault, schedule, single-create load,
-client statuses, recovery deadline and coverage. Fourteen currently have executable
-fault schedules: C-CH-01/02/03/04/09/10/11, C-PG-01/02, C-S3-01/02, C-OR-03/04/09. Other IDs
-exit 2 with their missing prerequisite, before starting containers. These are
-bounded **single-create variants**, not full coverage of each RB row's mixed
-load, queue, auth-cache, retry and resource assertions. Catalog parameters are
-authoritative; command-line load/fault overrides apply only to `soak` and
-`proxy-cut`, not named catalog entries.
+client statuses, recovery deadline and coverage. Sixty-one are executable. Fourteen
+are single docker or proxy actions of `soak/catalog.py`: C-CH-01/02/03/04/09/10/11,
+C-PG-01/02, C-S3-01/02, C-OR-03/04/09. The other 47 name a scenario class of
+`soak/scenarios.py` (the TOML's `fault.action`), which adds what its RB row asks
+beyond one action: a compose overlay under `deploy/test/chaos/` (second processes,
+store limits, tmpfs or file:// blob roots), side work in the fault window (raw
+client sockets, HTTP/2 cancels, SDK clients, real `orrery-worker` processes on the
+host, reaching the split roles through a path router as RB T3's balancer would, a
+retrying balancer, `orrery admin` in the API container) and its own checks
+after the archive audit, reported under `scenario_checks` and failing the run as
+`scenario:<name>` findings. Each TOML's `coverage` says what its run proves and
+which part of the RB row it leaves out. Blocked IDs (C-CLK-07, C-WK-07)
+exit 2 with their missing prerequisite, before starting containers. All runs are
+bounded **single-create variants** at the base load, not RB's mixed load.
+Catalog parameters are authoritative; command-line load/fault overrides apply
+only to `soak` and `proxy-cut`, not named catalog entries.
+
+C-OR-02 builds the orrery image with `--features failpoints`
+(`orrery_core::failpoint`), arms one point at a time in a container's
+`/tmp/orrery-failpoints`, pauses the load generator while it is armed, and checks
+each point's own outcome after the restart; the provider point is not run.
 
 C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 20-second pause was a different smoke. C-CH-02 pauses it for 45 seconds. The
 TCP proxy's latency applies to each forwarded chunk, not to each HTTP request.
-C-S3-02 therefore records a transport-latency variant. No HTTP-aware S3 proxy,
-provider stub, failpoint or test clock is claimed here.
+C-S3-02 therefore records a transport-latency variant. HTTP-aware faults
+(C-S3-03/04, C-RES-03) apply to connections the proxy accepts after they are set,
+so the scenario drops the existing ones first. C-CLK-03..06 build the image with
+`--features test-clock` and offset each process's clock through
+`/tmp/orrery-clock-offset-ms`; the audit's receive-time bound widens by that offset.
+C-WK-06 starts the D10 provider stub: an OpenAI-compatible HTTPS server on the
+Docker host's bridge address, trusted through a run-local test CA added to the
+image's bundle, with a throwaway master key and fake credential; its test keys are
+deleted when the run ends.
 The proxy sets `TCP_NODELAY` on both sockets, so it adds no delay of its own to
 small writes; store round trip times from before that change include about 83 ms
 of Nagle and delayed-ACK stalls, and are not comparable with later runs.
@@ -55,6 +76,10 @@ the step is built from fixed words and the reason is a fixed marker or exit code
 A cleanup failure is recorded as `cleanup_error`; after an otherwise finished run
 it is also the `error`, and `result_before_cleanup` keeps the verdict it replaced.
 
+Before it starts its stores, a run waits (up to an hour) until fewer than three
+other `orrery*` compose projects run on the host, the campaign's limit across all
+lanes; `timings.stack_slot_wait_seconds` records how long.
+
 Container steps have a 600 second bound because they wait for a sync of the whole
 Docker filesystem. Behind 6 GiB of unsynced writes a no-op `docker run --rm` took
 62.6 s on the campaign host, against 0.26 s on a quiet disk, so a linker or image
@@ -72,6 +97,11 @@ Every acknowledged single-create operation is checked, without sampling:
    dotted order, identities, start/end times, inputs, outputs and status.
 4. Rebuild ClickHouse from the entire workspace archive and compare normalized
    API snapshot SHA-256 digests for all acknowledged load runs.
+5. Merge every archived event of those runs with the Rust reference merge
+   (`MergedRun::merge`, `crates/orrery-core/examples/mergecheck.rs`, built by the
+   runner) as a third opinion: any field on which the oracle, the Rust merge and
+   the live read do not all agree is the `model_rust_live_merge_split` finding,
+   listed per run and field under `audit.third_opinion` (campaign rule O1).
 
 The preliminary 30-second read sweep reports unattempted IDs separately as an
 incomplete measurement, never as observed loss. The subsequent full archive/field
@@ -86,8 +116,7 @@ from HTTP errors. All 429/503 responses must carry a positive `Retry-After`.
 The canary establishes recovery; a missing successful post-fault canary fails.
 
 Limits: this does not prove all nine RB invariants. It does not audit feedback,
-attachments, job leases, field updates, SDK retries, metric conservation or the
-Rust merge as a third opinion. Replay reads every archived record, but the API
+attachments, job leases, field updates, SDK retries or metric conservation. Replay reads every archived record, but the API
 digest covers acknowledged load runs, not an exhaustive phantom/difference-set
 proof for unacknowledged writes. Canary IDs get a final read check but are not
 part of the loadgen body's archive join. Archive object GETs are bounded to
