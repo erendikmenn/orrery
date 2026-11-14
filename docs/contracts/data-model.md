@@ -747,7 +747,9 @@ or the parent runs in a process that does not export here.
 
 Orrery never invents a root. `parent_run_id`, `is_root`, stored events and the
 archive do not change, and no synthetic run or event is written. Every run read
-returns the same values for a run whether or not its trace has a root.
+returns the same values for a run whether or not its trace has a root, except
+the read-time `parent_missing` marker of a `root_only` listing
+([below](#runs-whose-parent-never-arrived)).
 
 Each trace has one **head**. With a root, it is the first root in sibling order
 ([6](#6-dotted_order)). Without one, it is the first run in sibling order whose
@@ -789,11 +791,38 @@ they are. A rootless trace is never counted there under `root_only`.
 `rootless_trace_count` counts rootless traces by their head, and
 `rootless_error_trace_count` counts those holding an error run.
 
-Unchanged: `root_only`, the `is_root` filter, experiment root runs
-([11](#11-datasets-examples-and-experiments)), every LangSmith-compatible read,
-and a rule's default filter. That default stays `is_root = true`, because a
-head's payload is a child's and a judge would score the wrong input and output.
-An explicit rule filter reaches any ended run, as before.
+#### Runs whose parent never arrived
+
+A run whose parent is not stored, in a trace that has no root, is listed as a
+root once its trace has **settled**: no run of the trace, in any project, was
+received for the settle window (the rule settle horizon, 2 minutes,
+`SETTLE_HORIZON`; a trace is settled when its greatest `last_received_at` is at
+or before `now - window`). [ADR 0041](../adr/0041-runs-whose-parent-never-arrived.md)
+decides it, on top of the provisional placeholders of [6](#6-dotted_order):
+
+- `root_only` run queries (`POST /api/v1/runs/query`) list it beside the roots,
+  with `parent_missing: true`. `is_root` stays false, the stored events do not
+  change, and nothing is written: the listing is derived at read time. Every
+  run of such a trace whose parent is not stored is listed; a run under one of
+  them is not. Its usage is its own subtree's, never its trace's totals.
+- A rule with the default filter reaches it: the scan pass that stays the
+  settle horizon behind adds the ended runs of the settled rootless traces
+  whose last event its cursor passed. Its job's input is the run's own.
+- A thread already has the trace's head as a turn ([7](#7-threads)).
+- When the parent arrives the trace has a root again, the run is a child, and
+  normal last-writer-wins applies: the next listing shows the parent, not the
+  run. A job a rule enqueued meanwhile stays.
+
+`parent_missing` is a read fact, not a status: it does not say that an agent
+died. A live trace whose root is still open and that sends nothing for the
+window reads the same until it sends again or its root arrives.
+
+Unchanged: the `is_root` filter, experiment root runs
+([11](#11-datasets-examples-and-experiments)), project stats (a rootless trace
+is counted by `rootless_trace_count`, never in `run_count`), and every
+LangSmith-compatible read. A rule's default filter stays `is_root = true` for
+the runs it reads; the settled runs above are added to it. An explicit rule
+filter reaches any ended run, as before.
 
 ## 6. `dotted_order`
 

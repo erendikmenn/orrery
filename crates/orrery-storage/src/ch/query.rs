@@ -3,7 +3,7 @@
 //! `runs_changed_in`).
 
 use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
-use orrery_core::ids::WorkspaceScope;
+use orrery_core::ids::{ProjectId, WorkspaceScope};
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField};
 use orrery_core::run::RunSummary;
 use orrery_core::time::Timestamp;
@@ -15,6 +15,7 @@ use super::cursor::{IdOrder, RunCursors};
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
 use super::rollup::{rolled_cte, roots_cte};
 use super::sql::{Params, RUN_ID_KEY, SearchScope, Value, compile_filter, search_runs};
+use super::traces::{parent_missing_sql, rootless_in_range};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::RunLocation;
@@ -335,6 +336,16 @@ impl ClickHouseStorage {
         Ok(items)
     }
 
+    /// The condition of a `root_only` listing over `range`: roots, and the
+    /// runs of a settled rootless trace whose parent never arrived
+    /// (ADR 0041).
+    fn roots_condition(&self, params: &mut Params, range: &[String]) -> String {
+        let settle = i64::try_from(self.config.reads.parent_settle.as_micros()).unwrap_or(i64::MAX);
+        let settled = params.time(Timestamp::now().saturating_add_micros(-settle));
+        let missing = parent_missing_sql(&rootless_in_range(&range.join(" AND ")), &settled, None);
+        format!("(is_root = 1 OR (trace_id, run_id) IN ({missing}))")
+    }
+
     /// A page of runs.
     pub(crate) async fn query_runs_page(
         &self,
@@ -359,7 +370,7 @@ impl ClickHouseStorage {
             range: query.time_range,
         };
         if query.root_only {
-            conditions.push("is_root = 1".to_owned());
+            conditions.push(self.roots_condition(&mut params, &range));
         }
         if let Some(filter) = &query.filter {
             conditions.push(compile_filter(&mut params, filter, Some(&search_scope))?);
@@ -383,7 +394,9 @@ impl ClickHouseStorage {
                 &conditions,
                 &order,
                 &limit,
-                roots_only(query),
+                // A run listed for its missing parent rolls up its subtree,
+                // which only the per-run rollups hold.
+                roots_only(query) && !query.root_only,
             )
             .await?
         } else {
@@ -415,6 +428,11 @@ impl ClickHouseStorage {
             items
         };
 
+        if query.root_only {
+            for item in &mut items {
+                item.parent_missing = !item.is_root;
+            }
+        }
         let limit = query.limit as usize;
         let next_cursor = if items.len() > limit {
             items.truncate(limit);
@@ -494,6 +512,50 @@ impl ClickHouseStorage {
             .await
             .map_err(|e| classify(&e))?;
         rows.into_iter().map(SummaryRow::into_summary).collect()
+    }
+
+    /// The runs of `project_ids` listed for their missing parent in the
+    /// rootless traces whose latest event was received in `[from, to]`.
+    pub(crate) async fn query_settled_orphans(
+        &self,
+        scope: &WorkspaceScope,
+        project_ids: &[ProjectId],
+        from: Timestamp,
+        to: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunSummary>, StorageError> {
+        if project_ids.is_empty() || to < from {
+            return Ok(Vec::new());
+        }
+        let mut params = Params::default();
+        let projects = params.projects(project_ids);
+        let from = params.time(from);
+        let to = params.time(to);
+        let limit = params.bind("UInt32", Value::UInt(u64::from(limit)));
+        let traces = format!(
+            "(SELECT DISTINCT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} \
+               AND last_received_at >= {from} AND last_received_at <= {to} AND has_parent = 1)"
+        );
+        let missing = parent_missing_sql(&traces, &to, Some(&from));
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
+             WHERE project_id IN {projects} AND (trace_id, run_id) IN ({missing}) \
+             ORDER BY last_received_at, start_time, {RUN_ID_KEY} LIMIT {limit}"
+        );
+        let rows = params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .fetch_all::<SummaryRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        rows.into_iter()
+            .map(|row| {
+                row.into_summary().map(|mut run| {
+                    run.parent_missing = true;
+                    run
+                })
+            })
+            .collect()
     }
 }
 

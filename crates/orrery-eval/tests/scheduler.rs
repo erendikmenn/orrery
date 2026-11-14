@@ -278,8 +278,18 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
         now,
         RunFields::default(),
     ));
+    // A child of a stored run: never a root to the default filter. (One
+    // whose parent never arrived is, once its trace settles: ADR 0041.)
+    let (parent, parent_event) = ended(f.scope, f.project, now);
+    let mut parent_event = parent_event;
+    parent_event.fields.metadata = Some(BTreeMap::from([(
+        "orrery_job_id".to_owned(),
+        "parent".to_owned(),
+    )]));
+    events.push(parent_event);
     let mut child = ended(f.scope, f.project, now).1;
-    child.fields.parent_run_id = Some(RunId::new_v7());
+    child.identity.trace_id = TraceId::from_uuid(parent.as_uuid());
+    child.fields.parent_run_id = Some(parent);
     events.push(child);
     let mut written = ended(f.scope, f.project, now).1;
     written.fields.metadata = Some(BTreeMap::from([(
@@ -1814,5 +1824,40 @@ async fn the_run_loop_logs_only_ticks_that_did_something_or_failed() {
         .await
         .unwrap()
         .unwrap();
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_default_rule_reaches_a_killed_agents_run_once_its_trace_settles() {
+    // ADR 0041: the run whose parent never arrived is a root to the
+    // default filter once its rootless trace is quiet for the settle
+    // horizon, through the pass that stays that far behind.
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 1, 1.0).await;
+    let now = Timestamp::now();
+    let mut orphan = ended(f.scope, f.project, now);
+    orphan.1.fields.parent_run_id = Some(RunId::new_v7());
+    // An ended run under it, whose parent is stored: never a root.
+    let (inner, mut under) = ended(f.scope, f.project, now);
+    under.identity.trace_id = orphan.1.identity.trace_id;
+    under.fields.parent_run_id = Some(orphan.0);
+    f.write(vec![orphan.1, under]).await;
+
+    let scheduler = f.scheduler(quick());
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    scheduler.tick().await.unwrap();
+    // Past the grace, not yet settled: no job.
+    assert!(f.jobs(rule).await.is_empty());
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    let report = scheduler.tick().await.unwrap();
+    assert_eq!(report.jobs_enqueued, 1);
+    let evaluated = f.evaluated(rule).await;
+    assert_eq!(evaluated, HashSet::from([orphan.0]));
+    assert!(!evaluated.contains(&inner));
+    // Later ticks enqueue it no more.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), 1);
     f.drop().await;
 }

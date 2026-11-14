@@ -110,6 +110,44 @@ pub(super) fn shapes_sql(traces: &str, having: &str) -> String {
     )
 }
 
+/// `(trace_id, run_id)` of every run whose parent is not stored, in the
+/// traces `traces` names (a SQL set) that have no root and are settled: no
+/// run of the trace was received after `settled` (ADR 0041). With
+/// `received_from`, only traces whose latest receive time is at or after
+/// it. Read over each whole trace, as a trace's shape is.
+pub(super) fn parent_missing_sql(
+    traces: &str,
+    settled: &str,
+    received_from: Option<&str>,
+) -> String {
+    let selected = selected_runs(traces);
+    let from = received_from
+        .map(|from| format!(" AND max(last_received_at) >= {from}"))
+        .unwrap_or_default();
+    format!(
+        "SELECT trace_id, run_id FROM ( \
+           WITH sel AS ({selected}), \
+             quiet AS (SELECT trace_id FROM sel GROUP BY trace_id \
+               HAVING countIf(isNull(parent_run_id)) = 0 \
+                 AND max(last_received_at) <= {settled}{from}) \
+           SELECT trace_id, run_id FROM sel \
+           WHERE isNotNull(parent_run_id) AND trace_id IN (SELECT trace_id FROM quiet) \
+             AND (trace_id, assumeNotNull(parent_run_id)) NOT IN (SELECT trace_id, run_id FROM sel))"
+    )
+}
+
+/// The traces with a run in `range` (conditions on the raw rows of `runs`)
+/// none of whose runs in it is a root: the candidates of
+/// [`parent_missing_sql`] for a root-only listing of that range.
+pub(super) fn rootless_in_range(range: &str) -> String {
+    format!(
+        "(SELECT trace_id FROM ( \
+           SELECT trace_id, run_id, max(has_parent) AS parented FROM runs \
+           WHERE workspace_id = {{ws:UUID}} AND {range} GROUP BY trace_id, run_id) \
+         GROUP BY trace_id HAVING min(parented) = 1)"
+    )
+}
+
 /// One trace, read whole.
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct ShapeRow {

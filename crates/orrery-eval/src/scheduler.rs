@@ -43,6 +43,17 @@ use tokio::sync::watch;
 use crate::error::EvalError;
 use crate::jobs::{EvaluatorSpec, JobOrigin, TargetRun, evaluate_run};
 
+/// Whether a run listed for its missing parent passes the rest of a rule's
+/// default scan filter ([`scan_filter`]): it ended, and no job wrote it.
+fn orphan_is_eligible(run: &RunSummary) -> bool {
+    matches!(
+        run.status,
+        orrery_core::run::RunStatus::Success | orrery_core::run::RunStatus::Error
+    ) && !run
+        .metadata
+        .contains_key(orrery_core::rule::JOB_METADATA_KEY)
+}
+
 /// Independent clock domains used by scheduler eligibility and work budgets.
 /// This Rust boundary is injectable; it never changes Postgres lease time.
 pub trait SchedulerClock: std::fmt::Debug + Send + Sync {
@@ -388,15 +399,33 @@ impl Scheduler {
         let mut report = RuleReport::default();
         let grace = Duration::from_secs(u64::from(rule.grace_seconds));
         let fresh_until = now.saturating_add_micros(-micros(grace));
+        // The pass that stays the settle horizon behind also reaches the
+        // runs of settled rootless traces whose parent never arrived, for a
+        // rule with the default filter (ADR 0041).
+        let settled = grace >= self.config.settle_horizon;
         let (scanned, enqueued) = self
-            .scan(rule, &context, ScanPass::Fresh, rule.fresh, fresh_until)
+            .scan(
+                rule,
+                &context,
+                ScanPass::Fresh,
+                rule.fresh,
+                fresh_until,
+                settled,
+            )
             .await?;
         report.scanned += scanned;
         report.enqueued += enqueued;
-        if grace < self.config.settle_horizon {
+        if !settled {
             let settle_until = now.saturating_add_micros(-micros(self.config.settle_horizon));
             let (scanned, enqueued) = self
-                .scan(rule, &context, ScanPass::Settle, rule.settle, settle_until)
+                .scan(
+                    rule,
+                    &context,
+                    ScanPass::Settle,
+                    rule.settle,
+                    settle_until,
+                    true,
+                )
                 .await?;
             report.scanned += scanned;
             report.enqueued += enqueued;
@@ -487,6 +516,7 @@ impl Scheduler {
         pass: ScanPass,
         mut cursor: RuleCursor,
         until: Timestamp,
+        settled: bool,
     ) -> Result<(u64, u64), EvalError> {
         let scope = rule.scope();
         let mut totals = (0_u64, 0_u64);
@@ -523,7 +553,27 @@ impl Scheduler {
                 (runs, next)
             };
             let mut jobs = Vec::new();
-            for run in &runs {
+            // A run listed for its missing parent is a root to a rule with
+            // the default filter once its trace settled, which happens when
+            // the trace's last event is passed: the window this page moves
+            // the cursor over. Explicit filters reach any ended run already.
+            let orphans = if settled && rule.filter.is_none() && !context.projects.is_empty() {
+                self.storage
+                    .settled_orphans(
+                        &scope,
+                        &context.projects,
+                        cursor.received_at,
+                        next.received_at.min(until),
+                        self.config.page_size,
+                    )
+                    .await?
+                    .into_iter()
+                    .filter(orphan_is_eligible)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for run in runs.iter().chain(&orphans) {
                 if let Some(job) = Self::job_for(
                     rule,
                     context,

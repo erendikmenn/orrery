@@ -66,7 +66,13 @@ export function timeMs(timestamp: string): number {
 }
 
 /** The note on a row whose stored data is what is wrong (ADR 0025). */
-function noteOf(run: TraceTree["runs"][number]): string | null {
+/** The word a run under a placeholder carries: its parent was never received (ADR 0041). */
+export const PARENT_MISSING_NOTE = "Parent missing";
+
+function noteOf(run: TraceTree["runs"][number], underPlaceholder: boolean): string | null {
+  if (underPlaceholder && !run.placeholder && !run.cycle && !run.identity_conflict) {
+    return PARENT_MISSING_NOTE;
+  }
   const problems: string[] = [];
   if (run.cycle) {
     problems.push("Cycle");
@@ -146,7 +152,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
       latencyMs: run.latency_ms ?? null,
       hasChildren: false,
       subtreeEnd: index + 1,
-      note: noteOf(run),
+      note: noteOf(run, parent !== undefined && (rows[parent] as StepRow).placeholder),
     });
     openAncestors.push(index);
   });

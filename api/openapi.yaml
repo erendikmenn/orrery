@@ -3493,6 +3493,7 @@ components:
         root_only:
           type: boolean
           default: false
+          description: Root runs, and the runs of a settled rootless trace whose parent was never stored, marked `parent_missing` (data model 5.7).
         sort:
           $ref: '#/components/schemas/RunSort'
         include_feedback_stats:
@@ -3559,6 +3560,9 @@ components:
           $ref: '#/components/schemas/NullableUuid'
         is_root:
           type: boolean
+        parent_missing:
+          type: boolean
+          description: True when a `root_only` listing lists this run, which has a parent, because that parent was never stored, its trace has no root and the trace received nothing for the settle window (data model 5.7). Read-time only; omitted when false. `is_root` stays false.
         name:
           type: [string, 'null']
           description: Null until an event naming the run arrives.

@@ -124,6 +124,10 @@ pub struct ReadLimits {
     /// inserts included, then runs at priority 1, and ClickHouse pauses a
     /// heavy read while one of them runs (ADR 0040). 0 or 1 sets none.
     pub heavy_priority: u64,
+    /// How long a rootless trace must have received nothing before a
+    /// root-only listing lists its runs whose parent is not stored, marked
+    /// `parent_missing` (ADR 0041).
+    pub parent_settle: Duration,
     /// The most stored rows of runs that an experiment read merges with
     /// `FINAL`, which is two to three times faster than grouping but
     /// holds every finalized state of the range at once (about 2.5 KiB a
@@ -142,6 +146,7 @@ impl Default for ReadLimits {
             heavy_queue: 64,
             heavy_threads: 0,
             heavy_priority: 8,
+            parent_settle: orrery_core::rule::SETTLE_HORIZON,
             final_merge_rows: 300_000,
         }
     }
@@ -560,6 +565,26 @@ impl Storage for ClickHouseStorage {
         self.heavy("changed_runs", HeavyRead::Aggregate, |store| async move {
             store.query_changed_runs(scope, query).await
         })
+        .await
+    }
+
+    async fn settled_orphans(
+        &self,
+        scope: &WorkspaceScope,
+        project_ids: &[ProjectId],
+        from: Timestamp,
+        to: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunSummary>, StorageError> {
+        self.heavy(
+            "settled_orphans",
+            HeavyRead::Aggregate,
+            |store| async move {
+                store
+                    .query_settled_orphans(scope, project_ids, from, to, limit)
+                    .await
+            },
+        )
         .await
     }
 

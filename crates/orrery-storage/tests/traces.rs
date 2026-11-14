@@ -583,18 +583,21 @@ async fn a_child_before_its_root_is_a_trace_with_an_unknown_outcome() {
             .unwrap()
             .is_empty()
     );
-    // Runs read as ever: the child is no root, and `root_only` skips it.
+    // The child is no root, but its trace has been quiet past the settle
+    // window: `root_only` lists it for its missing parent (ADR 0041).
     let roots = RunQuery {
         root_only: true,
         ..RunQuery::new(vec![project()], window())
     };
-    assert!(
-        db.storage
-            .query_runs(&scope, &roots)
-            .await
-            .unwrap()
-            .items
-            .is_empty()
+    let listed = |items: Vec<orrery_core::run::RunSummary>| {
+        items
+            .into_iter()
+            .map(|run| (run.id, run.is_root, run.parent_missing))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(db.storage.query_runs(&scope, &roots).await.unwrap().items),
+        vec![(child, false, true)]
     );
 
     // The root lands: the same trace, with the root's outcome and a head
@@ -625,6 +628,11 @@ async fn a_child_before_its_root_is_a_trace_with_an_unknown_outcome() {
     assert_eq!(summary.end_time, Some(at(6)));
     assert_eq!(summary.run_count, 2);
     assert_eq!(summary.error_run_count, 1);
+    // With its parent stored, the child is a child again.
+    assert_eq!(
+        listed(db.storage.query_runs(&scope, &roots).await.unwrap().items),
+        vec![(root, true, false)]
+    );
     db.drop().await;
 }
 

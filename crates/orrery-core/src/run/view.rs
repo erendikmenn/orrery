@@ -30,6 +30,13 @@ pub struct RunSummary {
     pub parent_run_id: Option<RunId>,
     /// Whether the run has no parent.
     pub is_root: bool,
+    /// Whether a root-only listing lists the run because its parent was
+    /// never stored: its trace has no root and has been quiet for the
+    /// settle window (`docs/contracts/data-model.md` section 5.7, ADR 0041).
+    /// Derived at read time and set only by those listings; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parent_missing: bool,
     /// `None` until an event naming the run arrives.
     pub name: Option<String>,
     /// The run type.
@@ -160,6 +167,7 @@ fn summary_of(identity: &RunIdentity, fields: &RunFields, run: &MergedRun) -> Ru
         project_id: identity.project_id,
         parent_run_id: fields.parent_run_id,
         is_root: run.is_root(),
+        parent_missing: false,
         name: fields.name.clone(),
         run_type: fields.run_type.clone(),
         status: run.status(),

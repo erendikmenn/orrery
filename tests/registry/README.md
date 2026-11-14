@@ -184,11 +184,11 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,714** runner-discovered cases in
-the root test suites: 1,634 Rust, 5,049 pytest (including 2,509 in
-`python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,807 with empty mappings. The UI's browser
-tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
+[existing-tests/](existing-tests/) records **8,719** runner-discovered cases in
+the root test suites: 1,636 Rust, 5,049 pytest (including 2,509 in
+`python/security` and 877 in `python/reality`), 110 Node e2e and 1924 UI tests. The
+body review maps 3,907 tests and retains 4,812 with empty mappings. The UI's browser
+tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -405,6 +405,13 @@ with their assertions unchanged.
 The store lane's K4 (ADR 0040, heavy reads yield to ingest) adds two unmapped Rust cases:
 the share of a server's cores heavy reads take, and a heavy read past the queue refused
 at once. The default-budget case also pins the queue, threads and priority defaults.
+The store lane's K6 (ADR 0041, runs whose parent never arrived) adds five unmapped
+cases: a root-only listing of settled orphans until their parent arrives and a default
+rule reaching a killed agent's run once its trace settles (Rust, real stores), the
+runs-table marker and the trace-tree note (UI unit), and both in a browser (Node). Two
+existing integration cases follow the decision: the rootless trace's child is now
+listed by `root_only` with `parent_missing` until its root lands, and the scheduler's
+case that leaves a child out gives that child a stored parent.
 The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record

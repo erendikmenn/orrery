@@ -1976,7 +1976,10 @@ export interface components {
             filter?: components["schemas"]["RunFilter"] | null;
             /** @description Full-text search over inputs, outputs and error (all tokens must match; offloaded payloads are searched by their previews). */
             search?: string | null;
-            /** @default false */
+            /**
+             * @description Root runs, and the runs of a settled rootless trace whose parent was never stored, marked `parent_missing` (data model 5.7).
+             * @default false
+             */
             root_only: boolean;
             sort?: components["schemas"]["RunSort"];
             /** @default true */
@@ -2023,6 +2026,8 @@ export interface components {
             project_id: components["schemas"]["Uuid"];
             parent_run_id?: components["schemas"]["NullableUuid"];
             is_root: boolean;
+            /** @description True when a `root_only` listing lists this run, which has a parent, because that parent was never stored, its trace has no root and the trace received nothing for the settle window (data model 5.7). Read-time only; omitted when false. `is_root` stays false. */
+            parent_missing?: boolean;
             /** @description Null until an event naming the run arrives. */
             name?: string | null;
             /** @description Open string; LangSmith types are llm, chain, tool, retriever, embedding, prompt, parser. */

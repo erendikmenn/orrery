@@ -26,6 +26,8 @@ export type TraceRow = {
   rootState: RootState | null;
   /** Runs of the trace with status error; 0 for a row read from queryRuns. */
   failedRuns: number;
+  /** A root-only list holds this run because its parent never arrived (ADR 0041). */
+  parentMissing: boolean;
 };
 
 export function rowFromRun(run: RunSummary): TraceRow {
@@ -41,6 +43,7 @@ export function rowFromRun(run: RunSummary): TraceRow {
     costUsd: run.total_cost ?? null,
     rootState: null,
     failedRuns: 0,
+    parentMissing: run.parent_missing === true,
   };
 }
 
@@ -57,6 +60,7 @@ export function rowFromTrace(trace: TraceSummary): TraceRow {
     costUsd: trace.total_cost ?? null,
     rootState: trace.root_state,
     failedRuns: trace.error_run_count,
+    parentMissing: false,
   };
 }
 

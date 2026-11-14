@@ -196,6 +196,16 @@ pub struct Settings {
     )]
     pub clickhouse_heavy_read_priority: u64,
 
+    /// Seconds a rootless trace must receive nothing before a root-only
+    /// run listing lists its runs whose parent never arrived (ADR 0041).
+    #[arg(
+        long,
+        default_value_t = 120,
+        env = "ORRERY_PARENT_SETTLE_SECONDS",
+        global = true
+    )]
+    pub parent_settle_seconds: u64,
+
     /// Postgres connection URL (prefer the environment variable; it may
     /// hold the password).
     #[arg(
@@ -848,6 +858,9 @@ impl Settings {
         if self.clickhouse_heavy_read_priority > 1000 {
             problems.add("ORRERY_CLICKHOUSE_HEAVY_READ_PRIORITY must be between 0 and 1000");
         }
+        if self.parent_settle_seconds > 86_400 {
+            problems.add("ORRERY_PARENT_SETTLE_SECONDS must be between 0 and 86400");
+        }
         if self.clickhouse_heavy_read_threads > 1024 {
             problems.add("ORRERY_CLICKHOUSE_HEAVY_READ_THREADS must be between 0 and 1024");
         }
@@ -859,6 +872,7 @@ impl Settings {
             heavy_queue: self.clickhouse_heavy_read_queue,
             heavy_threads: self.clickhouse_heavy_read_threads,
             heavy_priority: self.clickhouse_heavy_read_priority,
+            parent_settle: Duration::from_secs(self.parent_settle_seconds),
             ..ReadLimits::default()
         }
     }

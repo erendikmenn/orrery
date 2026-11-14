@@ -1,6 +1,6 @@
 # 0031. Traces without a root
 
-- **Status:** Accepted
+- **Status:** Accepted; points 2 and 6 superseded by [0041](0041-runs-whose-parent-never-arrived.md) for `root_only` run listings and rules' default filter
 - **Date:** 2026-11-07
 
 ## Context

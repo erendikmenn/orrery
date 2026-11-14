@@ -300,6 +300,20 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError>;
 
+    /// The runs of `project_ids` whose parent is not stored, in traces
+    /// without a root whose latest event was received at or after `from`
+    /// and at or before `to`: settled as of `to` (ADR 0041). At most
+    /// `limit`, in receive order. Rule scans pass the window their cursor
+    /// moved over, so each such trace is seen when its last event is.
+    async fn settled_orphans(
+        &self,
+        scope: &WorkspaceScope,
+        project_ids: &[ProjectId],
+        from: Timestamp,
+        to: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunSummary>, StorageError>;
+
     /// A page of a project's threads (turns grouped by `thread_id`: root
     /// runs and the heads of rootless traces) with a turn that started in
     /// the query's range, most recently active first: turn and error

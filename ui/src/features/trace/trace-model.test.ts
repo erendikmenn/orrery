@@ -101,6 +101,19 @@ describe("prepareTrace", () => {
     expect(model.rows[1]?.note).toBe("Identity conflict: displayed edge repaired");
   });
 
+  it("marks a run under a placeholder: its parent was never received", () => {
+    const model = prepareTrace(
+      trace([
+        skeleton({ id: "p", depth: 0, placeholder: true, name: null }),
+        skeleton({ id: "kid", depth: 1, name: "tool" }),
+        skeleton({ id: "grandkid", depth: 2, name: "inner" }),
+      ]),
+    );
+    expect(model.rows[0]?.note).toBeNull();
+    expect(model.rows[1]?.note).toBe("Parent missing");
+    expect(model.rows[2]?.note).toBeNull();
+  });
+
   it("finds the head at the lowest depth when a deeper run comes first", () => {
     const model = prepareTrace(
       trace([
