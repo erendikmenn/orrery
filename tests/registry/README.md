@@ -410,7 +410,7 @@ cannot enter it, the policy (six), the start-up probe and its log (two); the end
 case checks UDP too. One more unmapped case bounds a fork burst inside the namespace
 whatever its user's other processes do.
 The independent socketpair review adds 35 unmapped cases: 24 external Unix
-datagram routes (including Linux's raw-socket alias, flags and protocol variants,
+datagram routes (CWE-653; including Linux's raw-socket alias, flags and protocol variants,
 with and without the empty network namespace), eight connected stream/seqpacket
 compatibility controls, a duplex multiprocessing pipe, and two refused socket
 families. Existing network-isolation assertions retain their scope.

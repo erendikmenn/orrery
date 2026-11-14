@@ -219,8 +219,8 @@ async def test_a_code_evaluator_opens_no_tcp_connection_or_listener(
 async def test_a_socket_pair_cannot_send_to_an_external_unix_socket(
     tmp_path: Path, namespace: bool, method: str, kind: int, protocol: int
 ) -> None:
-    # A Unix datagram pair can choose a pathname peer outside its pair and
-    # network namespace. SOCK_RAW is Linux's alias for SOCK_DGRAM here.
+    # Regression (CWE-653): Unix datagram pairs can address a pathname peer
+    # outside their pair and network namespace. SOCK_RAW aliases SOCK_DGRAM.
     if namespace and empty_network_gap() is not None:
         pytest.skip("this host refuses an unprivileged user and network namespace")
     source = """
