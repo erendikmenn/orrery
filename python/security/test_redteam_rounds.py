@@ -5,14 +5,15 @@ crashed round."""
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from security.redteam import rounds
-from security.redteam.core import Probe
+from security.redteam.core import Probe, Round
 
 
 class FakeStub:
@@ -115,3 +116,129 @@ def test_a_quiet_round_that_completes_is_dry(fake: type[FakeRound], tmp_path: Pa
     assert written["completed"] is True
     assert written["dry"] is True
     assert "error" not in written
+
+
+class LoggedRound(FakeRound):
+    stage = ""
+
+    def __init__(self, number: int, seed: int, out: Path, settings: dict[str, str]) -> None:
+        super().__init__(number, seed, out, settings)
+        self.secrets: list[str] = []
+        self.injected = False
+
+    def write_error(self) -> None:
+        with (self.stack.directory / "local.jsonl").open("a") as log:
+            log.write('{"level":"ERROR","fields":{"message":"synthetic round log"}}\n')
+        self.injected = True
+
+    def start(self) -> None:
+        super().start()
+        (self.stack.directory / "local.jsonl").touch()
+        if self.stage == "initialization":
+            self.write_error()
+
+    def log_offsets(self) -> dict[str, int]:
+        return Round.log_offsets(cast(Round, self))
+
+    def log_findings(self, offsets: dict[str, int]) -> list[str]:
+        found = Round.log_findings(cast(Round, self), offsets)
+        if self.stage == "between-inspections" and not self.injected:
+            self.write_error()
+        return found
+
+    def close(self) -> None:
+        if self.stage == "shutdown":
+            self.write_error()
+
+
+@pytest.mark.parametrize("stage", ["initialization", "between-inspections", "shutdown"])
+def test_complete_log_inspection_catches_every_round_phase(
+    fake: type[FakeRound], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stage: str
+) -> None:
+    monkeypatch.setattr(rounds, "Round", LoggedRound)
+    monkeypatch.setattr(LoggedRound, "stage", stage)
+    monkeypatch.setattr(rounds, "revoked_expired", lambda r: quiet("revoked-expired"))
+    with pytest.raises(SystemExit) as exited:
+        rounds.main(
+            [
+                "--round",
+                "4",
+                "--out",
+                str(tmp_path),
+                "--surface",
+                "anonymous",
+                "--surface",
+                "revoked-expired",
+            ]
+        )
+    assert exited.value.code == 1
+    written = summary(tmp_path)
+    assert written["completed"] is True
+    assert written["dry"] is False
+    assert any(
+        "synthetic round log" in log
+        for candidate in written["candidates"]
+        for log in candidate.get("logs", [])
+    )
+    assert "synthetic round log" in (tmp_path / "server-local.jsonl").read_text()
+
+
+@pytest.mark.parametrize("failure", ["close", "observation", "copy"])
+def test_failed_finalization_never_writes_a_dry_summary(
+    fake: type[FakeRound], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+) -> None:
+    if failure == "close":
+
+        def close(self: FakeRound) -> None:
+            raise RuntimeError("round close failed")
+
+        monkeypatch.setattr(fake, "close", close)
+    elif failure == "observation":
+        calls = 0
+
+        def observe(self: FakeRound, offsets: dict[str, int]) -> list[str]:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("round log observation failed")
+            return []
+
+        monkeypatch.setattr(fake, "log_findings", observe)
+    else:
+
+        def start(self: FakeRound) -> None:
+            (self.stack.directory / "local.jsonl").touch()
+
+        def copy(source: Path, target: Path) -> None:
+            raise RuntimeError("round log copy failed")
+
+        monkeypatch.setattr(fake, "start", start)
+        monkeypatch.setattr(shutil, "copy", copy)
+    with pytest.raises(RuntimeError, match=r"round (close|log observation|log copy) failed"):
+        rounds.main(["--round", "5", "--out", str(tmp_path), "--surface", "anonymous"])
+    written = summary(tmp_path)
+    assert written["completed"] is False
+    assert written["dry"] is False
+    assert written["error"].startswith("RuntimeError: round ")
+
+
+def test_a_server_lost_after_the_last_surface_cannot_pass(
+    fake: type[FakeRound], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = 0
+
+    def healthy(self: FakeRound) -> str | None:
+        nonlocal calls
+        calls += 1
+        return "the server stopped after the last surface" if calls == 2 else None
+
+    monkeypatch.setattr(fake, "healthy", healthy)
+    with pytest.raises(SystemExit) as exited:
+        rounds.main(["--round", "6", "--out", str(tmp_path), "--surface", "anonymous"])
+    assert exited.value.code == 1
+    written = summary(tmp_path)
+    assert written["dry"] is False
+    assert any(
+        candidate.get("claim") == "the server stopped after the last surface"
+        for candidate in written["candidates"]
+    )

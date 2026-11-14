@@ -1,7 +1,8 @@
 """One red-team round: every surface's probes, three verification reruns per candidate.
 
-A round is dry when every selected surface completed, no probe makes a claim and no
-server logs an error or exits. The exit status is 0 for a dry round, 1 otherwise (a
+A round is dry when every selected surface completed, no probe makes a claim and the
+complete server logs, including initialization and shutdown, are clean. The exit status
+is 0 for a dry round, 1 otherwise (a
 round that crashes raises, and its summary says ``"completed": false`` with the
 error, never dry); ``summary.json`` in the output
 directory records each surface's probe count, every candidate with its reruns and
@@ -178,18 +179,47 @@ def main(argv: list[str] | None = None) -> None:
         summary["error"] = f"{type(error).__name__}: {str(error)[:500]}"
         raise
     finally:
-        stub.stop = True
-        summary["seconds"] = round(time.time() - started)
-        summary["stub_requests"] = len(stub.seen)
-        summary["canary_hits"] = stub.canary_hits
-        summary["completed"] = completed
-        summary["dry"] = completed and not candidates and stub.canary_hits == 0
-        for mode in ("local", "api-key", "sandbox"):
-            source = r.stack.directory / f"{mode}.jsonl"
-            if source.exists():
-                shutil.copy(source, out / f"server-{mode}.jsonl")
-        r.close()
-        (out / "summary.json").write_text(json.dumps(summary, indent=2))
+        try:
+            # Keep the provider available until the workers and servers stop.
+            # Their logs are then complete, including gaps between the incremental
+            # per-surface scans and the final shutdown.
+            try:
+                final_health = r.healthy()
+                summary["final_health"] = final_health
+                if final_health:
+                    candidates.append(
+                        {"surface": "round", "probe": "final server health", "claim": final_health}
+                    )
+            finally:
+                r.close()
+            final_logs = r.log_findings({})
+            summary["final_log_findings"] = final_logs
+            recorded = {line for candidate in candidates for line in candidate.get("logs", [])}
+            unreported = [line for line in final_logs if line not in recorded]
+            if unreported:
+                candidates.append(
+                    {"surface": "round", "probe": "complete round logs", "logs": unreported}
+                )
+            for mode in ("local", "api-key", "sandbox"):
+                source = r.stack.directory / f"{mode}.jsonl"
+                if source.exists():
+                    shutil.copy(source, out / f"server-{mode}.jsonl")
+        except BaseException as error:
+            completed = False
+            detail = f"{type(error).__name__}: {str(error)[:500]}"
+            summary.setdefault("error", detail)
+            summary["finalization_error"] = detail
+            raise
+        finally:
+            stub.stop = True
+            summary["seconds"] = round(time.time() - started)
+            summary["stub_requests"] = len(stub.seen)
+            summary["canary_hits"] = stub.canary_hits
+            summary["completed"] = completed
+            summary["dry"] = (
+                completed and "error" not in summary and not candidates and stub.canary_hits == 0
+            )
+            (out / "summary.json").write_text(json.dumps(summary, indent=2))
     total = sum(counts["probes"] for counts in surfaces.values())
     print(f"round {number}: {total} probes, {len(candidates)} candidates", flush=True)
     sys.exit(0 if summary["dry"] else 1)

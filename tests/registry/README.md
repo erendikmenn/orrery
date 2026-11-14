@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,834** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,173 pytest (including 2,546 in
+[existing-tests/](existing-tests/) records **8,841** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,180 pytest (including 2,553 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,922 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,929 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -429,6 +429,9 @@ their stored runs, and unavailable observations cannot prove absence.
 Seven more unmapped cases require the price-isolation owner's expected USD 2
 positive control, including its bounded cache refresh, missing/wrong/unavailable
 prices and the two victim workspaces.
+The complete-round log review adds seven unmapped cases: initialization,
+between-scan and shutdown errors, failed cleanup/observation/evidence copying,
+and a server lost after the last surface all prevent a dry verdict.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
