@@ -294,6 +294,12 @@ def api_objects(port: int, tag: str, root_run: str | None) -> dict[str, Any]:
     return out
 
 
+def loadgen_timeout(requests: int) -> int:
+    """Seconds a load of `requests` single creates may take: an hour, or 100 a second
+    for more (a debug build takes about 180 a second, so B-03's million needs ~1.5 h)."""
+    return max(3600, requests // 100)
+
+
 def loadgen(endpoint: str, tag: str, requests: int, ledger: Path, seed: int = 1) -> dict[str, Any]:
     binary = ROOT / "target/debug/orrery-loadgen"
     if not binary.exists():
@@ -337,7 +343,7 @@ def loadgen(endpoint: str, tag: str, requests: int, ledger: Path, seed: int = 1)
         env=base_env(),
         capture_output=True,
         text=True,
-        timeout=3600,
+        timeout=loadgen_timeout(requests),
         check=False,
     )
     if result.returncode:
