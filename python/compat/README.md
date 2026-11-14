@@ -7,7 +7,7 @@ The compat core suite of the robustness plan (RB 6.2, RC-7), run on every cell o
 | --- | --- | --- |
 | LangSmith Python SDK | [core_suite.py](core_suite.py): contract tests 1, 3 to 5, 7 to 12 (12 without its judge) and `evaluate()` with a code evaluator | the pinned 0.14.13, the latest and the last patch of every minor down to 0.3 on Python 3.12; Python 3.10, 3.11, 3.13 and 3.14 on the pinned and latest; the pinned with run compression off, with `langsmith-pyo3` and in OTel hybrid mode |
 | LangSmith JS SDK | [../../js/compat/core.mjs](../../js/compat/core.mjs): trees with usage, manual runs, projects, datasets, feedback, `evaluate()` | the pinned 0.11.2, the latest a day old and the last patch of every minor down to 0.3 on Node 26; Node 22 and 24 on the pinned and latest |
-| OpenTelemetry Python | [otlp_suite.py](otlp_suite.py): a GenAI span tree, read back as a model run with usage under its parent | SDK 1.45.1 (pinned), 1.45.2 (latest) and 1.30.0 (the `langsmith[otel]` floor) with the HTTP protobuf, gRPC and HTTP JSON exporters |
+| OpenTelemetry Python | [otlp_suite.py](otlp_suite.py): a GenAI span tree, read back as a model run with usage under its parent | SDK 1.45.1, 1.45.2 (pinned and latest) and 1.30.0 (the `langsmith[otel]` floor) with the HTTP protobuf, gRPC and HTTP JSON exporters |
 | OpenTelemetry JS | [../../js/compat/otlp.mjs](../../js/compat/otlp.mjs): the same tree | the latest SDK with each of its three exporters |
 
 Each suite writes through its cell's producer and reads back through orrery's own
