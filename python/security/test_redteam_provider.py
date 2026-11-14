@@ -16,13 +16,13 @@ from security.redteam.provider import serve
 
 def start_and_close(port: int, canary_port: int) -> None:
     # A regression that returns a nominal stub still releases its listeners.
-    stub = serve(port, canary_port)
+    stub = serve(port, canary_port, canary_host="127.0.0.1")
     stub.close()
 
 
 @pytest.mark.parametrize("blocked", ["provider", "canary"])
 def test_listener_bind_failure_is_synchronous(blocked: str) -> None:
-    host = "127.0.0.1" if blocked == "provider" else "127.0.0.2"
+    host = "127.0.0.1"
     with socket.socket() as occupied:
         occupied.bind((host, 0))
         occupied.listen()
@@ -35,7 +35,7 @@ def test_listener_bind_failure_is_synchronous(blocked: str) -> None:
 
 
 def test_working_listeners_are_ready_and_count_connections_before_close() -> None:
-    stub = serve(0, 0)
+    stub = serve(0, 0, canary_host="127.0.0.1")
     try:
         with httpx.Client(trust_env=False, timeout=2) as client:
             response = client.post(
@@ -43,13 +43,13 @@ def test_working_listeners_are_ready_and_count_connections_before_close() -> Non
             )
         assert response.status_code == 200
         assert response.json()["usage"] == {"prompt_tokens": 3, "completion_tokens": 2}
-        with socket.create_connection(("127.0.0.2", stub.canary_port), timeout=2):
+        with socket.create_connection(("127.0.0.1", stub.canary_port), timeout=2):
             pass
     finally:
         stub.close()
     assert stub.canary_hits == 1
     assert [request.mode for request in stub.seen] == ["ok"]
-    for host, port in (("127.0.0.1", stub.port), ("127.0.0.2", stub.canary_port)):
+    for host, port in (("127.0.0.1", stub.port), ("127.0.0.1", stub.canary_port)):
         with (
             pytest.raises(ConnectionRefusedError),
             socket.create_connection((host, port), timeout=2),
@@ -60,11 +60,15 @@ def test_working_listeners_are_ready_and_count_connections_before_close() -> Non
 def test_an_unusable_canary_listener_cannot_report_a_clean_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    bindings = 0
+
     class FailedAccept(socket.socket):
         is_canary = False
 
         def bind(self, address: Any) -> None:
-            self.is_canary = address[0] == "127.0.0.2"
+            nonlocal bindings
+            bindings += 1
+            self.is_canary = bindings == 2
             super().bind(address)
 
         def accept(self) -> tuple[socket.socket, Any]:
@@ -73,6 +77,6 @@ def test_an_unusable_canary_listener_cannot_report_a_clean_count(
             return super().accept()
 
     monkeypatch.setattr(socket, "socket", FailedAccept)
-    stub = serve(0, 0)
+    stub = serve(0, 0, canary_host="127.0.0.1")
     with pytest.raises(RuntimeError, match="canary: OSError"):
         stub.close()

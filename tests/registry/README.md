@@ -434,7 +434,9 @@ between-scan and shutdown errors, failed cleanup/observation/evidence copying,
 and a server lost after the last surface all prevent a dry verdict.
 Six listener-lifecycle cases are also unmapped: synchronous bind failures,
 working provider/canary controls and released ports, a failed canary observer,
-and incomplete summaries on listener startup or finalization failure.
+and incomplete summaries on listener startup or finalization failure. These
+unit controls use separate ephemeral ports on standard loopback; the real
+round retains its distinct, disallowed canary host.
 The namespace diagnostic review replaces one host-specific errno assertion
 with two controlled EINVAL/EPERM cases and adds a real-kernel refusal check,
 a net two unmapped cases. The real child still must fail closed before its

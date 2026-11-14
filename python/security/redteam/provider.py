@@ -256,7 +256,7 @@ def answer(mode: str, request: bytes, canary_port: int, sock: socket.socket, stu
         sock.sendall(response("404 Not Found", b"{}"))
 
 
-def serve(port: int, canary_port: int) -> Stub:
+def serve(port: int, canary_port: int, *, canary_host: str = "127.0.0.2") -> Stub:
     def listen(host: str, at: int, backlog: int) -> socket.socket:
         server = socket.socket()
         try:
@@ -273,7 +273,7 @@ def serve(port: int, canary_port: int) -> Stub:
     # while the round treats a zero canary count as evidence of isolation.
     server = listen("127.0.0.1", port, 64)
     try:
-        canary_server = listen("127.0.0.2", canary_port, 16)
+        canary_server = listen(canary_host, canary_port, 16)
     except BaseException:
         server.close()
         raise
