@@ -414,6 +414,11 @@ datagram routes (CWE-653; including Linux's raw-socket alias, flags and protocol
 with and without the empty network namespace), eight connected stream/seqpacket
 compatibility controls, a duplex multiprocessing pipe, and two refused socket
 families. Existing network-isolation assertions retain their scope.
+The PRV-004 replay-redaction oracle retains in-place idempotence and also
+reads original and altered-envelope variants in separate empty ClickHouse
+targets with the same metadata/blob context. Their archived event clocks
+stay unchanged; removed and retained identity keys are checked directly.
+No criterion mapping or discovered test identity is added.
 The red-team lane (`scripts/security.sh redteam`, `python/security/redteam`) is a
 driver, not a runner-discovered suite: its modules hold no `test_*` cases, and its
 rounds' evidence lives outside the repository. Its review adds three unmapped cases in
