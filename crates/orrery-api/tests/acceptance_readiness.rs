@@ -19,10 +19,11 @@ async fn acceptance_readiness_deadline_bounds_an_accepted_blackholed_connection(
     let f = Fixture::new().await;
     let healthy = send(&f.router(), request(Method::GET, "/readyz", None, None)).await;
     assert_eq!(healthy.status, StatusCode::OK);
+    // The fixture's router serves ingest, so it probes the blob root too (K2).
     assert_eq!(
         healthy.body,
         json!({"status":"ready", "checks": {
-            "trace_store":"ok", "postgres":"ok", "blob_store":"ok"
+            "trace_store":"ok", "postgres":"ok", "blob_store":"ok", "blob_store_writable":"ok"
         }})
     );
 
