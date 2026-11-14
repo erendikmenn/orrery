@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,741** runner-discovered cases in
-the root test suites: 1,653 Rust, 5,056 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,743** runner-discovered cases in
+the root test suites: 1,655 Rust, 5,056 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
-body review maps 3,907 tests and retains 4,834 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,836 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -432,6 +432,9 @@ end returns it, and a settled one takes it from the lease once. Its follow-up ad
 more: a call made while the first is still open reserves anew (`lease_call_open`,
 migration 0040), and two existing queue cases now settle the call, or expect the
 reservation still the lease's, before the lease ends.
+The fix of the feedback lock pool's self-deadlock that C-PG-03 found under decision K3 adds
+two unmapped Rust cases against real stores: with one lock connection every feedback write
+path answers, and sixteen concurrent creates over two lock connections all succeed.
 Its eleventh failpoint adds one unmapped Rust unit case: the eleven points of RB H5 have
 distinct names, each armed by its own name only.
 Existing assertion bodies in changed files were compared with the original
