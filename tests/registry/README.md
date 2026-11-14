@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,847** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,186 pytest (including 2,559 in
+[existing-tests/](existing-tests/) records **8,849** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,188 pytest (including 2,559 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,935 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,937 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -435,8 +435,11 @@ and a server lost after the last surface all prevent a dry verdict.
 Six listener-lifecycle cases are also unmapped: synchronous bind failures,
 working provider/canary controls and released ports, a failed canary observer,
 and incomplete summaries on listener startup or finalization failure.
-Existing assertion bodies in changed files were compared with the original
-revision and remain unchanged.
+The namespace diagnostic review replaces one host-specific errno assertion
+with two controlled EINVAL/EPERM cases and adds a real-kernel refusal check,
+a net two unmapped cases. The real child still must fail closed before its
+source runs and report the refusal observed in a fresh interpreter.
+Existing assertion bodies in other changed files retain their scope.
 The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record

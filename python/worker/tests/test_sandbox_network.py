@@ -441,6 +441,28 @@ async def test_udp_stays_open_where_the_host_refuses_the_namespace(
     assert received(datagrams) == [b"udp"]
 
 
+def namespace_refusal_errno(flags: int) -> int:
+    """The current host's refusal, observed in an empty interpreter."""
+    source = """
+import os, sys
+try:
+    os.unshare(int(sys.argv[1]))
+except OSError as error:
+    sys.exit(error.errno)
+"""
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", source, str(flags)],
+        env={},
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.stdout == b""
+    assert done.stderr == b""
+    assert done.returncode != 0
+    return done.returncode
+
+
 @needs_empty_network
 async def test_a_child_that_cannot_enter_the_empty_network_runs_no_source(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -448,6 +470,9 @@ async def test_a_child_that_cannot_enter_the_empty_network_runs_no_source(
     # The worker probed the namespace as it started; a child refused it later
     # fails closed instead of running with UDP open (here, flags no kernel
     # accepts).
+    # A policy may refuse unshare before the kernel validates its flags.
+    # Preserve the real kernel check and compare with its observed refusal.
+    refusal = namespace_refusal_errno(0x1)
     monkeypatch.setattr(sandbox, "EMPTY_NETWORK_FLAGS", 0x1)
     mark = tmp_path / "ran"
     source = f"open({str(mark)!r}, 'w').close()\ndef evaluate(run, example):\n    return 1\n"
@@ -460,8 +485,12 @@ async def test_a_child_that_cannot_enter_the_empty_network_runs_no_source(
             memory_mb=256,
             policy=SandboxPolicy(isolate_network=True, empty_network=True),
         )
-    assert raised.value.public == "the code sandbox could not isolate the network"
-    assert f"an empty network namespace failed (errno {errno.EINVAL})" in raised.value.detail
+    if refusal < 0:
+        assert raised.value.public == "the code evaluator's process failed"
+        assert f"signal {-refusal}" in raised.value.detail
+    else:
+        assert raised.value.public == "the code sandbox could not isolate the network"
+        assert f"an empty network namespace failed (errno {refusal})" in raised.value.detail
     assert not mark.exists()
 
 
@@ -560,21 +589,41 @@ def test_the_empty_network_comes_with_the_isolation_where_the_host_allows_it(
     assert policy.isolate_network is (gap is None)
 
 
+@pytest.mark.parametrize(
+    "refusal", ["Invalid argument", "Operation not permitted"], ids=["einval", "eperm"]
+)
 def test_the_namespace_probe_says_why_the_host_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    empty_network_gap.cache_clear()
+    try:
+
+        def refused(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            assert kwargs["env"] == {}
+            return subprocess.CompletedProcess(args, 1, "", refusal + "\n")
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(sandbox.subprocess, "run", refused)
+        assert empty_network_gap() == (
+            f"an unprivileged user and network namespace was refused ({refusal})"
+        )
+        empty_network_gap.cache_clear()
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert empty_network_gap() == "this worker runs on darwin"
+    finally:
+        empty_network_gap.cache_clear()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux unshare probe")
+def test_the_namespace_probe_rejects_invalid_flags_on_this_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     empty_network_gap.cache_clear()
     try:
-        monkeypatch.setattr(sandbox, "EMPTY_NETWORK_FLAGS", 0x1)  # no kernel's flag
+        monkeypatch.setattr(sandbox, "EMPTY_NETWORK_FLAGS", 0x1)
         gap = empty_network_gap()
         assert gap is not None
-        if sys.platform.startswith("linux"):
-            assert gap == (
-                "an unprivileged user and network namespace was refused (Invalid argument)"
-            )
-        empty_network_gap.cache_clear()
-        monkeypatch.setattr(sys, "platform", "darwin")
-        assert empty_network_gap() == "this worker runs on darwin"
+        assert gap.startswith("an unprivileged user and network namespace was refused (")
     finally:
         empty_network_gap.cache_clear()
 
