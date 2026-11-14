@@ -9,6 +9,7 @@
 //! client's retry is merged idempotently.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use crate::feedback::writer::FeedbackWriter;
 use futures_util::StreamExt as _;
@@ -25,6 +26,7 @@ use orrery_storage::{FeedbackWrite, WriteBatch};
 use super::decode::Dropped;
 use super::drops::DropSummary;
 use super::place::Placed;
+use super::replay::ReplayState;
 use super::{InFlight, IngestOutcome, Inner};
 use crate::error::{IngestError, RejectReason};
 use crate::feedback::{self, StartWindow};
@@ -271,7 +273,10 @@ impl Inner {
                 unknown.push(run);
             }
         }
-        for (run, stored) in self.stored_identities(&scope, unknown).await? {
+        for (run, stored) in self
+            .stored_identities(&scope, unknown, request.replay())
+            .await?
+        {
             run_traces.insert(run, stored.identity.trace_id);
         }
         let of = |entry: &NewFeedback| {
@@ -487,6 +492,48 @@ impl Inner {
         IngestError::Conflict
     }
 
+    /// Archives and writes `request`. A replayed record without feedback
+    /// joins the group commit and is not waited for ([`ReplayState`]'s
+    /// pipeline); any other replayed record waits for those first.
+    async fn store(
+        &self,
+        request: &InFlight,
+        replay: Option<&ReplayState>,
+        record: Option<ArchiveRecord>,
+        mut batch: WriteBatch,
+        feedback: Vec<NewFeedback>,
+    ) -> Result<(), IngestError> {
+        if let Some(state) =
+            replay.filter(|state| state.pipelined() && feedback.is_empty() && record.is_none())
+        {
+            batch.urgent = false;
+            let events = batch.events.len();
+            let storage = Arc::clone(&self.stores.storage);
+            let write = tokio::spawn(async move {
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                storage.write(batch).await.map_err(IngestError::from)
+            });
+            state.submit(write, events, request.raw.len());
+            return Ok(());
+        }
+        if let Some(state) = replay {
+            state.flush().await;
+        }
+        // Dropping the wait leaves the group commits running, as a client
+        // that disconnects does; the answer says nothing was acknowledged.
+        // No client waits for a replay.
+        let deadline = (!request.replay).then_some(self.config.commit_deadline);
+        let write = Box::pin(self.write(record, batch, feedback));
+        match deadline {
+            Some(deadline) => tokio::time::timeout(deadline, write)
+                .await
+                .map_err(|_| IngestError::Unavailable("a store"))?,
+            None => write.await,
+        }
+    }
+
     /// Offloads, archives and writes a request, then records what it
     /// stored and queues its deferred updates.
     pub(super) async fn commit(
@@ -555,17 +602,11 @@ impl Inner {
         outcome.deferred = deferred.len();
         outcome.feedback = feedback.len();
 
-        // Dropping the wait leaves the group commits running, as a client
-        // that disconnects does; the answer says nothing was acknowledged.
-        // No client waits for a replay.
-        let deadline = (!request.replay).then_some(self.config.commit_deadline);
-        let write = Box::pin(self.write(record, batch, feedback));
-        match deadline {
-            Some(deadline) => tokio::time::timeout(deadline, write)
-                .await
-                .map_err(|_| IngestError::Unavailable("a store"))??,
-            None => write.await?,
+        if let Some(state) = &replay_state {
+            state.wrote(cached.iter().map(|(run_id, _)| *run_id));
         }
+        self.store(&request, replay_state.as_deref(), record, batch, feedback)
+            .await?;
         failpoint::crash(failpoint::BOTH_DONE_BEFORE_RESPONSE);
         drop(request);
 

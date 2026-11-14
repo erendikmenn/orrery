@@ -582,8 +582,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "check_feedback", line = 177, code = "max_age: self.config.max_start_age," },
-  { function = "check_feedback", line = 178, code = "max_ahead: self.config.max_start_ahead," },
+  { function = "check_feedback", line = 179, code = "max_age: self.config.max_start_age," },
+  { function = "check_feedback", line = 180, code = "max_ahead: self.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -595,7 +595,7 @@ test_control = "No process wall-clock injection exists. Tests can supply past/fu
 sites = [
   { function = "resolve_loop", line = 28, code = "let mut ticks = tokio::time::interval(inner.config.deferred_interval);" },
   { function = "resolve_deferred", line = 73, code = "let now = Timestamp::now();" },
-  { function = "resolve_workspace", line = 295, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
+  { function = "resolve_workspace", line = 297, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
 ]
 
 [[source]]
@@ -611,8 +611,8 @@ sites = [
   { function = "default", line = 145, code = "project_cache_ttl: Duration::from_secs(60)," },
   { function = "default", line = 147, code = "deferred_interval: Duration::from_millis(250)," },
   { function = "default", line = 148, code = "price_refresh_interval: Duration::from_secs(30)," },
-  { function = "receive", line = 490, code = "let request_id = RequestId::new_v7();" },
-  { function = "receive", line = 502, code = "received_at: Timestamp::now()," },
+  { function = "receive", line = 498, code = "let request_id = RequestId::new_v7();" },
+  { function = "receive", line = 510, code = "received_at: Timestamp::now()," },
 ]
 
 [[source]]
@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 458, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 461, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 475, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 478, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -644,8 +644,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 366, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 367, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 503, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 504, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -1179,14 +1179,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 217, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 218, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 220, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 251, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 275, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 280, code = "stop_timeout," },
-  { function = "stopped", line = 350, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 475, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 223, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 224, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 226, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 257, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 281, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 286, code = "stop_timeout," },
+  { function = "stopped", line = 356, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 481, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]

@@ -1071,7 +1071,7 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   assigned to the request) followed by the raw body bytes as received.
   Credentials (`x-api-key`, `Authorization`) are never archived.
 - `orrery replay` reads a workspace's segments in key order (receive hour,
-  node, time) and runs each record, one at a time, through the same
+  node, time) and places each record, one at a time, through the same
   decoding, placement, pricing, offload and writes, with the request id,
   receive time and `seq` block of its envelope, and without archiving it
   again; a create answered 409 when received is dropped again, and
@@ -1092,9 +1092,14 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   place (`--allow-existing`: each record removes exactly its recorded
   `redacted_keys`, so rows do not change) or into fresh tables (the default:
   each record also loses the current effective redaction set, and payloads
-  go under `replays/{replay_id}/`). Replay runs sequentially (about 70
-  records a second on the dev archive, each record its own insert);
-  parallel replay per workspace is a later optimization.
+  go under `replays/{replay_id}/`). A record's writes join the group commit
+  without being waited for; every read of the trace store and every record
+  with feedback waits for the writes in flight, so it sees the records before
+  it. Into a database that held none of the workspace's events, a run the
+  replay never wrote is not looked up. Workspaces replay `--parallel` at a time
+  (default 4), each in archive order
+  ([ADR 0042](adr/0042-parallel-batched-archive-replay.md)): B-03 replayed
+  1,053.8 records a second at 20,000 events, 24.0 before.
 - Retried requests are archived again under a new `request_id`; their events
   duplicate field values that merge idempotently.
 

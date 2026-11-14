@@ -6,8 +6,19 @@
 //! receive time and `seq` block its envelope recorded, so its events get
 //! the same event ids, `seq` and receive times (and costs: prices are
 //! taken as of the receive time). It is not archived again. Records are
-//! replayed one at a time in archive order (by receive hour, node and
-//! segment), so a create is stored before the updates that follow it.
+//! placed one at a time in archive order (by receive hour, node and
+//! segment), so a create is known before the updates that follow it.
+//!
+//! A workspace's replay does not wait for each record's writes
+//! ([`ReplayState`]'s pipeline, `docs/adr/0042-parallel-batched-archive-replay.md`):
+//! a record's events go to the trace store's group commit and the replay
+//! moves on, with the run identities it wrote remembered at once. It waits
+//! for every write in flight before anything reads the trace store, before
+//! a record with feedback, when the window of writes in flight is full and
+//! at the end, so every read sees the records before it, as a replay one
+//! record at a time did. Into a database that held none of the workspace's
+//! events, the replay knows every run it stored, and a run it never wrote is
+//! not looked up at all.
 //!
 //! A workspace's replay remembers the runs whose create it refused and drops
 //! their updates, whatever project those name ([`ReplayState`]). An update of
@@ -18,6 +29,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
+
+use tokio::task::JoinHandle;
 
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::ids::{RunId, TraceId, WorkspaceId, WorkspaceScope};
@@ -91,6 +104,14 @@ const PROJECT_DELETED: Replayed = Replayed::Skipped(PROJECT_DELETED_REASON);
 const UNWRITTEN_REASON: &str = "deferred_update";
 /// The microseconds of an archive segment's receive hour.
 const HOUR_MICROS: i64 = 3_600_000_000;
+/// The most records whose writes a replay keeps in flight.
+const PIPELINE_RECORDS: usize = 8_192;
+/// The most events whose writes a replay keeps in flight: well below the
+/// identity cache's capacity, so every run written in the window is still
+/// cached when a later record of the window looks for it.
+const PIPELINE_EVENTS: usize = 32_768;
+/// The most archived bytes whose writes a replay keeps in flight.
+const PIPELINE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The receive hour of `at`, as archive segments split them.
 fn receive_hour(at: Timestamp) -> i64 {
@@ -105,6 +126,26 @@ pub(super) struct ReplayState {
     /// For a [`ReplayMode::Fresh`] replay, the workspace's current effective
     /// set and this replay's id.
     fresh: Option<(KeySet, Uuid)>,
+    /// Whether a record's writes are left in flight ([`Pipeline`]); a
+    /// record replayed on its own waits for them.
+    pipelined: bool,
+    /// The writes in flight.
+    pipeline: Mutex<Pipeline>,
+    /// For a replay into a database that held none of the workspace's
+    /// events, every run this replay wrote an event of: any other run is
+    /// not stored, so it is never looked up. About 50 bytes a run.
+    written: Option<Mutex<HashSet<RunId>>>,
+}
+
+/// The writes of a replay's records handed to the trace store and not
+/// waited for yet.
+#[derive(Debug, Default)]
+struct Pipeline {
+    writes: Vec<JoinHandle<Result<(), IngestError>>>,
+    events: usize,
+    bytes: usize,
+    /// Writes that failed, by error kind.
+    failed: BTreeMap<&'static str, usize>,
 }
 
 #[derive(Debug, Default)]
@@ -223,6 +264,98 @@ impl ReplayState {
             .lock()
             .map_or(0, |mut memory| std::mem::take(&mut memory.dropped))
     }
+
+    /// Whether a record's writes may be left in flight.
+    pub(super) fn pipelined(&self) -> bool {
+        self.pipelined
+    }
+
+    /// Leaves `write` in flight: `events` events of a record of `bytes`
+    /// archived bytes.
+    pub(super) fn submit(
+        &self,
+        write: JoinHandle<Result<(), IngestError>>,
+        events: usize,
+        bytes: usize,
+    ) {
+        if let Ok(mut pipeline) = self.pipeline.lock() {
+            pipeline.writes.push(write);
+            pipeline.events += events;
+            pipeline.bytes += bytes;
+        }
+    }
+
+    /// Whether the window of writes in flight is full.
+    fn window_full(&self) -> bool {
+        self.pipeline.lock().is_ok_and(|pipeline| {
+            pipeline.writes.len() >= PIPELINE_RECORDS
+                || pipeline.events >= PIPELINE_EVENTS
+                || pipeline.bytes >= PIPELINE_BYTES
+        })
+    }
+
+    /// Waits for every write in flight; the failed ones are counted.
+    pub(super) async fn flush(&self) {
+        let writes = match self.pipeline.lock() {
+            Ok(mut pipeline) => {
+                pipeline.events = 0;
+                pipeline.bytes = 0;
+                std::mem::take(&mut pipeline.writes)
+            }
+            Err(_) => return,
+        };
+        let mut failed: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for write in writes {
+            let kind = match write.await {
+                Ok(Ok(())) => continue,
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, "a replayed request could not be written");
+                    err.kind()
+                }
+                Err(_) => "internal",
+            };
+            *failed.entry(kind).or_default() += 1;
+        }
+        if failed.is_empty() {
+            return;
+        }
+        if let Ok(mut pipeline) = self.pipeline.lock() {
+            for (kind, count) in failed {
+                *pipeline.failed.entry(kind).or_default() += count;
+            }
+        }
+    }
+
+    /// Takes the counts of failed writes, by error kind.
+    fn take_failed(&self) -> BTreeMap<&'static str, usize> {
+        self.pipeline
+            .lock()
+            .map(|mut pipeline| std::mem::take(&mut pipeline.failed))
+            .unwrap_or_default()
+    }
+
+    /// Records that this replay wrote events of `runs`.
+    pub(super) fn wrote(&self, runs: impl IntoIterator<Item = RunId>) {
+        if let Some(written) = &self.written
+            && let Ok(mut written) = written.lock()
+        {
+            written.extend(runs);
+        }
+    }
+
+    /// Prepares a read of the stored identities of `runs`: drops the runs
+    /// known not to be stored, and when any is left, waits for the writes
+    /// in flight so the read sees them.
+    pub(super) async fn before_lookup(&self, runs: &mut Vec<RunId>) {
+        if let Some(written) = &self.written
+            && let Ok(written) = written.lock()
+        {
+            runs.retain(|run| written.contains(run));
+        }
+        if !runs.is_empty() {
+            self.flush().await;
+        }
+    }
 }
 
 /// The run id of a `PATCH /runs/{run_id}` path.
@@ -337,8 +470,12 @@ impl Ingest {
         Ok(Replayed::Written)
     }
 
-    /// Replays an archived feedback change ([`FeedbackWriter`]).
+    /// Replays an archived feedback change ([`FeedbackWriter`]), once the
+    /// writes before it are stored.
     async fn replay_feedback(&self, request: &InFlight) -> Result<Replayed, IngestError> {
+        if let Some(state) = &request.replay_state {
+            state.flush().await;
+        }
         let inner = &self.inner;
         let envelope = ArchiveEnvelope {
             request_id: request.request_id,
@@ -395,6 +532,20 @@ impl Ingest {
         workspace: WorkspaceId,
         mode: ReplayMode,
     ) -> Result<ReplayReport, IngestError> {
+        self.replay_workspace_into(workspace, mode, false).await
+    }
+
+    /// [`Ingest::replay_workspace`], told whether the trace store held no
+    /// event of `workspace` when the replay started (`orrery replay` checks
+    /// it). Then the replay knows every run stored, since it wrote them, and
+    /// looks up none it did not write. Wrongly true, a create of a run
+    /// stored before would not be found a duplicate.
+    pub async fn replay_workspace_into(
+        &self,
+        workspace: WorkspaceId,
+        mode: ReplayMode,
+        target_empty: bool,
+    ) -> Result<ReplayReport, IngestError> {
         let blob = &self.inner.stores.blob;
         let mut report = ReplayReport::default();
         let fresh = match mode {
@@ -409,14 +560,29 @@ impl Ingest {
         };
         let state = Arc::new(ReplayState {
             fresh,
+            pipelined: true,
+            written: target_empty.then(Mutex::default),
             ..ReplayState::default()
         });
         // Tombstones first: a record names a deleted trace whatever the
         // order, and the listing is one read.
         let (traces, runs) = blob.tombstoned_ids(workspace).await?;
         state.fence(traces, runs);
-        for key in blob.list_archive_segments(workspace).await? {
-            let records = blob.read_archive_segment(&key).await?;
+        let keys = blob.list_archive_segments(workspace).await?;
+        // The next segment is read while this one is replayed.
+        let mut next = keys.first().cloned().map(|key| {
+            let blob = blob.clone();
+            tokio::spawn(async move { blob.read_archive_segment(&key).await })
+        });
+        for (index, key) in keys.iter().enumerate() {
+            let Some(reading) = next.take() else { break };
+            next = keys.get(index + 1).cloned().map(|key| {
+                let blob = blob.clone();
+                tokio::spawn(async move { blob.read_archive_segment(&key).await })
+            });
+            let records = reading
+                .await
+                .map_err(|_| IngestError::Internal("an archive read task failed"))??;
             report.segments += 1;
             for record in records {
                 report.records += 1;
@@ -433,10 +599,21 @@ impl Ingest {
                         *report.failed.entry(err.kind()).or_default() += 1;
                     }
                 }
+                if state.window_full() {
+                    state.flush().await;
+                }
             }
             orrery_core::failpoint::crash(orrery_core::failpoint::REPLAY_MID_WORKSPACE);
         }
+        state.flush().await;
         self.release_due(&state, None, &mut report).await;
+        state.flush().await;
+        // A record whose write failed was counted written when it was
+        // handed to the trace store.
+        for (kind, count) in state.take_failed() {
+            report.written = report.written.saturating_sub(count);
+            *report.failed.entry(kind).or_default() += count;
+        }
         let dropped = state.take_dropped();
         if dropped > 0 {
             *report.skipped.entry(PROJECT_DELETED_REASON).or_default() += dropped;

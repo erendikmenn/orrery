@@ -29,6 +29,7 @@ use orrery_meta::DEFAULT_PROJECT_NAME;
 use orrery_storage::StoredIdentity;
 
 use super::decode::{Candidate, Dropped};
+use super::replay::ReplayState;
 use super::{InFlight, Inner};
 use crate::deferred::DeferredEvent;
 use crate::error::{IngestError, RejectReason};
@@ -334,14 +335,20 @@ impl Inner {
     }
 
     /// The stored identities of `run_ids`, one per run: a stored create
-    /// wins over a run stored only through updates.
+    /// wins over a run stored only through updates. In a replay, once the
+    /// replay's writes in flight are stored, and none of the runs it knows
+    /// are not ([`ReplayState::before_lookup`]).
     pub(super) async fn stored_identities(
         &self,
         scope: &WorkspaceScope,
         mut run_ids: Vec<RunId>,
+        replay: Option<&ReplayState>,
     ) -> Result<HashMap<RunId, StoredIdentity>, IngestError> {
         run_ids.sort_unstable();
         run_ids.dedup();
+        if let Some(state) = replay {
+            state.before_lookup(&mut run_ids).await;
+        }
         let mut found: HashMap<RunId, StoredIdentity> = HashMap::new();
         for chunk in run_ids.chunks(LOOKUP_CHUNK) {
             for stored in self.stores.storage.ingest_identities(scope, chunk).await? {
@@ -355,6 +362,16 @@ impl Inner {
             }
         }
         Ok(found)
+    }
+
+    /// [`Inner::stored_identities`] of `run_ids` for `request`.
+    async fn stored_for(
+        &self,
+        request: &InFlight,
+        run_ids: Vec<RunId>,
+    ) -> Result<HashMap<RunId, StoredIdentity>, IngestError> {
+        self.stored_identities(&request.scope, run_ids, request.replay())
+            .await
     }
 
     /// Turns candidates into events (or deferred events, duplicates and
@@ -400,7 +417,7 @@ impl Inner {
                 }
             })
             .collect();
-        let stored = self.stored_identities(&scope, wanted).await?;
+        let stored = self.stored_for(request, wanted).await?;
         for gate in gates {
             let Some(candidate) = candidates.get(gate.position) else {
                 continue;

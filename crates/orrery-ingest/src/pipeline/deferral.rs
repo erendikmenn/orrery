@@ -161,6 +161,7 @@ impl Inner {
         &self,
         scope: &WorkspaceScope,
         events: &[DeferredEvent],
+        replay: Option<&ReplayState>,
     ) -> Result<HashMap<RunId, StoredIdentity>, crate::error::IngestError> {
         let workspace = scope.workspace_id();
         let unknown: Vec<RunId> = events
@@ -168,7 +169,7 @@ impl Inner {
             .map(|e| e.event.identity.run_id)
             .filter(|run| self.identities.get(workspace, *run).is_none())
             .collect();
-        self.stored_identities(scope, unknown).await
+        self.stored_identities(scope, unknown, replay).await
     }
 
     /// The project of the run of `identity`, from the identity cache or
@@ -212,7 +213,7 @@ impl Inner {
                     || state.is_fenced(e.event.identity.trace_id)
             });
             state.count_dropped(refused.len());
-            let stored = match self.stored_of(&scope, &events).await {
+            let stored = match self.stored_of(&scope, &events, Some(state)).await {
                 Ok(stored) => stored,
                 Err(err) => {
                     tracing::warn!(error = %err, "looking up the runs of replayed updates failed");
@@ -236,10 +237,11 @@ impl Inner {
                     state.count_dropped(1);
                 }
             }
-            if !resolved.is_empty()
-                && let Err(failed) = self.write_deferred(scope, resolved).await
-            {
-                unwritten += failed.len();
+            if !resolved.is_empty() {
+                state.wrote(resolved.iter().map(|d| d.event.identity.run_id));
+                if let Err(failed) = self.write_deferred(scope, resolved).await {
+                    unwritten += failed.len();
+                }
             }
         }
         unwritten
@@ -278,7 +280,7 @@ impl Inner {
         pass: &mut Pass,
     ) {
         let workspace = scope.workspace_id();
-        let stored = match self.stored_of(&scope, &events).await {
+        let stored = match self.stored_of(&scope, &events, None).await {
             Ok(stored) => stored,
             Err(err) => {
                 tracing::warn!(error = %err, "looking up the runs of deferred updates failed");
