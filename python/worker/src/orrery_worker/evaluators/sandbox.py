@@ -10,8 +10,9 @@ timeout), address space (the memory limit, where the platform enforces
 it: Linux), file size, open files, core dumps and, where ``/proc`` shows
 its user's processes, the processes and threads it may start
 (:data:`MAX_TASKS` beyond those its user has: a fork bomb stops there;
-root is exempt). On Linux with Landlock
-(5.13 and later) it then enters a Landlock domain of its own (with
+root is exempt; in the empty network namespace below, exactly
+:data:`MAX_TASKS`, however many of its user's other processes end). On
+Linux with Landlock (5.13 and later) it then enters a Landlock domain of its own (with
 ``no_new_privs``), so the kernel refuses it the environments, memory and
 descriptors of every process outside: the worker's token and orrery's
 keys in their ``/proc/<pid>/environ`` included. The parent kills the
@@ -210,7 +211,7 @@ def _seccomp(libc, ctypes, calls):
         return "the seccomp filter was refused (errno %d)" % ctypes.get_errno()
     return None
 
-def _scope(network):
+def _scope(network, tasks):
     # A Landlock domain of its own (Linux 5.13 and later): the kernel then
     # refuses this process and its children access to every process outside
     # the domain, so the environments, memory and descriptors of the worker,
@@ -244,6 +245,12 @@ def _scope(network):
                 os.unshare(network["namespace"])
             except OSError as error:
                 return "an empty network namespace failed (errno %d)" % error.errno
+            # In a user namespace of its own the kernel also counts the
+            # processes and threads of this namespace against RLIMIT_NPROC:
+            # this process and exactly ``tasks`` more, whatever its user's
+            # other processes do (the limit set before, relative to their
+            # count when it was taken, still bounds the user's).
+            _limit("RLIMIT_NPROC", tasks + 1)
             # The new user namespace hands this process every capability
             # over it (AppArmor's restriction of unprivileged namespaces
             # merely refuses their use on some hosts); dropped here, so the
@@ -307,7 +314,7 @@ def _main():
     tasks = _tasks()
     if tasks:
         _limit("RLIMIT_NPROC", tasks + limits["tasks"])
-    unavailable = _scope(limits["network"])
+    unavailable = _scope(limits["network"], limits["tasks"])
     if unavailable is not None:
         sys.stdout.write(json.dumps({"ok": False, "type": "SandboxUnavailable",
                                      "error": unavailable, "traceback": ""}))

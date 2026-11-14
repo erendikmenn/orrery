@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,764** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,103 pytest (including 2,512 in
+[existing-tests/](existing-tests/) records **8,765** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,104 pytest (including 2,512 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,852 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,853 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -407,7 +407,8 @@ tests run the weaker sandbox and pass. The empty network namespace that closes U
 replaces the case of UDP staying open with thirteen unmapped cases: UDP refused in the
 namespace, no capability held in it, UDP open where the host refuses it, a child that
 cannot enter it, the policy (six), the start-up probe and its log (two); the end-to-end
-case checks UDP too.
+case checks UDP too. One more unmapped case bounds a fork burst inside the namespace
+whatever its user's other processes do.
 The red-team lane (`scripts/security.sh redteam`, `python/security/redteam`) is a
 driver, not a runner-discovered suite: its modules hold no `test_*` cases, and its
 rounds' evidence lives outside the repository. Its review adds three unmapped cases in

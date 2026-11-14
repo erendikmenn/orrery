@@ -1666,7 +1666,9 @@ backed by such measurements.
   runs (soft and hard: CPU seconds, address space, 16 MiB files, 64 open
   files, no core dumps and, on Linux, at most 128 processes and threads
   beyond those its user already has, so a fork bomb stops there (root is
-  exempt; red-team RT-07)), then, on Linux with Landlock (5.13 and later), put
+  exempt; red-team RT-07); inside the empty network namespace below, exactly
+  128, however many of its user's other processes end meanwhile), then,
+  on Linux with Landlock (5.13 and later), put
   in a Landlock domain of its own, so the kernel refuses it the
   environments, memory and descriptors of every process outside it (the
   worker's token and orrery's keys in `/proc/<pid>/environ` among them;

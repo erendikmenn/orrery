@@ -271,6 +271,64 @@ async def test_the_source_holds_no_capability_over_its_namespace(listeners: List
     assert await escape(body, listeners) == errno.EPERM
 
 
+@needs_empty_network
+async def test_the_fork_limit_does_not_grow_when_the_users_other_processes_end(
+    tmp_path: Path,
+) -> None:
+    # Red-team round 7 counted 129 forks of a burst of 200 (MAX_TASKS is 128):
+    # RLIMIT_NPROC counts every process of the worker's user, so the room the
+    # child measured as it started grew by each of its user's processes that
+    # ended during the job. In its own user namespace it is now bounded by
+    # what it started itself. Here 40 processes of this user end after the
+    # child started and before its burst.
+    ready, go = tmp_path / "ready", tmp_path / "go"
+    source = (
+        "import os, time\n"
+        "def evaluate(run, example):\n"
+        "    open(run['ready'], 'w').close()\n"
+        "    deadline = time.monotonic() + 15\n"
+        "    while not os.path.exists(run['go']) and time.monotonic() < deadline:\n"
+        "        time.sleep(0.05)\n"
+        "    made, pids = 0, []\n"
+        "    for _ in range(200):\n"
+        "        try:\n"
+        "            pid = os.fork()\n"
+        "        except OSError:\n"
+        "            break\n"
+        "        if pid == 0:\n"
+        "            time.sleep(0.5)\n"
+        "            os._exit(0)\n"
+        "        pids.append(pid)\n"
+        "        made += 1\n"
+        "    for pid in pids:\n"
+        "        os.waitpid(pid, 0)\n"
+        "    return {'score': 1, 'value': made}\n"
+    )
+    helpers = [subprocess.Popen(["sleep", "60"]) for _ in range(40)]
+    try:
+        job = asyncio.ensure_future(
+            run_code(
+                source,
+                {"ready": str(ready), "go": str(go)},
+                None,
+                timeout_seconds=20,
+                memory_mb=256,
+            )
+        )
+        for _ in range(200):
+            if ready.exists() or job.done():
+                break
+            await asyncio.sleep(0.05)
+        assert ready.exists()
+    finally:
+        for helper in helpers:
+            helper.kill()  # exact PIDs this test started
+            helper.wait()
+    go.touch()
+    result = await job
+    assert result["value"] == sandbox.MAX_TASKS
+
+
 @needs_isolation
 async def test_udp_stays_open_where_the_host_refuses_the_namespace(
     listeners: Listeners, datagrams: socket.socket
