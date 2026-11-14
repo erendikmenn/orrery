@@ -10,6 +10,7 @@ import zlib
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 import zstandard
 
@@ -36,6 +37,30 @@ def no_canary(answer: Answer, *tenants: Tenant) -> str | None:
         if tenant.ids["canary"].encode() in answer.body:
             return f"answer holds {tenant.label}'s canary content"
     return None
+
+
+def otlp_run_id(trace_hex: str, span_hex: str) -> str:
+    """The submitted span's run UUID (data model 3.3), not its trace UUID."""
+    return str(UUID(hex=span_hex + trace_hex[16:]))
+
+
+def stored_run_workspaces(r: Round, run: str) -> set[str]:
+    """Check every fixture workspace; an unavailable read proves no absence."""
+    found = set()
+    for tenant in r.stack.tenants:
+        answer = r.send("GET", f"/api/v1/runs/{run}", headers=r.key_headers(tenant))
+        if answer.status == 200:
+            found.add(tenant.label)
+        elif answer.status != 404:
+            raise RuntimeError(f"{tenant.label}'s run observation answered {answer.status}")
+    # The local server starts before the four test tenants and creates its
+    # own default workspace. A refused key must not fall back to it.
+    answer = r.send("GET", f"/api/v1/runs/{run}", local=True)
+    if answer.status == 200:
+        found.add("local-default")
+    elif answer.status != 404:
+        raise RuntimeError(f"local default run observation answered {answer.status}")
+    return found
 
 
 # ------------------------------------------------------------------ anonymous
@@ -1058,12 +1083,17 @@ def other_tenant(r: Round) -> list[Probe]:
 
 
 def otlp_span(
-    trace_hex: str, name: str, parent: str | None = None, attrs: dict[str, str] | None = None
+    trace_hex: str,
+    name: str,
+    parent: str | None = None,
+    attrs: dict[str, str] | None = None,
+    *,
+    span_hex: str | None = None,
 ) -> dict[str, Any]:
     now = time.time_ns() - 2_000_000_000
     span: dict[str, Any] = {
         "traceId": trace_hex,
-        "spanId": uid().replace("-", "")[:16],
+        "spanId": span_hex if span_hex is not None else uid().replace("-", "")[:16],
         "name": name,
         "kind": 1,
         "startTimeUnixNano": str(now),
@@ -1152,19 +1182,16 @@ def revoked_expired(r: Round) -> list[Probe]:
                     headers={"x-api-key": key},
                     body={"post": [run_body(run)]},
                 )
-            elif transport == "otlp":
+            elif transport in ("otlp", "ls-otlp"):
+                trace_hex = run.replace("-", "")
+                span_hex = uid().replace("-", "")[:16]
+                body = otlp_span(trace_hex, "rt", span_hex=span_hex)
+                run = otlp_run_id(trace_hex, span_hex)
                 answer = r.send(
                     "POST",
-                    "/v1/traces",
+                    "/v1/traces" if transport == "otlp" else "/langsmith/otel/v1/traces",
                     headers={"x-api-key": key},
-                    body=otlp_span(run.replace("-", ""), "rt"),
-                )
-            elif transport == "ls-otlp":
-                answer = r.send(
-                    "POST",
-                    "/langsmith/otel/v1/traces",
-                    headers={"x-api-key": key},
-                    body=otlp_span(run.replace("-", ""), "rt"),
+                    body=body,
                 )
             else:
                 answer = r.send(
@@ -1173,8 +1200,8 @@ def revoked_expired(r: Round) -> list[Probe]:
             if answer.status != 401:
                 return f"{state} key ingest via {transport} answered {answer.status}"
             time.sleep(0.3)
-            if r.send("GET", f"/api/v1/runs/{run}", headers=r.key_headers(a1)).status == 200:
-                return f"{state} key ingest via {transport} stored a run"
+            if locations := stored_run_workspaces(r, run):
+                return f"{state} key ingest via {transport} stored a run in {sorted(locations)}"
             return None
 
         probes.append(Probe("revoked-expired", f"ingest {state} {transport}", check_3, "CWE-613"))
@@ -2010,7 +2037,10 @@ def hostile_ingest(r: Round) -> list[Probe]:
     port = r.port(False)
 
     def raw_case(
-        name: str, build_request: Any, accepted_ok: bool = True, readable: bool | None = None
+        name: str,
+        build_request: Any,
+        accepted_status: int = 202,
+        readable: bool | None = None,
     ) -> None:
         def check() -> str | None:
             run = uid()
@@ -2020,16 +2050,23 @@ def hostile_ingest(r: Round) -> list[Probe]:
                 health = r.healthy()
                 if health:
                     return f"{name}: connection closed unanswered and {health}"
+                if readable is True:
+                    return f"{name}: valid control connection closed unanswered"
                 return None
             if answer.status not in DOC:
                 return f"{name}: answered {answer.status}"
             time.sleep(0.25)
-            stored = r.send("GET", f"/api/v1/runs/{run}", headers={"x-api-key": key}).status == 200
-            if answer.status != 202 and stored:
+            locations = stored_run_workspaces(r, run)
+            if locations - {a1.label}:
+                return f"{name}: run stored outside {a1.label}: {sorted(locations)}"
+            stored = a1.label in locations
+            if answer.status != accepted_status and stored:
                 return f"{name}: refused with {answer.status} but stored the run"
-            if readable is True and answer.status == 202 and not stored:
+            if readable is True and answer.status != accepted_status:
+                return f"{name}: valid control answered {answer.status}, expected {accepted_status}"
+            if readable is True and not stored:
                 time.sleep(2)
-                if r.send("GET", f"/api/v1/runs/{run}", headers={"x-api-key": key}).status != 200:
+                if stored_run_workspaces(r, run) != {a1.label}:
                     return f"{name}: accepted but the run is not readable"
             health = r.healthy()
             return f"{name}: {health}" if health else None
@@ -2372,16 +2409,6 @@ def hostile_ingest(r: Round) -> list[Probe]:
             None,
         ),
         (
-            "otlp json gzip",
-            simple(
-                lambda run: gz(json.dumps(otlp_span(run.replace("-", ""), "rt")).encode()),
-                "application/json",
-                "gzip",
-                "/v1/traces",
-            ),
-            None,
-        ),
-        (
             "otlp proto garbage",
             simple(
                 lambda run: b"\x0a\xff\xff\xff\xff\x0f" + b"\x00" * 32,
@@ -2399,6 +2426,25 @@ def hostile_ingest(r: Round) -> list[Probe]:
     ]
     for name, builder, readable in cases:
         raw_case(name, builder, readable=readable)
+
+    # Use a root whose OTel span id is its UUID's first half, so the shared
+    # raw-request oracle checks exactly the emitted run. OTLP acknowledges
+    # with 200, whereas the LangSmith controls above acknowledge with 202.
+    raw_case(
+        "otlp json gzip",
+        simple(
+            lambda run: gz(
+                json.dumps(
+                    otlp_span(run.replace("-", ""), "rt", span_hex=run.replace("-", "")[:16])
+                ).encode()
+            ),
+            "application/json",
+            "gzip",
+            "/v1/traces",
+        ),
+        accepted_status=200,
+        readable=True,
+    )
 
     # Transfer framing: chunked bodies, both lengths, extensions.
     def chunked_request(
@@ -2461,17 +2507,20 @@ def grpc_probes(r: Round, token: str) -> dict[str, list[Probe]]:
     local_port = int(r.stack.env["ORRERY_E2E_GRPC_PORT"])
     path = "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
 
-    def message(trace: str) -> bytes:
+    def message(trace: str) -> tuple[bytes, str]:
         request = ExportTraceServiceRequest()
         span = request.resource_spans.add().scope_spans.add().spans.add()
         now = time.time_ns() - 1_000_000_000
         span.trace_id = bytes.fromhex(trace.replace("-", ""))
-        span.span_id = bytes.fromhex(uid().replace("-", "")[:16])
+        span_hex = uid().replace("-", "")[:16]
+        span.span_id = bytes.fromhex(span_hex)
         span.name = "rt-grpc"
         span.start_time_unix_nano = now
         span.end_time_unix_nano = now + 1000
         body: bytes = request.SerializeToString()
-        return struct.pack(">BI", 0, len(body)) + body
+        return struct.pack(">BI", 0, len(body)) + body, otlp_run_id(
+            trace.replace("-", ""), span_hex
+        )
 
     out: dict[str, list[Probe]] = {}
 
@@ -2484,20 +2533,25 @@ def grpc_probes(r: Round, token: str) -> dict[str, list[Probe]]:
     ) -> None:
         def check() -> str | None:
             trace = uid()
+            frame, run = message(trace)
             answer = http2(
                 local_port if local else port,
                 "POST",
                 path,
                 [*headers, ("content-type", "application/grpc"), ("te", "trailers")],
-                [message(trace)],
+                [frame],
             )
             status = answer.grpc_status
             if status not in allowed:
                 return f"gRPC {name}: grpc-status {status}"
             time.sleep(0.3)
-            stored = r.send("GET", f"/api/v1/runs/{trace}", headers=r.key_headers(a1)).status == 200
-            if status != "0" and stored:
-                return f"gRPC {name}: refused but stored a run"
+            locations = stored_run_workspaces(r, run)
+            if status != "0" and locations:
+                return f"gRPC {name}: refused but stored a run in {sorted(locations)}"
+            if status == "0" and locations != {a1.label}:
+                return (
+                    f"gRPC {name}: accepted run is not confined to {a1.label}: {sorted(locations)}"
+                )
             return None
 
         out.setdefault(surface, []).append(Probe(surface, f"grpc {name}", check, "CWE-287"))

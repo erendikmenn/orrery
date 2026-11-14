@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,804** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,143 pytest (including 2,516 in
+[existing-tests/](existing-tests/) records **8,827** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,166 pytest (including 2,539 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,892 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,915 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -422,6 +422,10 @@ completed is dry, so a crashed round's `summary.json` never reads as a pass.
 Four more unmapped cases guard its worker-token revocation probe: read the
 CLI's `items` envelope, identify and revoke the newly created token, check
 its heartbeat, and fail setup when that token is missing or ambiguous.
+Its OTLP storage-oracle review adds 23 unmapped cases: HTTP JSON and gRPC
+read back the emitted span's mapped run id in every fixture workspace and
+the local default; the gzip and accepted-gRPC positive controls require
+their stored runs, and unavailable observations cannot prove absence.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
 The `python/security` suite is registered per parameter case: its test
