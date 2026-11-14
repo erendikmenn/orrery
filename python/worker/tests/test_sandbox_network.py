@@ -26,6 +26,7 @@ from orrery_worker.evaluators.sandbox import (
     ALLOW_WEAK_SETTING,
     LANDLOCK_NETWORK_ABI,
     SandboxPolicy,
+    empty_network_gap,
     landlock_abi,
     network_gap,
     policy_for,
@@ -44,6 +45,10 @@ ISOLATING = (
 )
 needs_isolation = pytest.mark.skipif(
     not ISOLATING, reason="this kernel cannot isolate the network (Landlock ABI 4)"
+)
+needs_empty_network = pytest.mark.skipif(
+    not ISOLATING or empty_network_gap() is not None,
+    reason="this host refuses an unprivileged user and network namespace",
 )
 
 # Each probe tries one way out and returns the errno it met (0: it got out).
@@ -189,27 +194,118 @@ async def test_a_code_evaluator_opens_no_tcp_connection_or_listener(
     assert listeners.accepted() == 0
 
 
-@needs_isolation
-async def test_udp_and_socket_pairs_stay_open_as_documented(listeners: Listeners) -> None:
-    # What the isolation leaves (docs/architecture.md section 10): UDP, in
-    # and out, and socket pairs. A change that closes them updates the
-    # documentation.
-    datagrams = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    datagrams.bind(("127.0.0.1", 0))
-    datagrams.settimeout(5)
+@pytest.fixture
+def datagrams() -> Iterator[socket.socket]:
+    """A UDP port outside the evaluator."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(1)
+    yield sock
+    sock.close()
+
+
+def udp_body(*addresses: tuple[str, int]) -> str:
+    # A datagram to each address, then a port of its own and a socket pair;
+    # the errno of each send, in order, as one number (0: all were sent).
+    return (
+        "u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "found = 0\n"
+        f"for address in {list(addresses)!r}:\n"
+        "    try:\n"
+        "        u.sendto(b'udp', address)\n"
+        "        found *= 1000\n"
+        "    except OSError as error:\n"
+        "        found = found * 1000 + error.errno\n"
+        "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).bind(('0.0.0.0', 0))\n"
+        "a, b = socket.socketpair()\n"
+        "a.send(b'pair')\n"
+        "assert b.recv(4) == b'pair'\n"
+        "if found:\n"
+        "    raise OSError(found, 'udp')"
+    )
+
+
+def received(sock: socket.socket) -> list[bytes]:
+    got = []
     try:
-        body = (
-            "u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
-            f"u.sendto(b'udp', ('127.0.0.1', {datagrams.getsockname()[1]}))\n"
-            "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).bind(('127.0.0.1', 0))\n"
-            "a, b = socket.socketpair()\n"
-            "a.send(b'pair')\n"
-            "assert b.recv(4) == b'pair'"
+        while True:
+            got.append(sock.recv(16))
+    except TimeoutError:
+        return got
+
+
+@needs_empty_network
+async def test_an_empty_network_namespace_closes_udp(
+    listeners: Listeners, datagrams: socket.socket
+) -> None:
+    # Review of ADR 0043: UDP stayed open, in and out (a datagram to any
+    # address, a port of its own), on the premise that unprivileged user
+    # namespaces are refused here; they are not. In its empty network
+    # namespace every datagram now ends in ENETUNREACH and none arrives, and
+    # a port of its own is reachable from no other namespace; socket pairs
+    # stay.
+    # TEST-NET-1 (RFC 5737): even an unrefused datagram there reaches nobody.
+    body = udp_body(("127.0.0.1", datagrams.getsockname()[1]), ("192.0.2.1", 53))
+    found = await escape(body, listeners)
+    assert divmod(found, 1000) == (errno.ENETUNREACH, errno.ENETUNREACH)
+    assert received(datagrams) == []
+
+
+@needs_empty_network
+async def test_the_source_holds_no_capability_over_its_namespace(listeners: Listeners) -> None:
+    # The user namespace hands the child every capability over it; were they
+    # kept, the source could configure its network namespace (bring its
+    # loopback up, reach netfilter). It holds none, and bringing the
+    # loopback up is refused.
+    body = (
+        "with open('/proc/self/status') as status:\n"
+        "    held = {l.split(':')[0]: int(l.split()[1], 16) for l in status\n"
+        "            if l.startswith(('CapEff', 'CapPrm', 'CapInh', 'CapAmb'))}\n"
+        "if any(held.values()):\n"
+        "    raise OSError(1000, repr(held))\n"
+        "import fcntl, struct\n"
+        "flags = struct.pack('16sH14s', b'lo', 0x1 | 0x40, b'')  # IFF_UP | IFF_RUNNING\n"
+        "u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "fcntl.ioctl(u.fileno(), 0x8914, flags)  # SIOCSIFFLAGS"
+    )
+    assert await escape(body, listeners) == errno.EPERM
+
+
+@needs_isolation
+async def test_udp_stays_open_where_the_host_refuses_the_namespace(
+    listeners: Listeners, datagrams: socket.socket
+) -> None:
+    # What the isolation leaves where unprivileged user namespaces are
+    # refused (docs/architecture.md section 10): UDP, in and out, and socket
+    # pairs. A change that closes them updates the documentation.
+    tcp_only = SandboxPolicy(isolate_network=True, empty_network=False)
+    body = udp_body(("127.0.0.1", datagrams.getsockname()[1]))
+    assert await escape(body, listeners, tcp_only) == 0
+    assert received(datagrams) == [b"udp"]
+
+
+@needs_empty_network
+async def test_a_child_that_cannot_enter_the_empty_network_runs_no_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The worker probed the namespace as it started; a child refused it later
+    # fails closed instead of running with UDP open (here, flags no kernel
+    # accepts).
+    monkeypatch.setattr(sandbox, "EMPTY_NETWORK_FLAGS", 0x1)
+    mark = tmp_path / "ran"
+    source = f"open({str(mark)!r}, 'w').close()\ndef evaluate(run, example):\n    return 1\n"
+    with pytest.raises(EvaluatorError) as raised:
+        await run_code(
+            source,
+            {},
+            None,
+            timeout_seconds=5,
+            memory_mb=256,
+            policy=SandboxPolicy(isolate_network=True, empty_network=True),
         )
-        assert await escape(body, listeners) == 0
-        assert datagrams.recv(16) == b"udp"
-    finally:
-        datagrams.close()
+    assert raised.value.public == "the code sandbox could not isolate the network"
+    assert f"an empty network namespace failed (errno {errno.EINVAL})" in raised.value.detail
+    assert not mark.exists()
 
 
 async def test_the_weaker_sandbox_leaves_tcp_and_unix_sockets_open(listeners: Listeners) -> None:
@@ -284,6 +380,49 @@ def test_the_policy_isolates_where_it_can_and_refuses_unless_allowed(
 
 
 @pytest.mark.parametrize(
+    ("gap", "namespace_gap", "empty"),
+    [
+        (None, None, True),
+        (None, "an unprivileged user and network namespace was refused (x)", False),
+        ("this kernel offers Landlock ABI 3", None, False),
+    ],
+    ids=["namespace", "no-namespace", "no-isolation"],
+)
+@pytest.mark.parametrize("allow_weak", [False, True], ids=["strict", "allowing-weak"])
+def test_the_empty_network_comes_with_the_isolation_where_the_host_allows_it(
+    monkeypatch: pytest.MonkeyPatch,
+    gap: str | None,
+    namespace_gap: str | None,
+    empty: bool,
+    allow_weak: bool,
+) -> None:
+    monkeypatch.setattr(sandbox, "network_gap", lambda: gap)
+    monkeypatch.setattr(sandbox, "empty_network_gap", lambda: namespace_gap)
+    policy = policy_for(allow_weak)
+    assert policy.empty_network is empty
+    assert policy.isolate_network is (gap is None)
+
+
+def test_the_namespace_probe_says_why_the_host_refuses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty_network_gap.cache_clear()
+    try:
+        monkeypatch.setattr(sandbox, "EMPTY_NETWORK_FLAGS", 0x1)  # no kernel's flag
+        gap = empty_network_gap()
+        assert gap is not None
+        if sys.platform.startswith("linux"):
+            assert gap == (
+                "an unprivileged user and network namespace was refused (Invalid argument)"
+            )
+        empty_network_gap.cache_clear()
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert empty_network_gap() == "this worker runs on darwin"
+    finally:
+        empty_network_gap.cache_clear()
+
+
+@pytest.mark.parametrize(
     ("platform", "machine", "abi", "expected"),
     [
         ("darwin", "arm64", 0, "this worker runs on darwin"),
@@ -316,6 +455,31 @@ def test_the_gap_names_what_the_host_lacks(
     else:
         assert gap is not None
         assert expected in gap
+
+
+@pytest.mark.parametrize(
+    ("namespace_gap", "message"),
+    [
+        (None, "code evaluators run network-isolated, UDP closed"),
+        ("refused here", "code evaluators run network-isolated, UDP open"),
+    ],
+    ids=["udp-closed", "udp-open"],
+)
+def test_the_worker_says_whether_udp_is_closed_as_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    namespace_gap: str | None,
+    message: str,
+) -> None:
+    monkeypatch.setattr(sandbox, "network_gap", lambda: None)
+    monkeypatch.setattr(sandbox, "empty_network_gap", lambda: namespace_gap)
+    settings = Settings(url="http://x", token=TOKEN, worker_id="w")
+    with caplog.at_level(logging.INFO, logger="orrery_worker"):
+        entry._code_sandbox(settings)
+    [line] = [r for r in caplog.records if r.name == "orrery_worker"]
+    assert line.levelno == logging.INFO
+    assert line.getMessage() == message
+    assert getattr(line, "error", None) == namespace_gap
 
 
 def test_the_setting_is_a_boolean_off_by_default() -> None:

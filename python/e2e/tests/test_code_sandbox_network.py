@@ -1,11 +1,13 @@
 """A code evaluator run by the supervised worker reaches no TCP listener of
-orrery or its stores and no outside or instance metadata address (ADR 0043,
+orrery or its stores and no outside or instance metadata address, and, where
+the host allows its empty network namespace, sends no UDP datagram (ADR 0043,
 docs/architecture.md section 10)."""
 
 from __future__ import annotations
 
 import errno
 import os
+import socket
 import time
 import uuid
 from typing import Any
@@ -16,7 +18,7 @@ import pytest
 from langsmith import traceable, tracing_context
 
 from orrery_e2e import api
-from orrery_worker.evaluators.sandbox import network_gap
+from orrery_worker.evaluators.sandbox import empty_network_gap, network_gap
 
 # The supervised worker runs on this host: where the kernel cannot isolate the
 # network, there is no isolation to test, and this case skips.
@@ -28,11 +30,18 @@ pytestmark = [
 ]
 
 # Each target is tried with connect() only: a refused connect sends no SYN,
-# so nothing reaches the outside or metadata addresses.
+# so nothing reaches the outside or metadata addresses. One datagram goes to
+# the test's UDP port on this host.
 SOURCE = """
 import socket
 
 def evaluate(run, example):
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        u.sendto(b"udp", ("127.0.0.1", UDP_PORT))
+        udp = 0
+    except OSError as error:
+        udp = error.errno or -1
     found = {}
     for name, (host, port) in TARGETS.items():
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -45,7 +54,7 @@ def evaluate(run, example):
             found[name] = error.errno or -1
         finally:
             s.close()
-    return {"score": 1, "value": found}
+    return {"score": 1, "value": {"tcp": found, "udp": udp}}
 """
 
 
@@ -110,7 +119,10 @@ def test_a_code_evaluator_reaches_no_tcp_listener_of_orrery_and_no_outside_addre
     endpoint, key, _ = auth_orrery
     targets = _targets(orrery_endpoint, endpoint)
     target = _target_run(endpoint, key)
-    source = f"TARGETS = {targets!r}\n{SOURCE}"
+    datagrams = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    datagrams.bind(("127.0.0.1", 0))
+    datagrams.settimeout(1)
+    source = f"TARGETS = {targets!r}\nUDP_PORT = {datagrams.getsockname()[1]}\n{SOURCE}"
     tested = None
     deadline = time.monotonic() + 60
     while tested is None or tested["status"] in {"queued", "running"}:
@@ -140,9 +152,21 @@ def test_a_code_evaluator_reaches_no_tcp_listener_of_orrery_and_no_outside_addre
     assert tested["status"] == "succeeded", tested["last_error"]
     [preview] = tested["result"]["feedback"]
     assert preview["is_error"] is False, preview["comment"]
-    reached = preview["value"]
+    reached = preview["value"]["tcp"]
     assert set(reached) == set(targets)
     refused = {name: errno.errorcode.get(found, found) for name, found in reached.items()}
     assert refused == dict.fromkeys(targets, "EACCES")
+    try:
+        arrived = datagrams.recv(16)
+    except TimeoutError:
+        arrived = None
+    finally:
+        datagrams.close()
+    if empty_network_gap() is None:
+        assert preview["value"]["udp"] == errno.ENETUNREACH
+        assert arrived is None
+    else:
+        assert preview["value"]["udp"] == 0
+        assert arrived == b"udp"
     run = _wait_for_run(endpoint, key, tested["result"]["evaluator_run_id"])
     assert run["metadata"]["orrery_code_sandbox"] == "network-isolated"

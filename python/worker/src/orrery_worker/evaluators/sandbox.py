@@ -28,15 +28,22 @@ what those rules leave open: sockets other than netlink, TCP and UDP
 and the rest; ``socketpair`` stays), TCP Fast Open (``MSG_FASTOPEN``,
 which connects without ``connect``), ``listen`` (whose automatic bind
 would accept connections) and io_uring (which would make sockets past the
-filter). A child that cannot enter all of it runs no source. Where the
+filter). Where the host lets an unprivileged process make a user namespace
+(:func:`empty_network_gap`, probed as the worker starts), the child first
+enters an empty network namespace too, whose only interface is a loopback
+that is down, so UDP and every other route out end in ``ENETUNREACH``, and
+drops the capabilities the new user namespace gave it; UDP stays open
+where the host refuses it. A child that cannot enter all of it
+runs no source. Where the
 kernel lacks it, the worker refuses code evaluators
 (:func:`configure`) unless ``ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX``
 allows the weaker sandbox, which leaves the network open.
 
 This prevents accidents (credential leaks through the environment,
 runaway loops, memory blowups, fork bombs, TCP connections), not attacks:
-it is not a security boundary (UDP and the file system stay reachable,
-and the source can signal the worker's process tree).
+it is not a security boundary (the file system stays reachable, UDP too
+where the host refuses the namespace, and the source can signal the
+worker's process tree).
 """
 
 from __future__ import annotations
@@ -46,6 +53,7 @@ import contextlib
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -69,6 +77,9 @@ MAX_TASKS = 128
 WALL_SLACK_SECONDS = 2.0
 #: The Landlock ABI whose rules cover TCP connect and bind (Linux 6.7).
 LANDLOCK_NETWORK_ABI = 4
+#: ``unshare`` flags of the empty network namespace: CLONE_NEWUSER (which an
+#: unprivileged process needs for the other) and CLONE_NEWNET.
+EMPTY_NETWORK_FLAGS = 0x10000000 | 0x40000000
 #: The setting that lets a worker whose kernel cannot isolate the network
 #: run code evaluators anyway.
 ALLOW_WEAK_SETTING = "ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX"
@@ -225,6 +236,23 @@ def _scope(network):
         if abi < network["abi"]:
             return "this kernel's Landlock ABI is %d; TCP rules need %d" % (max(abi, 0),
                                                                             network["abi"])
+        if network["namespace"]:
+            # An empty network namespace (its loopback down): UDP and every
+            # other route out end in ENETUNREACH. The user namespace it
+            # needs grants capabilities only over namespaces of its own.
+            try:
+                os.unshare(network["namespace"])
+            except OSError as error:
+                return "an empty network namespace failed (errno %d)" % error.errno
+            # The new user namespace hands this process every capability
+            # over it (AppArmor's restriction of unprivileged namespaces
+            # merely refuses their use on some hosts); dropped here, so the
+            # source cannot configure its namespace (bring its loopback up,
+            # reach netfilter); with no_new_privs nothing regains them.
+            header = (ctypes.c_uint32 * 2)(0x20080522, 0)  # _LINUX_CAPABILITY_VERSION_3
+            data = (ctypes.c_uint32 * 6)()
+            if libc.capset(header, data) != 0:
+                return "dropping capabilities failed (errno %d)" % ctypes.get_errno()
 
     def failed(what):
         return "%s failed (errno %d)" % (what, ctypes.get_errno()) if isolate else None
@@ -347,6 +375,43 @@ def network_gap() -> str | None:
     return None
 
 
+#: Run by :func:`empty_network_gap` in a fresh interpreter: exit status 0
+#: when the empty network namespace can be made, else its error.
+NAMESPACE_PROBE = """
+import os, sys
+try:
+    os.unshare(int(sys.argv[1]))
+except OSError as error:
+    sys.exit(error.strerror or "errno %d" % error.errno)
+"""
+
+
+@cache
+def empty_network_gap() -> str | None:
+    """Why this host cannot put a code evaluator in an empty network
+    namespace (closing UDP), or None when it can: an unprivileged process
+    may make a user namespace and a network namespace in it (refused, for
+    example, by a container's seccomp profile, an AppArmor profile that
+    confines the worker or ``user.max_user_namespaces=0``)."""
+    if not sys.platform.startswith("linux"):
+        return f"this worker runs on {sys.platform}"
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", NAMESPACE_PROBE, str(EMPTY_NETWORK_FLAGS)],
+            env={},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"the namespace probe did not run ({type(error).__name__})"
+    if done.returncode == 0:
+        return None
+    why = done.stderr.strip()[-200:] or f"exit status {done.returncode}"
+    return f"an unprivileged user and network namespace was refused ({why})"
+
+
 @dataclass(frozen=True)
 class SandboxPolicy:
     """How this worker runs code evaluators, decided once as it starts."""
@@ -355,6 +420,9 @@ class SandboxPolicy:
     """Whether the child must enter the network isolation or run nothing."""
     refusal: str | None = None
     """Why code evaluators are refused here (None: they run)."""
+    empty_network: bool = False
+    """Whether the isolated child also enters an empty network namespace,
+    which closes UDP (where the host allows it)."""
 
     @property
     def state(self) -> str:
@@ -370,7 +438,7 @@ def policy_for(allow_weak: bool) -> SandboxPolicy:
     it; elsewhere the weaker sandbox if ``allow_weak``, else refusal."""
     gap = network_gap()
     if gap is None:
-        return SandboxPolicy(isolate_network=True)
+        return SandboxPolicy(isolate_network=True, empty_network=empty_network_gap() is None)
     if allow_weak:
         return SandboxPolicy(isolate_network=False)
     return SandboxPolicy(
@@ -454,7 +522,11 @@ async def run_code(
             "memory_bytes": memory_mb * 1024 * 1024,
             "file_bytes": MAX_FILE_BYTES,
             "tasks": MAX_TASKS,
-            "network": {**SECCOMP_ARCHES[os.uname().machine], "abi": LANDLOCK_NETWORK_ABI}
+            "network": {
+                **SECCOMP_ARCHES[os.uname().machine],
+                "abi": LANDLOCK_NETWORK_ABI,
+                "namespace": EMPTY_NETWORK_FLAGS if policy.empty_network else 0,
+            }
             if policy.isolate_network
             else None,
         }

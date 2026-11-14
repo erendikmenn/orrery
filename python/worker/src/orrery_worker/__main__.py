@@ -17,8 +17,9 @@ log = logging.getLogger("orrery_worker")
 
 
 def _code_sandbox(settings: Settings) -> None:
-    """Decides how code evaluators run here, and says so when they are
-    refused or run without network isolation (ADR 0043)."""
+    """Decides how code evaluators run here and says so: a warning when
+    they are refused or run without network isolation, else whether UDP is
+    closed too (ADR 0043)."""
     policy = sandbox.configure(settings.allow_weak_code_sandbox)
     if policy.refusal is not None:
         log.warning("code evaluators are refused", extra={"error": policy.refusal})
@@ -26,6 +27,13 @@ def _code_sandbox(settings: Settings) -> None:
         log.warning(
             f"code evaluators run without network isolation ({sandbox.ALLOW_WEAK_SETTING})",
             extra={"error": sandbox.network_gap()},
+        )
+    elif policy.empty_network:
+        log.info("code evaluators run network-isolated, UDP closed")
+    else:
+        log.info(
+            "code evaluators run network-isolated, UDP open",
+            extra={"error": sandbox.empty_network_gap()},
         )
 
 

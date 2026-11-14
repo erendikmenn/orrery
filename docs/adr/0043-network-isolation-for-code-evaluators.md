@@ -34,9 +34,19 @@ not keep that promise. With a ruleset that handles `BIND_TCP` and
   host.
 
 io_uring would make sockets and send messages past a system call filter.
-Unprivileged user namespaces, which would allow an empty network namespace,
-are refused on this host (`kernel.apparmor_restrict_unprivileged_userns=1`),
-as on current Ubuntu.
+UDP passes every rule above: a datagram to any address, and a port of its own.
+
+This ADR first said that unprivileged user namespaces, which an empty network
+namespace needs, are refused on this host. Its review measured otherwise: with
+`kernel.apparmor_restrict_unprivileged_userns=1` (as on current Ubuntu) and the
+worker unconfined, `unshare(CLONE_NEWUSER | CLONE_NEWNET)` succeeds, inside the
+evaluator's child too; the restriction only withholds capabilities in the new
+user namespace (so `unshare -Urn` fails writing its `uid_map`). The process is
+then in a network namespace whose only interface is a loopback that is down: a
+datagram sent before reached a listener on the host, one sent after failed
+with `ENETUNREACH`, to 127.0.0.1 and to an outside address alike. A container's
+default seccomp profile, an AppArmor profile that confines the worker or
+`user.max_user_namespaces=0` still refuse it.
 
 ## Decision
 
@@ -54,8 +64,20 @@ of every code evaluator, before its source runs:
    `listen`; `io_uring_setup`; and, on x86-64, every x32 system call. A
    system call of another architecture ends the process. `socketpair` stays,
    so in-process and `multiprocessing` pipes keep working.
-3. Fails closed: a child that cannot enter all of it (an older kernel than the
-   parent saw, a refused filter) writes `SandboxUnavailable` and runs no
+3. Where the host allows it, first enters an empty network namespace
+   (`unshare(CLONE_NEWUSER | CLONE_NEWNET)`, before the rules above): UDP and
+   every other route out end in `ENETUNREACH`, and nothing outside reaches a
+   port it binds. The child then drops the capabilities the new user
+   namespace gave it (which AppArmor's restriction leaves held but unusable
+   on this host, and usable elsewhere), so its source cannot configure the
+   namespace (bring its loopback up, reach netfilter). The worker probes
+   this once as it starts, in a fresh
+   interpreter, and logs whether UDP is closed. Where the host refuses it, UDP
+   stays open and the rest still holds: TCP, Unix sockets and the rest of
+   the network promise rest on the rules above, not on the namespace.
+4. Fails closed: a child that cannot enter all of what the worker decided (an
+   older kernel than the parent saw, a refused filter, a namespace refused
+   after the probe allowed it) writes `SandboxUnavailable` and runs no
    source; the worker reports "the code sandbox could not isolate the
    network" as an evaluator error.
 
@@ -80,11 +102,19 @@ sandbox state.
   end-to-end test against the supervised worker fail without the isolation,
   and every round of the red-team lane (`scripts/security.sh redteam`) probes
   it on its code-sandbox surface.
-- Still open, and documented in architecture section 10: UDP in both
-  directions (a datagram to any address and a bound UDP port), socket pairs,
-  netlink, the file system as the worker's user, signals to the user's
-  processes and processes that leave the evaluator's session. The sandbox
-  stays an accident guard, not a security boundary.
+- UDP is closed where the host allows the empty network namespace (this
+  host, Linux 7.0); where it refuses it, UDP stays open in both directions (a
+  datagram to any address and a bound UDP port), and the worker says so as
+  it starts. The user namespace gives the child capabilities only over
+  namespaces of its own, and the child drops them before its source runs;
+  its Landlock domain still refuses it every process outside. A user
+  namespace still reaches kernel code an unprivileged process otherwise
+  would not, which is why some hosts refuse them.
+- Still open, and documented in architecture section 10: socket pairs,
+  netlink (inside the empty namespace, only that namespace's), the file
+  system as the worker's user, signals to the user's processes and processes
+  that leave the evaluator's session. The sandbox stays an accident guard,
+  not a security boundary.
 - Evaluators that used the network (an HTTP call to score with, a local
   service) now fail; there is no per-evaluator allowance.
 - Workers on macOS or on kernels before 6.7 refuse code evaluators until the
@@ -100,10 +130,13 @@ sandbox state.
 
 - **Landlock TCP rules alone.** Rejected: MPTCP, TCP Fast Open, `listen` and
   non-TCP families pass them on Linux 7.0.
-- **An empty network namespace (`unshare(CLONE_NEWUSER | CLONE_NEWNET)`).**
-  Closes UDP and Unix sockets too, but unprivileged user namespaces are
-  refused by AppArmor on this host and on current Ubuntu, so the sandbox would
-  be weakest exactly where orrery runs.
+- **An empty network namespace alone (`unshare(CLONE_NEWUSER |
+  CLONE_NEWNET)`).** Closes UDP and abstract Unix sockets, but not Unix
+  sockets by path (Docker's among them), which are not part of a network
+  namespace, and hosts that refuse unprivileged user namespaces (containers,
+  confined workers) would be left with no isolation. It is a layer on top of
+  the rules, decision 3, not their replacement. (This bullet first rejected
+  it on the premise that this host refuses such namespaces; it does not.)
 - **Refusing `connect` for every family with seccomp.** Seccomp cannot see a
   socket's family at `connect`, and would break Unix socket pairs and UDP
   `connect` without closing TCP Fast Open.

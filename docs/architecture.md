@@ -1674,7 +1674,11 @@ backed by such measurements.
   x86-64 or arm64, the domain also refuses every TCP `connect` and `bind`,
   and a seccomp filter refuses what those rules leave open: sockets other
   than TCP, UDP and netlink (MPTCP, SCTP, SMC, Unix sockets; `socketpair`
-  stays), TCP Fast Open (`MSG_FASTOPEN`), `listen` and io_uring; a child
+  stays), TCP Fast Open (`MSG_FASTOPEN`), `listen` and io_uring, and,
+  where the host lets an unprivileged process make a user namespace (the
+  worker probes it as it starts and logs whether UDP is closed), the child
+  first enters an empty network namespace, which closes UDP, and drops the
+  capabilities it gave; a child
   that cannot enter all of it runs no source
   ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)). Elsewhere
   the worker refuses code evaluators, as error feedback naming the missing
@@ -1697,9 +1701,13 @@ backed by such measurements.
   address 169.254.169.254 fails with `EACCES` before a packet leaves, as
   do `bind`, `listen`, MPTCP, TCP Fast Open and Unix sockets (Docker's
   among them); tests in `python/worker` and `python/e2e` and every red-team
-  round (`scripts/security.sh redteam`) probe it. What an evaluator can
-  still do, as those rounds measure: send UDP to any address and receive it
-  on a port it binds, use socket pairs and netlink, read and write files
+  round (`scripts/security.sh redteam`) probe it. In its empty network
+  namespace (Linux 7.0 with `kernel.apparmor_restrict_unprivileged_userns=1`
+  allows it to an unconfined worker) a UDP datagram to any address fails
+  with `ENETUNREACH`; where the host refuses the namespace, it can send UDP
+  to any address and receive it on a port it binds. What an evaluator can
+  still do, as those rounds measure: use socket pairs and netlink (inside
+  the empty namespace, only that namespace's), read and write files
   its user may (outside its working directory too), signal the worker,
   orrery and the other processes of its user, and start a process in a
   session of its own that outlives the job (bounded only by the CPU limit
@@ -1711,9 +1719,10 @@ backed by such measurements.
   workspace members. Before code evaluators are offered to untrusted tenants,
   they need real isolation: Pyodide or Deno isolates locally, Lambda tenant
   isolation or Firecracker in AWS, as the research report recommends.
-  **Open question:** UDP, signals and the file system for the v1
-  subprocess (Landlock's signal scope from ABI 6 and filesystem rules are
-  candidates) and the timeline for the stronger sandbox.
+  **Open question:** signals, the file system and, where the host refuses
+  unprivileged user namespaces, UDP for the v1 subprocess (Landlock's
+  signal scope from ABI 6 and filesystem rules are candidates) and the
+  timeline for the stronger sandbox.
 
 Evaluator retries keep attempt errors on separate child runs. The logical
 root's `outputs.outcome` records the latest evaluator outcome together with
@@ -2135,9 +2144,10 @@ Collected from the sections above:
 10. UI authentication outside local mode ([section 7](#7-tenancy-and-auth)).
 11. Resolved: an orrery-side LLM proxy keeps keys in Rust
     ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
-12. The stronger code sandbox; its TCP and Unix sockets are closed
-    ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)), UDP,
-    signals and files remain ([section 10](#10-evaluators)).
+12. The stronger code sandbox; its TCP and Unix sockets are closed, and
+    UDP where the host allows an empty network namespace
+    ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)); signals,
+    files and UDP elsewhere remain ([section 10](#10-evaluators)).
 13. Resolved: newer LangSmith SDK paths and the run filter DSL subset are
     specified in [langsmith-compat.md](contracts/langsmith-compat.md)
     ([section 11.2](#112-langsmith-compatible-api)).
@@ -2159,7 +2169,7 @@ Collected from the sections above:
 | SQLite metastore and queue in local mode | Postgres in docker compose | One database dialect to build and test; SQLite local mode is deferred |
 | Built-in judges in Rust workers, Python only for ecosystem evaluators | All evaluators in Python workers | One evaluator runtime in v1; Rust keeps queue semantics ([ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md)) |
 | any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)) |
-| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox, without TCP or Unix sockets on Linux 6.7 and later ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)) | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
+| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox, without TCP or Unix sockets on Linux 6.7 and later, and without UDP where the host allows an empty network namespace ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)) | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
 | Tantivy per segment, later a custom index | ClickHouse text index on preview columns | Comes with the chosen engine |
 | Arrow IPC for large UI payloads, SSE for live traces | JSON and polling | Simpler first; both remain open |
 | `IngestLog` with a local WAL, S3 segment flush, optional Kafka | Group commit to ClickHouse plus an append-only archive in the blob store | Same durability idea without a separate log in v1 |

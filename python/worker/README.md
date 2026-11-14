@@ -41,7 +41,7 @@ job's key, runs an LLM-as-judge through the proxy
 (`orrery_worker.evaluators.judge`) or Python code in a separate
 `python -I` process with an empty environment, a temporary directory,
 CPU, memory, file and wall-clock limits and, on Linux 6.7 and later, no TCP
-or Unix sockets (`orrery_worker.evaluators.sandbox`, ADR 0043; not a
-security boundary), traces the execution into the `evaluators`
+or Unix sockets, nor UDP where the host allows an empty network namespace
+(`orrery_worker.evaluators.sandbox`, ADR 0043; not a security boundary), traces the execution into the `evaluators`
 project and writes the feedback. Logs carry job ids, kinds, attempts and
 outcomes, never payloads, prompts, completions or keys.
