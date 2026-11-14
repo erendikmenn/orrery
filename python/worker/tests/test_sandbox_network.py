@@ -127,7 +127,7 @@ def probe(body: str) -> str:
 @dataclass
 class Listeners:
     """Listeners outside the evaluator: TCP on 127.0.0.1 and ::1, a Unix
-    socket by path and an abstract one."""
+    socket by path and, on Linux, an abstract one."""
 
     port: int
     port6: int
@@ -158,10 +158,13 @@ def listeners(tmp_path: Path) -> Iterator[Listeners]:
     unix = socket.socket(socket.AF_UNIX)
     path = str(tmp_path / "listener.sock")
     unix.bind(path)
-    abstract = socket.socket(socket.AF_UNIX)
-    name = f"\0orrery-sandbox-test-{uuid.uuid4().hex}"
-    abstract.bind(name)
-    sockets = [four, six, unix, abstract]
+    sockets = [four, six, unix]
+    name = ""
+    if sys.platform.startswith("linux"):
+        abstract = socket.socket(socket.AF_UNIX)
+        name = f"\0orrery-sandbox-test-{uuid.uuid4().hex}"
+        abstract.bind(name)
+        sockets.append(abstract)
     for sock in sockets:
         sock.listen(16)
         sock.setblocking(False)
