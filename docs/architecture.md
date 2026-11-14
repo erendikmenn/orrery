@@ -1666,11 +1666,30 @@ backed by such measurements.
   runs (soft and hard: CPU seconds, address space, 16 MiB files, 64 open
   files, no core dumps and, on Linux, at most 128 processes and threads
   beyond those its user already has, so a fork bomb stops there (root is
-  exempt; red-team RT-07)), then, on Linux with Landlock (5.13 and later), put
+  exempt; red-team RT-07); inside the empty network namespace below, exactly
+  128, however many of its user's other processes end meanwhile), then,
+  on Linux with Landlock (5.13 and later), put
   in a Landlock domain of its own, so the kernel refuses it the
   environments, memory and descriptors of every process outside it (the
   worker's token and orrery's keys in `/proc/<pid>/environ` among them;
-  red-team RT-06), its session killed after the wall-clock limit
+  red-team RT-06). Where the kernel offers Landlock ABI 4 (Linux 6.7) on
+  x86-64 or arm64, the domain also refuses every TCP `connect` and `bind`,
+  and a seccomp filter refuses what those rules leave open: sockets other
+  than TCP, UDP and netlink (MPTCP, SCTP, SMC, Unix sockets; only connected
+  Unix stream and seqpacket socket pairs stay, with protocol 0 or `PF_UNIX`
+  and normal close-on-exec/nonblocking flags), TCP Fast Open (`MSG_FASTOPEN`),
+  `listen` and io_uring, and,
+  where the host lets an unprivileged process make a user namespace (the
+  worker probes it as it starts and logs whether UDP is closed), the child
+  first enters an empty network namespace, which closes UDP, and drops the
+  capabilities it gave; a child
+  that cannot enter all of it runs no source
+  ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)). Elsewhere
+  the worker refuses code evaluators, as error feedback naming the missing
+  kernel feature, unless `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX=true`
+  accepts the weaker sandbox; it says which as it starts, and each evaluator
+  run carries `extra.metadata.orrery_code_sandbox` (`network-isolated`,
+  `weak` or `refused`). Its session is killed after the wall-clock limit
   plus 2 s, its result at most 1 MiB of JSON on stdout (its prints go to
   stderr). The address-space limit is enforced on Linux (a test runs
   there); macOS accepts it without enforcing it. The dry run (`POST /api/v1/evaluators/test`) runs a
@@ -1680,22 +1699,36 @@ backed by such measurements.
   have written, evaluator errors included; it writes none.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
   (credential leakage through the environment, its own or another
-  process's, runaway loops), not attacks. The red-team campaign measured
-  what an evaluator can still do on Linux with Landlock: open TCP
-  connections (to orrery's own listeners and, on a cloud host, to the
-  instance metadata address, which the campaign did not probe), read and
-  write files its user may (outside its working directory too), and start
-  a process in a session of its own that outlives the job (bounded only
-  by the CPU limit it inherits). As the same user it can also signal the
-  worker and orrery (not probed). Its limits cannot be raised, and the
-  environments, memory and ptrace of processes outside its Landlock
-  domain are refused.
+  process's, runaway loops, TCP connections), not attacks. With the network
+  isolation (Linux 7.0, arm64), an evaluator's TCP `connect` to orrery's
+  listeners, its stores, an outside address and the instance metadata
+  address 169.254.169.254 fails with `EACCES` before a packet leaves, as
+  do `bind`, `listen`, MPTCP, TCP Fast Open and Unix sockets (Docker's
+  among them); tests in `python/worker` and `python/e2e` and every red-team
+  round (`scripts/security.sh redteam`) probe it. In its empty network
+  namespace (Linux 7.0 with `kernel.apparmor_restrict_unprivileged_userns=1`
+  allows it to an unconfined worker) a UDP datagram to any address fails
+  with `ENETUNREACH`, as red-team rounds probe; where the host refuses the
+  namespace, it can send UDP to any address and receive it on a port it
+  binds. What an evaluator can
+  still do, as those rounds measure: use connected Unix stream/seqpacket
+  pairs and netlink (inside
+  the empty namespace, only that namespace's), read and write files
+  its user may (outside its working directory too), signal the worker,
+  orrery and the other processes of its user, and start a process in a
+  session of its own that outlives the job (bounded only by the CPU limit
+  it inherits). Its limits cannot be raised, and the
+  environments, memory and ptrace of processes outside its Landlock domain
+  are refused. With `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX` on a kernel
+  without the isolation, TCP and Unix sockets stay open as well.
   This is acceptable while orrery is private and code evaluators are written by
   workspace members. Before code evaluators are offered to untrusted tenants,
   they need real isolation: Pyodide or Deno isolates locally, Lambda tenant
   isolation or Firecracker in AWS, as the research report recommends.
-  **Open question:** network isolation for the v1 subprocess on Linux
-  (namespaces/seccomp) and the timeline for the stronger sandbox.
+  **Open question:** signals, the file system and, where the host refuses
+  unprivileged user namespaces, UDP for the v1 subprocess (Landlock's
+  signal scope from ABI 6 and filesystem rules are candidates) and the
+  timeline for the stronger sandbox.
 
 Evaluator retries keep attempt errors on separate child runs. The logical
 root's `outputs.outcome` records the latest evaluator outcome together with
@@ -2117,8 +2150,10 @@ Collected from the sections above:
 10. UI authentication outside local mode ([section 7](#7-tenancy-and-auth)).
 11. Resolved: an orrery-side LLM proxy keeps keys in Rust
     ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
-12. Network isolation and the stronger code sandbox
-    ([section 10](#10-evaluators)).
+12. The stronger code sandbox; its TCP and Unix sockets are closed, and
+    UDP where the host allows an empty network namespace
+    ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)); signals,
+    files and UDP elsewhere remain ([section 10](#10-evaluators)).
 13. Resolved: newer LangSmith SDK paths and the run filter DSL subset are
     specified in [langsmith-compat.md](contracts/langsmith-compat.md)
     ([section 11.2](#112-langsmith-compatible-api)).
@@ -2140,7 +2175,7 @@ Collected from the sections above:
 | SQLite metastore and queue in local mode | Postgres in docker compose | One database dialect to build and test; SQLite local mode is deferred |
 | Built-in judges in Rust workers, Python only for ecosystem evaluators | All evaluators in Python workers | One evaluator runtime in v1; Rust keeps queue semantics ([ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md)) |
 | any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)) |
-| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
+| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox, without TCP or Unix sockets on Linux 6.7 and later, and without UDP where the host allows an empty network namespace ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)) | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
 | Tantivy per segment, later a custom index | ClickHouse text index on preview columns | Comes with the chosen engine |
 | Arrow IPC for large UI payloads, SSE for live traces | JSON and polling | Simpler first; both remain open |
 | `IngestLog` with a local WAL, S3 segment flush, optional Kafka | Group commit to ClickHouse plus an append-only archive in the blob store | Same durability idea without a separate log in v1 |

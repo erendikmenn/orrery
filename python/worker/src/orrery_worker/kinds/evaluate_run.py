@@ -32,7 +32,7 @@ from orrery_worker.evaluators.results import (
     from_code,
     previews,
 )
-from orrery_worker.evaluators.sandbox import run_code
+from orrery_worker.evaluators.sandbox import current_policy, run_code
 from orrery_worker.job_api import JobApi
 from orrery_worker.jobs import FatalError, JobError, RetryableError
 from orrery_worker.llm import CredentialUnusableError, LeaseEndedError, ProviderRefusedError
@@ -200,6 +200,9 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         inputs={"run_id": target["id"], "trace_id": target["trace_id"]},
         model=evaluator.config.get("model") if evaluator.kind == "llm_judge" else None,
     )
+    if evaluator.kind == "code":
+        # How this worker runs code: network-isolated, weak or refused (ADR 0043).
+        trace.metadata["orrery_code_sandbox"] = current_policy().state
     example_ref = payload.get("example")
     if isinstance(example_ref, dict):
         trace.inputs["example_id"] = example_ref["id"]

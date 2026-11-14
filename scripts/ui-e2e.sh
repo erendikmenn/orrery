@@ -94,9 +94,11 @@ orrery="${PWD}/target/release/orrery"
 master_key="$(head -c 32 /dev/urandom | base64)"
 # A code evaluator's test needs a worker, and the tests of a queued job need one not to
 # take credential checks: the supervised worker runs every other kind, which is what
-# `just run` starts minus the kind the tests play the worker for.
+# `just run` starts minus the kind the tests play the worker for. Where the kernel cannot
+# isolate a code evaluator's network, it runs the weaker sandbox (ADR 0043).
 ORRERY_MASTER_KEY="${master_key}" ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1 \
   ORRERY_WORKER_KINDS=evaluate_run,run_experiment_target \
+  ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX=true \
   ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
   "${orrery}" --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &

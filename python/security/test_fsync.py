@@ -90,18 +90,29 @@ def published(calls: list[Call]) -> dict[str, tuple[str, Call]]:
     """Each final path with the staged file it came from and the call that moved it."""
     found = {}
     for call in calls:
-        if call.name in ("renameat", "renameat2", "linkat") and call.result == 0:
+        if call.name in ("rename", "renameat", "renameat2", "link", "linkat") and call.result == 0:
             source, target = re.findall(r'"([^"]+)"', call.args)
             found[target] = (source, call)
     return found
 
 
-def test_traced_calls_join_interrupted_calls_and_keep_their_order() -> None:
+@pytest.mark.parametrize(
+    "publication",
+    [
+        'rename("/b/c#1", "/b/c")',
+        'renameat(AT_FDCWD</>, "/b/c#1", AT_FDCWD</>, "/b/c")',
+        'renameat2(AT_FDCWD</>, "/b/c#1", AT_FDCWD</>, "/b/c", 0)',
+        'link("/b/c#1", "/b/c")',
+        'linkat(AT_FDCWD</>, "/b/c#1", AT_FDCWD</>, "/b/c", 0)',
+    ],
+    ids=["rename", "renameat", "renameat2", "link", "linkat"],
+)
+def test_traced_calls_join_interrupted_calls_and_keep_their_order(publication: str) -> None:
     calls = traced_calls(
         "7 fsync(5</b/a#1> <unfinished ...>\n"
         "8 fsync(6</b/c#1>)  = 0\n"
         "7 <... fsync resumed>)  = 0\n"
-        '8 renameat(AT_FDCWD</>, "/b/c#1", AT_FDCWD</>, "/b/c") = 0\n'
+        f"8 {publication} = 0\n"
         "9 fsync(7</b/d#1>)  = -1 EIO (Input/output error)\n"
     )
     assert [(call.name, call.entered, call.finished) for call in calls[:2]] == [
@@ -127,7 +138,7 @@ def test_off010_the_filesystem_backend_syncs_files_and_directories(topology: Top
             "-s",
             "512",
             "-e",
-            "trace=fsync,fdatasync,renameat,renameat2,linkat,write,writev,sendto,sendmsg",
+            "trace=fsync,fdatasync,rename,renameat,renameat2,link,linkat,write,writev,sendto,sendmsg",
             "-o",
             str(trace),
         ],

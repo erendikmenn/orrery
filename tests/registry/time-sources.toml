@@ -1383,13 +1383,13 @@ criterion_ids = ["WRK-023", "WRK-024", "EVL-004"]
 controls = "Subprocess RLIMIT_CPU and asyncio wall deadline timeout_seconds plus WALL_SLACK_SECONDS (2s)."
 test_control = "run_code accepts timeout_seconds; resource limit affects child CPU time, not parent wall time. asyncio deadline is not injected; tests use small limits and real subprocesses."
 sites = [
-  { function = "<module>", line = 54, code = "WALL_SLACK_SECONDS = 2.0" },
-  { function = "<module>", line = 126, code = "_limit(\"RLIMIT_CPU\", limits[\"cpu_seconds\"])" },
-  { function = "run_code", line = 194, code = "timeout_seconds: int," },
-  { function = "run_code", line = 209, code = "\"cpu_seconds\": timeout_seconds," },
-  { function = "run_code", line = 247, code = "_, (stdout, over), stderr, code = await asyncio.wait_for(" },
-  { function = "run_code", line = 248, code = "work, timeout=timeout_seconds + WALL_SLACK_SECONDS" },
-  { function = "run_code", line = 256, code = "f\"The code evaluator did not finish within {timeout_seconds} s.\"," },
+  { function = "<module>", line = 78, code = "WALL_SLACK_SECONDS = 2.0" },
+  { function = "<module>", line = 326, code = "_limit(\"RLIMIT_CPU\", limits[\"cpu_seconds\"])" },
+  { function = "run_code", line = 525, code = "timeout_seconds: int," },
+  { function = "run_code", line = 545, code = "\"cpu_seconds\": timeout_seconds," },
+  { function = "run_code", line = 590, code = "_, (stdout, over), stderr, code = await asyncio.wait_for(" },
+  { function = "run_code", line = 591, code = "work, timeout=timeout_seconds + WALL_SLACK_SECONDS" },
+  { function = "run_code", line = 599, code = "f\"The code evaluator did not finish within {timeout_seconds} s.\"," },
 ]
 
 [[source]]
@@ -1443,16 +1443,16 @@ criterion_ids = ["WRK-016"]
 controls = "Environment-parsed lease/wait/shutdown/http/llm timeout defaults and bounds."
 test_control = "Settings constructor or from_env mapping supplies durations. Validation is pure; duration consumers own real timers."
 sites = [
-  { function = "<module>", line = 53, code = "lease_seconds: int = 60" },
-  { function = "<module>", line = 55, code = "wait_seconds: int = 20" },
-  { function = "<module>", line = 57, code = "shutdown_grace_seconds: int = 10" },
-  { function = "<module>", line = 60, code = "http_timeout_seconds: int = 30" },
-  { function = "<module>", line = 62, code = "llm_timeout_seconds: int = 150" },
-  { function = "from_env", line = 109, code = "lease_seconds=_int(env, \"ORRERY_WORKER_LEASE_SECONDS\", 60, 10, 600)," },
-  { function = "from_env", line = 110, code = "wait_seconds=_int(env, \"ORRERY_WORKER_WAIT_SECONDS\", 20, 0, 20)," },
-  { function = "from_env", line = 111, code = "shutdown_grace_seconds=_int(env, \"ORRERY_WORKER_SHUTDOWN_GRACE_SECONDS\", 10, 0, 300)," },
-  { function = "from_env", line = 112, code = "http_timeout_seconds=_int(env, \"ORRERY_WORKER_HTTP_TIMEOUT_SECONDS\", 30, 1, 300)," },
-  { function = "from_env", line = 113, code = "llm_timeout_seconds=_int(env, \"ORRERY_WORKER_LLM_TIMEOUT_SECONDS\", 150, 1, 900)," },
+  { function = "<module>", line = 62, code = "lease_seconds: int = 60" },
+  { function = "<module>", line = 64, code = "wait_seconds: int = 20" },
+  { function = "<module>", line = 66, code = "shutdown_grace_seconds: int = 10" },
+  { function = "<module>", line = 69, code = "http_timeout_seconds: int = 30" },
+  { function = "<module>", line = 71, code = "llm_timeout_seconds: int = 150" },
+  { function = "from_env", line = 121, code = "lease_seconds=_int(env, \"ORRERY_WORKER_LEASE_SECONDS\", 60, 10, 600)," },
+  { function = "from_env", line = 122, code = "wait_seconds=_int(env, \"ORRERY_WORKER_WAIT_SECONDS\", 20, 0, 20)," },
+  { function = "from_env", line = 123, code = "shutdown_grace_seconds=_int(env, \"ORRERY_WORKER_SHUTDOWN_GRACE_SECONDS\", 10, 0, 300)," },
+  { function = "from_env", line = 124, code = "http_timeout_seconds=_int(env, \"ORRERY_WORKER_HTTP_TIMEOUT_SECONDS\", 30, 1, 300)," },
+  { function = "from_env", line = 125, code = "llm_timeout_seconds=_int(env, \"ORRERY_WORKER_LLM_TIMEOUT_SECONDS\", 150, 1, 900)," },
 ]
 
 [[source]]

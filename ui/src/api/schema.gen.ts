@@ -2813,8 +2813,14 @@ export interface components {
         /**
          * @description Python code, run by the worker in a separate `python -I` process
          *     with an empty environment, a temporary working directory and
-         *     these limits. Not a security boundary: it prevents accidents, not
-         *     attacks (docs/architecture.md section 10).
+         *     these limits. On Linux 6.7 and later it can open no TCP
+         *     connection, listener or Unix socket; a worker whose kernel cannot
+         *     isolate the network refuses code evaluators (error feedback that
+         *     says why) unless `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX` allows the
+         *     weaker sandbox, and each evaluator run's
+         *     `metadata.orrery_code_sandbox` says which (`network-isolated`,
+         *     `weak`, `refused`; ADR 0043). Not a security boundary: it prevents
+         *     accidents, not attacks (docs/architecture.md section 10).
          */
         CodeEvaluatorConfig: {
             /**
