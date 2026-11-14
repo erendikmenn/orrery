@@ -5,6 +5,7 @@ crashed round."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,9 @@ class FakeStub:
         self.stop = False
         self.seen: list[Any] = []
         self.canary_hits = 0
+
+    def close(self) -> None:
+        self.stop = True
 
 
 class FakeRound:
@@ -183,7 +187,7 @@ def test_complete_log_inspection_catches_every_round_phase(
     assert "synthetic round log" in (tmp_path / "server-local.jsonl").read_text()
 
 
-@pytest.mark.parametrize("failure", ["close", "observation", "copy"])
+@pytest.mark.parametrize("failure", ["close", "listener", "observation", "copy"])
 def test_failed_finalization_never_writes_a_dry_summary(
     fake: type[FakeRound], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
 ) -> None:
@@ -193,6 +197,12 @@ def test_failed_finalization_never_writes_a_dry_summary(
             raise RuntimeError("round close failed")
 
         monkeypatch.setattr(fake, "close", close)
+    elif failure == "listener":
+
+        def close_listener(self: FakeStub) -> None:
+            raise RuntimeError("round listener failed")
+
+        monkeypatch.setattr(FakeStub, "close", close_listener)
     elif failure == "observation":
         calls = 0
 
@@ -214,12 +224,18 @@ def test_failed_finalization_never_writes_a_dry_summary(
 
         monkeypatch.setattr(fake, "start", start)
         monkeypatch.setattr(shutil, "copy", copy)
-    with pytest.raises(RuntimeError, match=r"round (close|log observation|log copy) failed"):
+    expected = {
+        "close": "round close failed",
+        "listener": "round listener failed",
+        "observation": "round log observation failed",
+        "copy": "round log copy failed",
+    }[failure]
+    with pytest.raises(RuntimeError, match=re.escape(expected)):
         rounds.main(["--round", "5", "--out", str(tmp_path), "--surface", "anonymous"])
     written = summary(tmp_path)
     assert written["completed"] is False
     assert written["dry"] is False
-    assert written["error"].startswith("RuntimeError: round ")
+    assert written["error"] == f"RuntimeError: {expected}"
 
 
 def test_a_server_lost_after_the_last_surface_cannot_pass(
@@ -242,3 +258,19 @@ def test_a_server_lost_after_the_last_surface_cannot_pass(
         candidate.get("claim") == "the server stopped after the last surface"
         for candidate in written["candidates"]
     )
+
+
+def test_listener_startup_failure_writes_an_incomplete_summary(
+    fake: type[FakeRound], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail_start(port: int, canary_port: int) -> None:
+        raise OSError("canary bind failed")
+
+    monkeypatch.setattr(rounds, "serve", fail_start)
+    with pytest.raises(OSError, match="canary bind failed"):
+        rounds.main(["--round", "7", "--out", str(tmp_path)])
+    written = summary(tmp_path)
+    assert written["surfaces"] == {}
+    assert written["completed"] is False
+    assert written["dry"] is False
+    assert written["error"] == "OSError: canary bind failed"

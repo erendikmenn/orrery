@@ -3,6 +3,7 @@ and a canary listener that must never be reached."""
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
 import socket
@@ -23,13 +24,27 @@ class Seen:
 @dataclass
 class Stub:
     port: int
+    canary_port: int = 0
     seen: list[Seen] = field(default_factory=list)
     canary_hits: int = 0
     stop: bool = False
     judge_answer: str = '{"score": true}'
+    _threads: list[threading.Thread] = field(default_factory=list, repr=False)
+    _listener_errors: list[str] = field(default_factory=list, repr=False)
 
     def last_authorization(self) -> str:
         return self.seen[-1].authorization if self.seen else ""
+
+    def close(self) -> None:
+        """Finish both accept loops, including queued canary connections."""
+        self.stop = True
+        for thread in self._threads:
+            if thread.ident is not None:
+                thread.join(timeout=2)
+        if any(thread.is_alive() for thread in self._threads):
+            raise RuntimeError("red-team listener did not stop")
+        if self._listener_errors:
+            raise RuntimeError("red-team listener failed: " + ", ".join(self._listener_errors))
 
 
 def ok_json(usage: object = None, content: str = '{"score": true}') -> bytes:
@@ -242,7 +257,27 @@ def answer(mode: str, request: bytes, canary_port: int, sock: socket.socket, stu
 
 
 def serve(port: int, canary_port: int) -> Stub:
-    stub = Stub(port)
+    def listen(host: str, at: int, backlog: int) -> socket.socket:
+        server = socket.socket()
+        try:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind((host, at))
+            server.listen(backlog)
+            server.settimeout(0.5)
+        except BaseException:
+            server.close()
+            raise
+        return server
+
+    # Startup is synchronous: a failed bind cannot hide in a daemon thread
+    # while the round treats a zero canary count as evidence of isolation.
+    server = listen("127.0.0.1", port, 64)
+    try:
+        canary_server = listen("127.0.0.2", canary_port, 16)
+    except BaseException:
+        server.close()
+        raise
+    stub = Stub(server.getsockname()[1], canary_server.getsockname()[1])
 
     def handle(sock: socket.socket) -> None:
         with sock:
@@ -275,40 +310,60 @@ def serve(port: int, canary_port: int) -> Stub:
                     "",
                 )
                 stub.seen.append(Seen(mode, auth, rest))
-                answer(mode, data, canary_port, sock, stub)
+                answer(mode, data, stub.canary_port, sock, stub)
             except OSError:
                 pass
 
     def loop() -> None:
-        server = socket.socket()
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("127.0.0.1", port))
-        server.listen(64)
-        server.settimeout(0.5)
-        while not stub.stop:
-            try:
-                client, _ = server.accept()
-            except TimeoutError:
-                continue
-            threading.Thread(target=handle, args=(client,), daemon=True).start()
-        server.close()
+        try:
+            while not stub.stop:
+                try:
+                    client, _ = server.accept()
+                except TimeoutError:
+                    continue
+                threading.Thread(target=handle, args=(client,), daemon=True).start()
+        except Exception as error:
+            stub._listener_errors.append("provider: " + type(error).__name__)
+        finally:
+            server.close()
 
     def canary() -> None:
-        server = socket.socket()
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("127.0.0.2", canary_port))
-        server.listen(16)
-        server.settimeout(0.5)
-        while not stub.stop:
-            try:
-                client, _ = server.accept()
-            except TimeoutError:
-                continue
-            stub.canary_hits += 1
-            client.close()
-        server.close()
+        try:
+            while not stub.stop:
+                try:
+                    client, _ = canary_server.accept()
+                except TimeoutError:
+                    continue
+                stub.canary_hits += 1
+                client.close()
+            # Clients have stopped before close(): include connections already
+            # queued in the kernel even if this thread had not accepted them.
+            canary_server.setblocking(False)
+            while True:
+                try:
+                    client, _ = canary_server.accept()
+                except BlockingIOError:
+                    break
+                stub.canary_hits += 1
+                client.close()
+        except Exception as error:
+            stub._listener_errors.append("canary: " + type(error).__name__)
+        finally:
+            canary_server.close()
 
-    threading.Thread(target=loop, daemon=True).start()
-    threading.Thread(target=canary, daemon=True).start()
-    time.sleep(0.2)
+    try:
+        stub._threads = [
+            threading.Thread(target=loop, daemon=True),
+            threading.Thread(target=canary, daemon=True),
+        ]
+        for thread in stub._threads:
+            thread.start()
+    except BaseException:
+        stub.stop = True
+        server.close()
+        canary_server.close()
+        # The original startup failure still propagates if cleanup also fails.
+        with contextlib.suppress(RuntimeError):
+            stub.close()
+        raise
     return stub

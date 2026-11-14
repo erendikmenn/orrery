@@ -23,7 +23,7 @@ from typing import Any
 
 from security.redteam.content import content, judge, provider
 from security.redteam.core import ROOT, Probe, Round
-from security.redteam.provider import serve
+from security.redteam.provider import Stub, serve
 from security.redteam.sandbox import sandbox
 from security.redteam.surfaces import (
     anonymous,
@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> None:
     r = Round(number, seed, out, settings)
     slot = number % 20  # a fresh port per consecutive round, past TIME-WAIT
     stub_port, canary_port = r.base + 700 + slot, r.base + 760 + slot
-    stub = serve(stub_port, canary_port)
+    stub: Stub | None = None
     surfaces: dict[str, dict[str, int]] = {}
     candidates: list[dict[str, Any]] = []
     measured: dict[str, Any] = {}
@@ -102,6 +102,8 @@ def main(argv: list[str] | None = None) -> None:
     started = time.time()
     completed = False
     try:
+        active_stub = serve(stub_port, canary_port)
+        stub = active_stub
         r.start()
         token = r.worker_token("redteam")
         builders = {
@@ -111,8 +113,8 @@ def main(argv: list[str] | None = None) -> None:
             "job-key": lambda: job_key(r, token),
             "worker-token": lambda: worker_token(r, token),
             "malicious-content": lambda: content(r),
-            "judge": lambda: judge(r, stub),
-            "malicious-provider": lambda: provider(r, stub, token, canary_port),
+            "judge": lambda: judge(r, active_stub),
+            "malicious-provider": lambda: provider(r, active_stub, token, canary_port),
             "hostile-ingest": lambda: hostile_ingest(r),
             "code-sandbox": lambda: sandbox(r, slot, measured),
         }
@@ -184,14 +186,18 @@ def main(argv: list[str] | None = None) -> None:
             # Their logs are then complete, including gaps between the incremental
             # per-surface scans and the final shutdown.
             try:
-                final_health = r.healthy()
+                final_health = r.healthy() if stub is not None else None
                 summary["final_health"] = final_health
                 if final_health:
                     candidates.append(
                         {"surface": "round", "probe": "final server health", "claim": final_health}
                     )
             finally:
-                r.close()
+                try:
+                    r.close()
+                finally:
+                    if stub is not None:
+                        stub.close()
             final_logs = r.log_findings({})
             summary["final_log_findings"] = final_logs
             recorded = {line for candidate in candidates for line in candidate.get("logs", [])}
@@ -211,13 +217,17 @@ def main(argv: list[str] | None = None) -> None:
             summary["finalization_error"] = detail
             raise
         finally:
-            stub.stop = True
+            if stub is not None:
+                stub.stop = True
             summary["seconds"] = round(time.time() - started)
-            summary["stub_requests"] = len(stub.seen)
-            summary["canary_hits"] = stub.canary_hits
+            summary["stub_requests"] = len(stub.seen) if stub is not None else 0
+            summary["canary_hits"] = stub.canary_hits if stub is not None else 0
             summary["completed"] = completed
             summary["dry"] = (
-                completed and "error" not in summary and not candidates and stub.canary_hits == 0
+                completed
+                and "error" not in summary
+                and not candidates
+                and summary["canary_hits"] == 0
             )
             (out / "summary.json").write_text(json.dumps(summary, indent=2))
     total = sum(counts["probes"] for counts in surfaces.values())

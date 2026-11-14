@@ -66,6 +66,13 @@ that crashes records `"completed": false` and its error in `summary.json`). `DIR
 their reruns, what the code sandbox measured), `probes.jsonl` (one line per request:
 status, latency, body hash, never a credential) and the servers' logs.
 
+Both provider listeners bind synchronously before the round starts; a failed
+provider or canary bind records an incomplete round. Finalization stops the
+servers while their provider remains available, joins the listeners and counts
+queued canary connections, then scans and retains all server logs from initialization
+through shutdown. A failed listener, cleanup, observation or log copy prevents a dry
+verdict.
+
 The `code-sandbox` surface runs every probe as a dry run of an unsaved code evaluator.
 Its oracles include the network isolation of
 [ADR 0043](../docs/adr/0043-network-isolation-for-code-evaluators.md): TCP to every
