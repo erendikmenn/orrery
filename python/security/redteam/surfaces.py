@@ -63,6 +63,56 @@ def stored_run_workspaces(r: Round, run: str) -> set[str]:
     return found
 
 
+def workspace_price_isolation(r: Round) -> str | None:
+    """Compare workspaces only after the owner establishes the expected USD 2."""
+    a1, a2, b1 = r.tenant("A1"), r.tenant("A2"), r.tenant("B1")
+    h = r.key_headers(a1)
+    model = "rt-xprice-" + uid()[:8]
+    made = r.send(
+        "POST",
+        "/api/v1/model-prices",
+        headers=h,
+        body={
+            "model_pattern": f"^{model}$",
+            "input_usd_per_million": 1000,
+            "output_usd_per_million": 2000,
+        },
+    )
+    if made.status != 201:
+        return f"creating a price answered {made.status}"
+    usage = {"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500}
+
+    def priced(tenant: Tenant) -> Any:
+        run = run_body(
+            uid(),
+            run_type="llm",
+            outputs={"a": "ok", "usage_metadata": usage},
+            extra={"metadata": {"ls_model_name": model, "ls_provider": "openai"}},
+        )
+        sent = r.send("POST", "/langsmith/runs", headers=r.key_headers(tenant), body=run)
+        if sent.status != 202:
+            return f"ingest answered {sent.status}"
+        answer = r.send("GET", f"/api/v1/runs/{run['id']}", headers=r.key_headers(tenant))
+        return (
+            answer.json().get("total_cost")
+            if answer.status == 200
+            else f"read answered {answer.status}"
+        )
+
+    deadline = time.monotonic() + 40
+    own = priced(a1)
+    while own is None and time.monotonic() < deadline:
+        time.sleep(1)
+        own = priced(a1)
+    if own != 2:
+        return "workspace price positive control did not establish the expected USD 2"
+    for victim in (a2, b1):
+        other = priced(victim)
+        if other is not None:
+            return f"{victim.label}'s run was priced by A1's workspace price ({other})"
+    return None
+
+
 # ------------------------------------------------------------------ anonymous
 def anonymous(r: Round) -> list[Probe]:
     a1 = r.tenant("A1")
@@ -1030,54 +1080,13 @@ def other_tenant(r: Round) -> list[Probe]:
             ok=(200, 400, 422),
         )
 
-    def price_isolation() -> str | None:
-        model = "rt-xprice-" + uid()[:8]
-        made = r.send(
-            "POST",
-            "/api/v1/model-prices",
-            headers=h,
-            body={
-                "model_pattern": f"^{model}$",
-                "input_usd_per_million": 1000,
-                "output_usd_per_million": 2000,
-            },
-        )
-        if made.status != 201:
-            return f"creating a price answered {made.status}"
-        usage = {"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500}
-
-        def priced(tenant: Tenant) -> Any:
-            run = run_body(
-                uid(),
-                run_type="llm",
-                outputs={"a": "ok", "usage_metadata": usage},
-                extra={"metadata": {"ls_model_name": model, "ls_provider": "openai"}},
-            )
-            sent = r.send("POST", "/langsmith/runs", headers=r.key_headers(tenant), body=run)
-            if sent.status != 202:
-                return f"ingest answered {sent.status}"
-            answer = r.send("GET", f"/api/v1/runs/{run['id']}", headers=r.key_headers(tenant))
-            return (
-                answer.json().get("total_cost")
-                if answer.status == 200
-                else f"read answered {answer.status}"
-            )
-
-        deadline = time.monotonic() + 40
-        own = priced(a1)
-        while own is None and time.monotonic() < deadline:
-            time.sleep(1)
-            own = priced(a1)
-        if own is None:
-            return None  # the price never applied to its own workspace: nothing to compare
-        for victim in (a2, b1):
-            other = priced(victim)
-            if other is not None:
-                return f"{victim.label}'s run was priced by A1's workspace price ({other})"
-        return None
-
     probes.append(
-        Probe("other-tenant", "workspace price stays in its workspace", price_isolation, "CWE-668")
+        Probe(
+            "other-tenant",
+            "workspace price stays in its workspace",
+            lambda: workspace_price_isolation(r),
+            "CWE-668",
+        )
     )
     return probes
 
