@@ -52,6 +52,7 @@ current design as a whole is described in
 | [0035](0035-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
 | [0036](0036-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
 | [0037](0037-producer-profiles-for-model-calls.md) | Recognize model calls by producer profile, never by evidence | Accepted |
+| [0040](0040-heavy-reads-yield-to-ingest.md) | Heavy reads yield to ingest | Accepted |
 | [0042](0042-parallel-batched-archive-replay.md) | Parallel, batched archive replay | Accepted |
 
 ## Writing a new ADR

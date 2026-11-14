@@ -76,6 +76,7 @@ impl App {
             ClickHouseStorage::new(config.clickhouse.clone())
                 .context("invalid ClickHouse settings")?,
         );
+        size_heavy_reads(Arc::clone(&storage));
         let pool = orrery_meta::connect(&config.postgres)
             .await
             .context("cannot connect to Postgres")?;
@@ -275,6 +276,18 @@ fn archive_config(config: &Config) -> ArchiveConfig {
         max_concurrent_puts: writer.max_concurrent_inserts,
         ..ArchiveConfig::default()
     }
+}
+
+/// Gives heavy reads their share of the server's cores once ClickHouse
+/// answers (ADR 0040), asking again every few seconds until then; reads run
+/// with the server's threads meanwhile.
+fn size_heavy_reads(storage: Arc<ClickHouseStorage>) {
+    tokio::spawn(async move {
+        while let Err(err) = storage.size_heavy_reads().await {
+            tracing::warn!(error = %err, "heavy reads not sized yet; asking again");
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
 }
 
 #[cfg(test)]

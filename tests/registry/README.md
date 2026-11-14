@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,712** runner-discovered cases in
-the root test suites: 1,632 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,714** runner-discovered cases in
+the root test suites: 1,634 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,907 tests and retains 4,805 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,807 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -402,6 +402,9 @@ no run it did not write and stores what a replay one record at a time stores, an
 in-place replay still finds a stored run's create. One `orrery-server` unit case gains
 the `--parallel` flag; the other changed files' records take their new lines and hash
 with their assertions unchanged.
+The store lane's K4 (ADR 0040, heavy reads yield to ingest) adds two unmapped Rust cases:
+the share of a server's cores heavy reads take, and a heavy read past the queue refused
+at once. The default-budget case also pins the queue, threads and priority defaults.
 The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record

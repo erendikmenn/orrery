@@ -164,6 +164,38 @@ pub struct Settings {
     )]
     pub clickhouse_heavy_reads: usize,
 
+    /// Heavy ClickHouse reads that may wait for a turn; one more is
+    /// answered 503 with `Retry-After` at once.
+    #[arg(
+        long,
+        default_value_t = 64,
+        env = "ORRERY_CLICKHOUSE_HEAVY_READ_QUEUE",
+        global = true
+    )]
+    pub clickhouse_heavy_read_queue: usize,
+
+    /// ClickHouse threads one heavy read may use (`max_threads`); 0 sizes
+    /// them from the server: a process's heavy reads take half its cores
+    /// together, with fewer turns where half cannot cover them.
+    #[arg(
+        long,
+        default_value_t = 0,
+        env = "ORRERY_CLICKHOUSE_HEAVY_READ_THREADS",
+        global = true
+    )]
+    pub clickhouse_heavy_read_threads: u64,
+
+    /// The ClickHouse `priority` of heavy reads; above 1, every other query
+    /// of the process runs at priority 1 and ClickHouse pauses a heavy read
+    /// while one runs. 0 or 1 sets none.
+    #[arg(
+        long,
+        default_value_t = 8,
+        env = "ORRERY_CLICKHOUSE_HEAVY_READ_PRIORITY",
+        global = true
+    )]
+    pub clickhouse_heavy_read_priority: u64,
+
     /// Postgres connection URL (prefer the environment variable; it may
     /// hold the password).
     #[arg(
@@ -810,11 +842,23 @@ impl Settings {
         if !(1..=256).contains(&self.clickhouse_heavy_reads) {
             problems.add("ORRERY_CLICKHOUSE_HEAVY_READS must be between 1 and 256");
         }
+        if self.clickhouse_heavy_read_queue > 4096 {
+            problems.add("ORRERY_CLICKHOUSE_HEAVY_READ_QUEUE must be between 0 and 4096");
+        }
+        if self.clickhouse_heavy_read_priority > 1000 {
+            problems.add("ORRERY_CLICKHOUSE_HEAVY_READ_PRIORITY must be between 0 and 1000");
+        }
+        if self.clickhouse_heavy_read_threads > 1024 {
+            problems.add("ORRERY_CLICKHOUSE_HEAVY_READ_THREADS must be between 0 and 1024");
+        }
         ReadLimits {
             deadline: Duration::from_millis(self.trace_read_timeout_ms),
             aggregate_deadline: Duration::from_millis(self.trace_heavy_read_timeout_ms),
             max_query_memory: self.clickhouse_max_query_memory_bytes,
             heavy_concurrency: self.clickhouse_heavy_reads,
+            heavy_queue: self.clickhouse_heavy_read_queue,
+            heavy_threads: self.clickhouse_heavy_read_threads,
+            heavy_priority: self.clickhouse_heavy_read_priority,
             ..ReadLimits::default()
         }
     }

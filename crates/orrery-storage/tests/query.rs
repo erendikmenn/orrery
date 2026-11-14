@@ -776,6 +776,54 @@ async fn changed_runs_follow_the_receive_watermark() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_heavy_read_past_the_queue_is_refused_at_once() {
+    // ADR 0040: one turn, one place in the queue; a third heavy read is
+    // answered unavailable (503 with Retry-After) without waiting.
+    let db = TestDb::new().await;
+    let scope = common::scope();
+    let mut config = common::config(&db.name);
+    config.reads.heavy_concurrency = 1;
+    config.reads.heavy_queue = 1;
+    config.reads.heavy_threads = 1;
+    let storage = orrery_storage::ClickHouseStorage::new(config).unwrap();
+    let range = TimeRange {
+        from: at(0),
+        to: at(3_600),
+    };
+    let turn = storage.hold_heavy_turn().await.unwrap();
+    let queued = tokio::spawn({
+        let storage = storage.clone();
+        async move {
+            storage
+                .query_runs(&scope, &RunQuery::new(vec![project()], range))
+                .await
+        }
+    });
+    // The queued read takes its place before the next one asks.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    let refused = storage
+        .query_runs(&scope, &RunQuery::new(vec![project()], range))
+        .await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "refused after {:?}",
+        started.elapsed()
+    );
+    match refused {
+        Err(StorageError::Unavailable { summary, .. }) => {
+            assert_eq!(summary, "too many heavy reads at once");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    drop(turn);
+    assert!(queued.await.unwrap().unwrap().items.is_empty());
+    storage.shutdown().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn run_queries_wait_for_a_turn_of_the_heavy_reads() {
     let db = TestDb::new().await;
     let scope = common::scope();
