@@ -26,7 +26,7 @@ later) on an architecture the filter below knows, the same domain refuses
 the child every TCP ``connect`` and ``bind``, and a seccomp filter closes
 what those rules leave open: sockets other than netlink, TCP and UDP
 (MPTCP, SCTP, SMC, Unix sockets, which reach services such as Docker's,
-and the rest; ``socketpair`` stays), TCP Fast Open (``MSG_FASTOPEN``,
+and the rest; connected Unix stream and seqpacket pairs stay), TCP Fast Open (``MSG_FASTOPEN``,
 which connects without ``connect``), ``listen`` (whose automatic bind
 would accept connections) and io_uring (which would make sockets past the
 filter). Where the host lets an unprivileged process make a user namespace
@@ -85,11 +85,12 @@ EMPTY_NETWORK_FLAGS = 0x10000000 | 0x40000000
 #: run code evaluators anyway.
 ALLOW_WEAK_SETTING = "ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX"
 #: The seccomp filter's audit architecture and system call numbers, by
-#: machine: socket, listen, sendto, sendmsg, sendmmsg, io_uring_setup.
+#: machine: socket, socketpair, listen, sendto, sendmsg, sendmmsg, io_uring_setup.
 SECCOMP_ARCHES: dict[str, dict[str, int]] = {
     "x86_64": {
         "arch": 0xC000003E,
         "socket": 41,
+        "socketpair": 53,
         "listen": 50,
         "sendto": 44,
         "sendmsg": 46,
@@ -100,6 +101,7 @@ SECCOMP_ARCHES: dict[str, dict[str, int]] = {
     "aarch64": {
         "arch": 0xC00000B7,
         "socket": 198,
+        "socketpair": 199,
         "listen": 201,
         "sendto": 206,
         "sendmsg": 211,
@@ -128,7 +130,7 @@ def _seccomp(libc, ctypes, calls):
     # A filter for what Landlock's TCP rules leave open: sockets other than
     # netlink, TCP and UDP (MPTCP and SCTP connect past the rules; a Unix
     # socket reaches local services that connect for it, such as Docker's;
-    # socketpair stays), TCP Fast Open (sendto/sendmsg with MSG_FASTOPEN
+    # connected Unix stream/seqpacket pairs stay), TCP Fast Open (sendto/sendmsg with MSG_FASTOPEN
     # connects without connect), listen (its automatic bind accepts
     # connections) and io_uring (it makes sockets the filter never sees). A
     # system call of another architecture ends the process. Refusals are
@@ -153,6 +155,7 @@ def _seccomp(libc, ctypes, calls):
     if calls["x32"]:
         op(above, 0x40000000, "deny")
     op(equal, calls["socket"], "socket")
+    op(equal, calls["socketpair"], "pair")
     op(equal, calls["listen"], "deny")
     op(equal, calls["io_uring_setup"], "deny")
     op(equal, calls["sendto"], "flags3")
@@ -185,6 +188,20 @@ def _seccomp(libc, ctypes, calls):
     op(load, arg(2))
     op(equal, 0, "allow")
     op(equal, 17, "allow", "deny")  # IPPROTO_UDP
+    at("pair")
+    op(load, arg(0))
+    op(equal, 1, "pair-type", "deny")  # AF_UNIX; other families can reach outside peers
+    at("pair-type")
+    op(load, arg(1))
+    op(mask, 0xF)  # preserve SOCK_NONBLOCK and SOCK_CLOEXEC
+    op(equal, 1, "pair-protocol")  # SOCK_STREAM: fixed peer
+    op(equal, 5, "pair-protocol", "deny")  # SOCK_SEQPACKET: fixed peer
+    # SOCK_DGRAM (and Linux's SOCK_RAW alias) can send or connect to an
+    # external pathname socket even inside an empty network namespace.
+    at("pair-protocol")
+    op(load, arg(2))
+    op(equal, 0, "allow")
+    op(equal, 1, "allow", "deny")  # PF_UNIX
     at("allow")
     op(ret, allow)
     at("deny")

@@ -1384,12 +1384,12 @@ controls = "Subprocess RLIMIT_CPU and asyncio wall deadline timeout_seconds plus
 test_control = "run_code accepts timeout_seconds; resource limit affects child CPU time, not parent wall time. asyncio deadline is not injected; tests use small limits and real subprocesses."
 sites = [
   { function = "<module>", line = 78, code = "WALL_SLACK_SECONDS = 2.0" },
-  { function = "<module>", line = 309, code = "_limit(\"RLIMIT_CPU\", limits[\"cpu_seconds\"])" },
-  { function = "run_code", line = 508, code = "timeout_seconds: int," },
-  { function = "run_code", line = 528, code = "\"cpu_seconds\": timeout_seconds," },
-  { function = "run_code", line = 573, code = "_, (stdout, over), stderr, code = await asyncio.wait_for(" },
-  { function = "run_code", line = 574, code = "work, timeout=timeout_seconds + WALL_SLACK_SECONDS" },
-  { function = "run_code", line = 582, code = "f\"The code evaluator did not finish within {timeout_seconds} s.\"," },
+  { function = "<module>", line = 326, code = "_limit(\"RLIMIT_CPU\", limits[\"cpu_seconds\"])" },
+  { function = "run_code", line = 525, code = "timeout_seconds: int," },
+  { function = "run_code", line = 545, code = "\"cpu_seconds\": timeout_seconds," },
+  { function = "run_code", line = 590, code = "_, (stdout, over), stderr, code = await asyncio.wait_for(" },
+  { function = "run_code", line = 591, code = "work, timeout=timeout_seconds + WALL_SLACK_SECONDS" },
+  { function = "run_code", line = 599, code = "f\"The code evaluator did not finish within {timeout_seconds} s.\"," },
 ]
 
 [[source]]

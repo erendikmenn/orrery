@@ -62,8 +62,12 @@ of every code evaluator, before its source runs:
    protocol 0 or TCP, datagram sockets with protocol 0 or UDP) and
    `AF_NETLINK`; `sendto`, `sendmsg` and `sendmmsg` with `MSG_FASTOPEN`;
    `listen`; `io_uring_setup`; and, on x86-64, every x32 system call. A
-   system call of another architecture ends the process. `socketpair` stays,
-   so in-process and `multiprocessing` pipes keep working.
+   system call of another architecture ends the process. `socketpair` permits
+   only Unix stream and seqpacket pairs, with protocol 0 or `PF_UNIX` and
+   their normal close-on-exec/nonblocking flags, so in-process and
+   `multiprocessing` pipes keep working. Datagram pairs, including Linux's
+   `SOCK_RAW` alias, are refused: their endpoints can send to or connect to
+   an external pathname socket, even inside the empty network namespace.
 3. Where the host allows it, first enters an empty network namespace
    (`unshare(CLONE_NEWUSER | CLONE_NEWNET)`, before the rules above): UDP and
    every other route out end in `ENETUNREACH`, and nothing outside reaches a
@@ -111,7 +115,8 @@ sandbox state.
   source runs; its Landlock domain still refuses it every process outside.
   A user namespace still reaches kernel code an unprivileged process
   otherwise would not, which is why some hosts refuse them.
-- Still open, and documented in architecture section 10: socket pairs,
+- Still open, and documented in architecture section 10: connected Unix stream
+  and seqpacket pairs,
   netlink (inside the empty namespace, only that namespace's), the file
   system as the worker's user, signals to the user's processes and processes
   that leave the evaluator's session. The sandbox stays an accident guard,

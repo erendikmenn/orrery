@@ -37,6 +37,10 @@ from orrery_worker.settings import Settings, SettingsError
 pytestmark = pytest.mark.anyio
 
 TOKEN = "orrw_abcdefghijkl_" + "s" * 43
+# Linux socket flags; spelling them here keeps collection portable to macOS,
+# whose socket module does not expose these Linux-only constants.
+SOCK_CLOEXEC = 0x80000
+SOCK_NONBLOCK = 0x800
 
 ISOLATING = (
     sys.platform.startswith("linux")
@@ -103,6 +107,8 @@ ESCAPES = {
     # (Docker's, a proxy's), so none is made; socketpair stays.
     "unix-socket-to-a-listener": "socket.socket(socket.AF_UNIX).connect(unix)",
     "abstract-unix-socket-to-a-listener": "socket.socket(socket.AF_UNIX).connect(abstract)",
+    "inet-socket-pair": "socket.socketpair(socket.AF_INET)",
+    "tipc-socket-pair": "socket.socketpair(30)",
     "io-uring": (
         "import ctypes\n"
         "libc = ctypes.CDLL(None, use_errno=True)\n"
@@ -192,6 +198,96 @@ async def test_a_code_evaluator_opens_no_tcp_connection_or_listener(
     assert asyncio.get_running_loop().time() - started < 8
     await asyncio.sleep(0.2)
     assert listeners.accepted() == 0
+
+
+@needs_isolation
+@pytest.mark.parametrize("namespace", [False, True], ids=["tcp-only", "empty-network"])
+@pytest.mark.parametrize("method", ["sendto", "sendmsg", "connect"])
+@pytest.mark.parametrize(
+    ("kind", "protocol"),
+    [
+        (socket.SOCK_DGRAM, 0),
+        (socket.SOCK_RAW, 0),
+        (socket.SOCK_DGRAM | SOCK_NONBLOCK, 1),
+        (socket.SOCK_RAW | SOCK_CLOEXEC, 1),
+    ],
+    ids=["datagram", "raw-alias", "nonblocking-datagram", "cloexec-raw-alias"],
+)
+async def test_a_socket_pair_cannot_send_to_an_external_unix_socket(
+    tmp_path: Path, namespace: bool, method: str, kind: int, protocol: int
+) -> None:
+    # A Unix datagram pair can choose a pathname peer outside its pair and
+    # network namespace. SOCK_RAW is Linux's alias for SOCK_DGRAM here.
+    if namespace and empty_network_gap() is not None:
+        pytest.skip("this host refuses an unprivileged user and network namespace")
+    source = """
+import socket
+def evaluate(run, example):
+    try:
+        a, b = socket.socketpair(socket.AF_UNIX, run["kind"], run["protocol"])
+        if run["method"] == "sendto":
+            a.sendto(b"pair-probe", run["path"])
+        elif run["method"] == "sendmsg":
+            a.sendmsg([b"pair-probe"], [], 0, run["path"])
+        else:
+            a.connect(run["path"])
+            a.send(b"pair-probe")
+    except OSError as error:
+        return {"score": 1, "value": error.errno}
+    return {"score": 1, "value": 0}
+"""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+        path = str(tmp_path / "datagram.sock")
+        receiver.bind(path)
+        receiver.setblocking(False)
+        result = await run_code(
+            source,
+            {"path": path, "kind": kind, "protocol": protocol, "method": method},
+            None,
+            timeout_seconds=5,
+            memory_mb=256,
+            policy=SandboxPolicy(isolate_network=True, empty_network=namespace),
+        )
+        assert result["value"] == errno.EACCES
+        with pytest.raises(BlockingIOError):
+            receiver.recv(16)
+
+
+@needs_isolation
+@pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_SEQPACKET])
+@pytest.mark.parametrize("flags", [0, SOCK_CLOEXEC | SOCK_NONBLOCK])
+@pytest.mark.parametrize("protocol", [0, 1])
+async def test_connected_socket_pairs_keep_their_in_process_messages(
+    kind: int, flags: int, protocol: int
+) -> None:
+    source = """
+import socket
+def evaluate(run, example):
+    a, b = socket.socketpair(socket.AF_UNIX, run["kind"], run["protocol"])
+    a.send(b"pair-control")
+    return {"score": int(b.recv(12) == b"pair-control")}
+"""
+    result = await run_code(
+        source,
+        {"kind": kind | flags, "protocol": protocol},
+        None,
+        timeout_seconds=5,
+        memory_mb=256,
+    )
+    assert result["score"] == 1
+
+
+@needs_isolation
+async def test_a_duplex_multiprocessing_pipe_still_works() -> None:
+    source = """
+from multiprocessing.connection import Pipe
+def evaluate(run, example):
+    a, b = Pipe(duplex=True)
+    a.send({"answer": 42})
+    return {"score": int(b.recv() == {"answer": 42})}
+"""
+    result = await run_code(source, {}, None, timeout_seconds=5, memory_mb=256)
+    assert result["score"] == 1
 
 
 @pytest.fixture

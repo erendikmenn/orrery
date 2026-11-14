@@ -1675,8 +1675,10 @@ backed by such measurements.
   red-team RT-06). Where the kernel offers Landlock ABI 4 (Linux 6.7) on
   x86-64 or arm64, the domain also refuses every TCP `connect` and `bind`,
   and a seccomp filter refuses what those rules leave open: sockets other
-  than TCP, UDP and netlink (MPTCP, SCTP, SMC, Unix sockets; `socketpair`
-  stays), TCP Fast Open (`MSG_FASTOPEN`), `listen` and io_uring, and,
+  than TCP, UDP and netlink (MPTCP, SCTP, SMC, Unix sockets; only connected
+  Unix stream and seqpacket socket pairs stay, with protocol 0 or `PF_UNIX`
+  and normal close-on-exec/nonblocking flags), TCP Fast Open (`MSG_FASTOPEN`),
+  `listen` and io_uring, and,
   where the host lets an unprivileged process make a user namespace (the
   worker probes it as it starts and logs whether UDP is closed), the child
   first enters an empty network namespace, which closes UDP, and drops the
@@ -1709,7 +1711,8 @@ backed by such measurements.
   with `ENETUNREACH`, as red-team rounds probe; where the host refuses the
   namespace, it can send UDP to any address and receive it on a port it
   binds. What an evaluator can
-  still do, as those rounds measure: use socket pairs and netlink (inside
+  still do, as those rounds measure: use connected Unix stream/seqpacket
+  pairs and netlink (inside
   the empty namespace, only that namespace's), read and write files
   its user may (outside its working directory too), signal the worker,
   orrery and the other processes of its user, and start a process in a
