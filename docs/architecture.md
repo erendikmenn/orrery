@@ -1704,8 +1704,9 @@ backed by such measurements.
   round (`scripts/security.sh redteam`) probe it. In its empty network
   namespace (Linux 7.0 with `kernel.apparmor_restrict_unprivileged_userns=1`
   allows it to an unconfined worker) a UDP datagram to any address fails
-  with `ENETUNREACH`; where the host refuses the namespace, it can send UDP
-  to any address and receive it on a port it binds. What an evaluator can
+  with `ENETUNREACH`, as red-team rounds probe; where the host refuses the
+  namespace, it can send UDP to any address and receive it on a port it
+  binds. What an evaluator can
   still do, as those rounds measure: use socket pairs and netlink (inside
   the empty namespace, only that namespace's), read and write files
   its user may (outside its working directory too), signal the worker,

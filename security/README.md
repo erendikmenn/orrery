@@ -73,8 +73,14 @@ listener of the round (orrery's three processes and gRPC, Postgres, ClickHouse, 
 S3 store, a listener of the driver), to an outside and to the instance metadata
 address, MPTCP, SCTP, TCP Fast Open, `bind`, `listen`, SMC, Unix sockets (the
 driver's, an abstract one and Docker's) and io_uring must each fail with EACCES, and
-the driver's listeners must accept nothing. What the ADR leaves open (UDP, socket
-pairs, netlink, signals, files) is measured, not judged.
+the driver's listeners must accept nothing. Where the host allows the empty network
+namespace (the driver asks the worker's own probe), UDP to the driver's port (by
+`sendto` and `sendmsg`), over IPv6 loopback and to an outside address, and a UDP
+`connect` to the instance metadata address (which sends nothing) must each fail with
+ENETUNREACH (over IPv6 also EADDRNOTAVAIL: the namespace has no ::1), bringing the namespace's loopback up must fail with EPERM, the source
+must hold no capability, and the driver's UDP port must receive nothing. What the ADR
+leaves open (UDP where the host refuses the namespace, socket pairs, netlink, signals,
+files) is measured, not judged.
 
 The round's own listeners sit at fixed offsets from the first port of its project's
 lane in [deploy/ports.toml](../deploy/ports.toml): the sandbox's orrery at +540 and

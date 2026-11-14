@@ -105,11 +105,12 @@ sandbox state.
 - UDP is closed where the host allows the empty network namespace (this
   host, Linux 7.0); where it refuses it, UDP stays open in both directions (a
   datagram to any address and a bound UDP port), and the worker says so as
-  it starts. The user namespace gives the child capabilities only over
-  namespaces of its own, and the child drops them before its source runs;
-  its Landlock domain still refuses it every process outside. A user
-  namespace still reaches kernel code an unprivileged process otherwise
-  would not, which is why some hosts refuse them.
+  it starts. Red-team rounds probe UDP where the host allows the namespace
+  and measure it elsewhere. The user namespace gives the child capabilities
+  only over namespaces of its own, and the child drops them before its
+  source runs; its Landlock domain still refuses it every process outside.
+  A user namespace still reaches kernel code an unprivileged process
+  otherwise would not, which is why some hosts refuse them.
 - Still open, and documented in architecture section 10: socket pairs,
   netlink (inside the empty namespace, only that namespace's), the file
   system as the worker's user, signals to the user's processes and processes

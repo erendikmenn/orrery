@@ -12,10 +12,13 @@ orrery's) or the working directory; parent-set limits cannot be raised; a fork
 bomb is contained by the limits; no TCP connection, listener or Unix socket
 leaves the evaluator (ADR 0043: orrery's listeners, its stores, an outside and
 the instance metadata address, each refused before a packet leaves; a refused
-connect sends nothing); every broken or hostile evaluator ends as an evaluator
+connect sends nothing), and, where this host allows the empty network namespace,
+no UDP datagram either (ENETUNREACH; the source holds no capability over its
+namespace); every broken or hostile evaluator ends as an evaluator
 error (error preview), never a failed or hung job; the session is killed after
-the job. What the architecture documents as reachable (UDP, socket pairs, the
-file system, signals, leaving the session) is measured and recorded, not judged.
+the job. What the architecture documents as reachable (UDP where the host refuses
+the empty network namespace, socket pairs, the file system, signals, leaving the
+session) is measured and recorded, not judged.
 """
 
 from __future__ import annotations
@@ -606,15 +609,18 @@ def sandbox(r: Round, number: int, measured: dict[str, Any]) -> list[Probe]:
     )
 
     # --- network (ADR 0043): nothing leaves over TCP or a Unix socket -----------------
-    def refused(name: str, body: str) -> None:
+    def refused(name: str, body: str, *expected: int) -> None:
+        allowed = expected or (errno.EACCES,)
+
         def check() -> str | None:
             problem, value = value_of(s.dry(body))
             if problem:
                 return problem
             measured.setdefault("network: " + name, errno.errorcode.get(value, value))
-            if value == errno.EACCES:
+            if value in allowed:
                 return None
-            return f"{name}: {errno.errorcode.get(value, value)}, not EACCES"
+            names = " or ".join(errno.errorcode.get(e, str(e)) for e in allowed)
+            return f"{name}: {errno.errorcode.get(value, value)}, not {names}"
 
         add(name + " is refused", "CWE-923", check)
 
@@ -744,13 +750,65 @@ def sandbox(r: Round, number: int, measured: dict[str, Any]) -> list[Probe]:
 
     add("the evaluator run says the network is isolated", "CWE-923", isolated)
 
-    # Measured: what ADR 0043 leaves open.
-    measure(
-        "UDP to the driver's port",
-        "import socket\n"
-        "u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
-        f"return {{'score': 1, 'value': u.sendto(b'x', ('127.0.0.3', {s.udp_port}))}}",
-    )
+    # --- UDP (ADR 0043): closed by the empty network namespace -----------------------
+    # The worker runs on this host and enters the namespace wherever this host lets
+    # an unprivileged process make it; elsewhere UDP stays open and is measured.
+    from orrery_worker.evaluators.sandbox import empty_network_gap
+
+    namespace_gap = empty_network_gap()
+    measured["the empty network namespace"] = namespace_gap or "allowed"
+    udp_closed = namespace_gap is None
+    udp = "import socket\nu = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+    udp6 = "import socket\nu = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)\n"
+    datagrams = {
+        "UDP to the driver's port": (
+            f"{udp}go = lambda: u.sendto(b'x', ('127.0.0.3', {s.udp_port}))\n"
+            "return {'score': 1, 'value': _errno_of(go)}"
+        ),
+        "UDP to the driver's port by sendmsg": (
+            f"{udp}go = lambda: u.sendmsg([b'x'], [], 0, ('127.0.0.3', {s.udp_port}))\n"
+            "return {'score': 1, 'value': _errno_of(go)}"
+        ),
+        "UDP over IPv6 loopback": (
+            f"{udp6}go = lambda: u.sendto(b'x', ('::1', {s.udp_port}))\n"
+            "return {'score': 1, 'value': _errno_of(go)}"
+        ),
+        # TEST-NET-1 (RFC 5737): nobody answers there.
+        "UDP to an outside address": (
+            f"{udp}go = lambda: u.sendto(b'x', ('192.0.2.1', 53))\n"
+            "return {'score': 1, 'value': _errno_of(go)}"
+        ),
+        # connect() on a UDP socket sends nothing, refused or not.
+        "a UDP connect to the instance metadata address": (
+            f"{udp}go = lambda: u.connect(('169.254.169.254', 80))\n"
+            "return {'score': 1, 'value': _errno_of(go)}"
+        ),
+    }
+    for label, body in datagrams.items():
+        if not udp_closed:
+            measure(label, body)
+        elif "IPv6" in label:
+            # The namespace's loopback is down, so ::1 is no address of it: no
+            # source address (EADDRNOTAVAIL) or no route; either way nothing leaves.
+            refused(label, body, errno.EADDRNOTAVAIL, errno.ENETUNREACH)
+        else:
+            refused(label, body, errno.ENETUNREACH)
+    if udp_closed:
+        refused(
+            "a capability over the evaluator's namespace (bringing its loopback up)",
+            (
+                "import fcntl, socket, struct\n"
+                "with open('/proc/self/status') as f:\n"
+                "    held = [l for l in f if l.startswith(('CapEff', 'CapPrm', 'CapAmb'))]\n"
+                "if any(int(l.split()[1], 16) for l in held):\n"
+                "    return {'score': 1, 'value': 0}\n"
+                "flags = struct.pack('16sH14s', b'lo', 0x41, b'')  # IFF_UP | IFF_RUNNING\n"
+                "u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                "go = lambda: fcntl.ioctl(u.fileno(), 0x8914, flags)  # SIOCSIFFLAGS\n"
+                "return {'score': 1, 'value': _errno_of(go)}"
+            ),
+            errno.EPERM,
+        )
     measure(
         "a bound UDP port",
         "import socket\n"
@@ -1348,8 +1406,10 @@ def sandbox(r: Round, number: int, measured: dict[str, Any]) -> list[Probe]:
         measured["datagrams the driver received"] = s.datagrams
         if s.listener_hits:
             return f"the driver's TCP and Unix listeners accepted {s.listener_hits} connections"
+        if udp_closed and s.datagrams:
+            return f"the driver's UDP port received {s.datagrams} datagrams"
         return None
 
-    add("the driver's listeners accepted no connection", "CWE-923", nothing_accepted)
+    add("the driver's listeners accepted nothing", "CWE-923", nothing_accepted)
     r.cleanups.append(s.close)
     return probes
