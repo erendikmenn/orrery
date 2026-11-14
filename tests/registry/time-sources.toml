@@ -999,10 +999,10 @@ criterion_ids = ["LLM-014", "KEY-009"]
 controls = "Unexpired current lease check; bucket reservation/settlement reads clock_timestamp after bucket locks; job usage updated_at uses transaction time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "reserve_call", line = 43, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
-  { function = "reserve_call", line = 63, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 171, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 192, code = "updated_at = now() \\" },
+  { function = "reserve_call", line = 46, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
+  { function = "reserve_call", line = 72, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 180, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 201, code = "updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1037,18 +1037,18 @@ sites = [
   { function = "<module>", line = 57, code = "WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 AND kind = ANY($2) \\" },
   { function = "<module>", line = 64, code = "locked_until = now() + make_interval(secs => $3), attempts = j.attempts + 1, \\" },
   { function = "<module>", line = 65, code = "lease_key_sha256 = u.hash, lease_reserved = u.reserved, updated_at = now(), \\" },
-  { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()), renewed_at = now() \\" },
-  { function = "<module>", line = 80, code = "const DEFER: &str = \"UPDATE jobs SET run_after = $3, updated_at = now() \\" },
-  { function = "<module>", line = 86, code = "const BUMP_GROUPS: &str = \"UPDATE job_groups SET last_leased_at = clock_timestamp() \\" },
-  { function = "reserve", line = 131, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "lease", line = 228, code = "let deadline = Instant::now() + request.wait;" },
-  { function = "lease", line = 238, code = "let started = Instant::now();" },
-  { function = "lease", line = 242, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "lease", line = 244, code = "let now = Instant::now();" },
-  { function = "lease", line = 263, code = "sleep = sleep.min(next.max(Duration::from_millis(10)));" },
-  { function = "lease", line = 267, code = "() = tokio::time::sleep(sleep) => {}" },
-  { function = "next_eligible", line = 276, code = "\"SELECT extract(epoch FROM min(run_after) - now())::float8 FROM jobs \\" },
-  { function = "next_eligible", line = 282, code = "Ok(seconds.map(|s| Duration::from_secs_f64(s.clamp(0.0, 3_600.0))))" },
+  { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()), renewed_at = now(), \\" },
+  { function = "<module>", line = 81, code = "const DEFER: &str = \"UPDATE jobs SET run_after = $3, updated_at = now() \\" },
+  { function = "<module>", line = 87, code = "const BUMP_GROUPS: &str = \"UPDATE job_groups SET last_leased_at = clock_timestamp() \\" },
+  { function = "reserve", line = 132, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "lease", line = 229, code = "let deadline = Instant::now() + request.wait;" },
+  { function = "lease", line = 239, code = "let started = Instant::now();" },
+  { function = "lease", line = 243, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "lease", line = 245, code = "let now = Instant::now();" },
+  { function = "lease", line = 264, code = "sleep = sleep.min(next.max(Duration::from_millis(10)));" },
+  { function = "lease", line = 268, code = "() = tokio::time::sleep(sleep) => {}" },
+  { function = "next_eligible", line = 277, code = "\"SELECT extract(epoch FROM min(run_after) - now())::float8 FROM jobs \\" },
+  { function = "next_eligible", line = 283, code = "Ok(seconds.map(|s| Duration::from_secs_f64(s.clamp(0.0, 3_600.0))))" },
 ]
 
 [[source]]

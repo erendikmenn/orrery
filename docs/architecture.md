@@ -1526,7 +1526,8 @@ allows, [ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)),
 `priority`, `fairness_key` (references `job_groups`), `rate_limit_keys`,
 `estimated_units`, `attempts`, `max_attempts`, `run_after`, `locked_by`,
 `locked_until`, `lease_key_sha256` (the current lease's job key),
-`lease_reserved`, `idempotency_key` (unique per workspace), `last_error`,
+`lease_reserved` and `lease_call_open` (a call of the lease uses its
+reservation), `idempotency_key` (unique per workspace), `last_error`,
 `result`, the usage of its LLM calls (`prompt_tokens`,
 `completion_tokens`, `llm_calls`), `rule_id`, `experiment_id`, timestamps.
 
@@ -1613,7 +1614,9 @@ back in the same transaction. The first call's reservation stays the
 lease's (`lease_reserved`) until that call settles, so a proxy that dies
 between the provider's answer and the settlement (chaos C-OR-02) loses
 only the correction: the lease's end returns the reservation, and a
-settlement that arrives after it debits what the call used.
+settlement that arrives after it debits what the call used. Only one call
+at a time uses it (`lease_call_open`, migration 0040): a call made while
+the first is still open reserves again, as a later call does.
 
 **Waiting:** the lease long-polls (up to 20 s). A trigger on `jobs`
 notifies `orrery_jobs` with the job's kind whenever a job becomes

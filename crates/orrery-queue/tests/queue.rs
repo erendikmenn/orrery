@@ -554,10 +554,11 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
         .unwrap();
     assert_eq!(access.grants.llm.as_ref().unwrap().model, "m");
 
-    // The first call uses the reservation: nothing more is taken.
+    // The first call uses the reservation: nothing more is taken, and it
+    // stays the lease's until the call settles.
     let first = q.begin_call(&access).await.unwrap();
     assert_eq!(first.tokens, 400);
-    assert!(!q.holds_reservation(leased.job.id).await);
+    assert!(q.holds_reservation(leased.job.id).await);
     near(level(tokens.clone()).await, 600.0, 60.0);
     // It used 30 tokens: 370 come back.
     q.finish_call(
@@ -569,6 +570,7 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
     )
     .await
     .unwrap();
+    assert!(!q.holds_reservation(leased.job.id).await);
     near(level(tokens.clone()).await, 970.0, 30.0);
     // A second call reserves anew; one that never reached the provider
     // gives everything back (the token bucket is full again after it).

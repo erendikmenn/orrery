@@ -14,6 +14,8 @@
 //! correction is lost but the lease's end returns the reservation, as for a
 //! lease that made no call. A settlement that comes after the lease ended
 //! (the reservation already returned) debits what the call used instead.
+//! Only one call at a time uses it (`lease_call_open`): a call made while
+//! the first is still open reserves anew, as a later call does.
 
 use orrery_core::job::RateUnit;
 use orrery_core::metrics::metrics;
@@ -29,6 +31,7 @@ use crate::model::{CallReservation, CallUsage, JobAccess};
 struct CallRow {
     current: bool,
     lease_reserved: bool,
+    lease_call_open: bool,
     rate_limit_keys: Vec<String>,
     estimated_units: i32,
 }
@@ -41,7 +44,7 @@ async fn reserve_call(
 ) -> Result<CallReservation, QueueError> {
     let row: Option<CallRow> = sqlx::query_as(
         "SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \
-             lease_reserved, rate_limit_keys, estimated_units \
+             lease_reserved, lease_call_open, rate_limit_keys, estimated_units \
          FROM jobs WHERE id = $1 FOR UPDATE",
     )
     .bind(access.job_id.as_uuid())
@@ -53,10 +56,16 @@ async fn reserve_call(
         return Err(QueueError::LeaseLost);
     }
     let units = u32::try_from(row.estimated_units).unwrap_or(0);
-    let lease = row.lease_reserved.then_some(access.attempt);
-    if row.lease_reserved {
+    let own = row.lease_reserved && !row.lease_call_open;
+    let lease = own.then_some(access.attempt);
+    if own {
         // The lease's own reservation: it stays the lease's until the call
-        // settles (finish_call), so a lease that ends first returns it.
+        // settles (finish_call), so a lease that ends first returns it. No
+        // other call uses it meanwhile.
+        sqlx::query("UPDATE jobs SET lease_call_open = true WHERE id = $1")
+            .bind(access.job_id.as_uuid())
+            .execute(&mut *conn)
+            .await?;
     } else if !row.rate_limit_keys.is_empty() {
         let mut locked = buckets::lock(&mut *conn, &row.rate_limit_keys).await?;
         if !locked.is_empty() {

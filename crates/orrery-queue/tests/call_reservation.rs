@@ -7,7 +7,8 @@ use orrery_core::ids::CredentialId;
 use orrery_core::job::{JobKind, RateLimit};
 use orrery_meta::testing::TestDatabase;
 use orrery_queue::{
-    CallUsage, Fence, Holder, JobQueue, LeaseRequest, LeasedJob, NewJob, QueueConfig, Requeue,
+    CallUsage, Fence, Holder, JobQueue, LeaseRequest, LeasedJob, NewJob, QueueConfig, QueueError,
+    Requeue,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -116,5 +117,45 @@ async fn a_settled_call_takes_the_reservation_from_the_lease() {
     q.complete(&fence, &json!({})).await.unwrap();
     let level = q.bucket_level(&key).await.unwrap();
     assert!(near(level, 4.0), "nothing returned twice: {level}");
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_call_made_while_the_first_is_open_reserves_anew() {
+    let (db, q, leased, fence, key) = setup().await;
+    let access = q
+        .job_access(&leased.key, Some("token"))
+        .await
+        .unwrap()
+        .unwrap();
+    let first = q.begin_call(&access).await.unwrap();
+    // The first call has the lease's reservation and is not settled yet:
+    // a second call must not use the same reservation.
+    let second = q.begin_call(&access).await.unwrap();
+    let level = q.bucket_level(&key).await.unwrap();
+    assert!(near(level, 0.0), "the second call reserved three: {level}");
+    // Without room, a third call is refused while both are open.
+    assert!(matches!(
+        q.begin_call(&access).await,
+        Err(QueueError::RateLimited { .. })
+    ));
+    for call in [&second, &first] {
+        q.finish_call(
+            call,
+            CallUsage::Reported {
+                prompt_tokens: 1,
+                completion_tokens: 1,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let level = q.bucket_level(&key).await.unwrap();
+    assert!(near(level, 2.0), "two tokens each: {level}");
+    assert!(!q.holds_reservation(leased.job.id).await);
+    q.complete(&fence, &json!({})).await.unwrap();
+    let level = q.bucket_level(&key).await.unwrap();
+    assert!(near(level, 2.0), "nothing returned twice: {level}");
     db.drop().await;
 }
