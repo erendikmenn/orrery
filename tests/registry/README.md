@@ -184,16 +184,19 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,853** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,192 pytest (including 2,563 in
+[existing-tests/](existing-tests/) records **8,856** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,195 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,941 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,944 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
 always reports the current inventory.
+The secret scanner's UI display fixture classification adds three unmapped tooling
+cases. The pinned CLI checks the exact fixture and neighboring values and paths in
+the working tree and deleted history; no whole file, commit or rule is excluded.
 The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
