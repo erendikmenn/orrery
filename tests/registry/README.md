@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,849** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,188 pytest (including 2,559 in
+[existing-tests/](existing-tests/) records **8,853** runner-discovered cases in
+the root test suites: 1,630 Rust, 5,192 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,937 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,941 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -419,6 +419,10 @@ reads original and altered-envelope variants in separate empty ClickHouse
 targets with the same metadata/blob context. Their archived event clocks
 stay unchanged; removed and retained identity keys are checked directly.
 No criterion mapping or discovered test identity is added.
+The OFF-010 strace observer recognizes rename/link and their at variants
+on Linux ABIs. Its five raw-call ordering controls replace one unmapped
+case, a net four unmapped cases; native durability assertions retain
+their scope and do not claim a power-cut test.
 The red-team lane (`scripts/security.sh redteam`, `python/security/redteam`) is a
 driver, not a runner-discovered suite: its modules hold no `test_*` cases, and its
 rounds' evidence lives outside the repository. Its review adds three unmapped cases in
