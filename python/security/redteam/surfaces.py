@@ -1956,16 +1956,15 @@ def worker_token(r: Round, token: str) -> list[Probe]:
         probes.append(Probe("worker-token", f"heartbeat job {bad!r}", check_4, "CWE-20"))
 
     def revoked_midlease() -> str | None:
-        temp = r.worker_token("rt-temp")
+        name = f"rt-temp-{uid()}"
+        temp = r.worker_token(name)
         k = r.job(a1, {})
         held = r.lease(temp, k, worker_id="rt-temp")
         listed = r.stack.admin("list-worker-tokens")
-        ident = None
-        for item in listed.get("tokens", listed if isinstance(listed, list) else []):
-            if item.get("name") == "rt-temp":
-                ident = item["id"]
-        if ident is None:
-            return None
+        matches = [item for item in listed.get("items", []) if item.get("name") == name]
+        if len(matches) != 1:
+            raise RuntimeError("new worker token missing or ambiguous in CLI listing")
+        ident = matches[0]["id"]
         r.stack.admin("revoke-worker-token", "--id", ident)
         time.sleep(1)
         answer = r.send(
