@@ -13,6 +13,6 @@ package = false
 test = [
   "pydantic-ai-slim[openai]==2.66.0",
   "langsmith==0.14.13",
-  "opentelemetry-sdk==1.45.1",
-  "opentelemetry-exporter-otlp-proto-http==1.45.1",
+  "opentelemetry-sdk==1.45.2",
+  "opentelemetry-exporter-otlp-proto-http==1.45.2",
 ]

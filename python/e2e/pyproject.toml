@@ -9,11 +9,11 @@ dependencies = [
     # docs/contracts/langsmith-compat.md). Exact pins: an upgrade is a
     # deliberate change that must pass the end-to-end tests.
     "langsmith==0.14.13",
-    "opentelemetry-sdk==1.45.1",
-    "opentelemetry-exporter-otlp-proto-http==1.45.1",
-    "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "opentelemetry-exporter-otlp-proto-grpc==1.45.2",
     # OTLP/JSON over HTTP (the OpenTelemetry JSON exporter, still beta).
-    "opentelemetry-exporter-otlp-json-http==0.66b1",
+    "opentelemetry-exporter-otlp-json-http==0.66b2",
     # The OpenTelemetry OpenAI instrumentation (GenAI semantic
     # conventions), traced into orrery over OTLP. 2.4b0 needs the
     # opentelemetry-util-genai of its release (0.4b0); later util-genai
