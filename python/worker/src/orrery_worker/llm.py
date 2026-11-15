@@ -113,7 +113,7 @@ def _code(response: httpx.Response) -> str:
 
 
 def _provider_status(response: httpx.Response) -> int | None:
-    """The provider's status a 422 names, when the provider refused."""
+    """The upstream status the proxy names when the provider answered."""
     try:
         details = response.json()["error"]["details"]
         status = details.get("provider_status")
@@ -170,7 +170,9 @@ class ProxyProvider:
         if status == 200:
             return self._result(response)
         message = f"the LLM proxy answered {status} ({_code(response)})"
-        if status == 503:
+        # A local bucket can refuse a call before a provider is contacted.
+        # Upstream refusals carry provider_status and still consume attempts.
+        if status == 503 or (status == 429 and _provider_status(response) is None):
             raise OrreryUnavailableError(message, _retry_after(response))
         if status in (429, 502, 504):
             raise RetryableError(message, _retry_after(response))
