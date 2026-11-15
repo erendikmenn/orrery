@@ -362,10 +362,10 @@ impl ClickHouseStorage {
     /// `max_threads` default, cgroup limits included) across the heavy
     /// reads of this process, giving up the turns the half cannot cover and
     /// keeping at least one. Returns the threads of a heavy read. The
-    /// server calls it as it starts, again until it succeeds; a read never
-    /// waits for it.
+    /// server calls it as it starts, again until it succeeds. It waits for
+    /// excess turns already in use before publishing its result; reads use
+    /// their ordinary permit queue and deadline without awaiting sizing.
     pub async fn size_heavy_reads(&self) -> Result<u64, StorageError> {
-        let wanted = self.config.reads.heavy_concurrency.max(1);
         if self.config.reads.heavy_threads > 0 {
             return Ok(self.config.reads.heavy_threads);
         }
@@ -378,18 +378,38 @@ impl ClickHouseStorage {
                     .fetch_one()
                     .await
                     .map_err(|e| classify(&e))?;
-                let (turns, threads) = heavy_share(cores, wanted);
-                self.heavy.forget_permits(wanted - turns);
-                tracing::info!(
-                    cores,
-                    turns,
-                    threads,
-                    "heavy reads sized to the ClickHouse server"
-                );
-                Ok::<u64, StorageError>(threads)
+                self.finish_heavy_sizing(cores).await
             })
             .await?;
         Ok(*sized)
+    }
+
+    /// Completes sizing before the cached thread count is published.
+    async fn finish_heavy_sizing(&self, cores: u64) -> Result<u64, StorageError> {
+        let wanted = self.config.reads.heavy_concurrency.max(1);
+        let (turns, threads) = heavy_share(cores, wanted);
+        let excess = u32::try_from(wanted - turns).map_err(|_| {
+            StorageError::Invalid(orrery_core::error::ValidationError::new(
+                "heavy_concurrency",
+                "too many excess turns to retire",
+            ))
+        })?;
+        if excess > 0 {
+            // Reserve the entire reduction, including turns still in use.
+            // Cancellation while waiting returns every reserved permit.
+            Arc::clone(&self.heavy)
+                .acquire_many_owned(excess)
+                .await
+                .map_err(|_| StorageError::ShuttingDown)?
+                .forget();
+        }
+        tracing::info!(
+            cores,
+            turns,
+            threads,
+            "heavy reads sized to the ClickHouse server"
+        );
+        Ok(threads)
     }
 
     /// Ends when the store stops answering during an aggregate: its deadline
@@ -1234,6 +1254,84 @@ fn exception_code(message: &str) -> (Option<u32>, Option<&str>) {
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt as _;
+
+    #[tokio::test]
+    async fn heavy_sizing_waits_for_every_excess_held_turn_before_publishing() {
+        use std::future::Future as _;
+
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+
+        let storage = ClickHouseStorage::new(ClickHouseConfig::local()).unwrap();
+        let first = storage.hold_heavy_turn().await.unwrap();
+        let second = storage.hold_heavy_turn().await.unwrap();
+        let third = storage.hold_heavy_turn().await.unwrap();
+        let last = storage.hold_heavy_turn().await.unwrap();
+        let mut sizing = Box::pin(
+            storage
+                .heavy_sized
+                .get_or_try_init(|| storage.finish_heavy_sizing(2)),
+        );
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        assert!(storage.heavy_sized.get().is_none());
+        drop(first);
+        drop(second);
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        assert!(storage.heavy_sized.get().is_none());
+        drop(third);
+        let std::task::Poll::Ready(result) = sizing.as_mut().poll(&mut context) else {
+            panic!("returned excess permits must complete sizing");
+        };
+        assert_eq!(*result.unwrap(), 1);
+        drop(sizing);
+        assert_eq!(storage.heavy_sized.get(), Some(&1));
+        assert_eq!(storage.heavy.available_permits(), 0);
+        drop(last);
+        assert_eq!(storage.heavy.available_permits(), 1);
+        let cached = storage
+            .heavy_sized
+            .get_or_try_init(|| async { Err::<u64, StorageError>(StorageError::ShuttingDown) })
+            .await
+            .unwrap();
+        assert_eq!(*cached, 1);
+        assert_eq!(storage.heavy.available_permits(), 1);
+        storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_heavy_sizing_restores_reservations_and_can_retry() {
+        use std::future::Future as _;
+
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+
+        let storage = ClickHouseStorage::new(ClickHouseConfig::local()).unwrap();
+        let first = storage.hold_heavy_turn().await.unwrap();
+        let second = storage.hold_heavy_turn().await.unwrap();
+        let third = storage.hold_heavy_turn().await.unwrap();
+        let mut sizing = Box::pin(
+            storage
+                .heavy_sized
+                .get_or_try_init(|| storage.finish_heavy_sizing(4)),
+        );
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        assert_eq!(storage.heavy.available_permits(), 0);
+        drop(sizing);
+        assert_eq!(storage.heavy.available_permits(), 1);
+        assert!(storage.heavy_sized.get().is_none());
+        drop(first);
+        drop(second);
+        drop(third);
+        assert_eq!(storage.heavy.available_permits(), 4);
+        let threads = storage
+            .heavy_sized
+            .get_or_try_init(|| storage.finish_heavy_sizing(4))
+            .await
+            .unwrap();
+        assert_eq!(*threads, 1);
+        assert_eq!(storage.heavy.available_permits(), 2);
+        assert_eq!(storage.size_heavy_reads().await.unwrap(), 1);
+        assert_eq!(storage.heavy.available_permits(), 2);
+        storage.shutdown().await;
+    }
 
     #[test]
     fn heavy_reads_take_half_the_servers_cores() {

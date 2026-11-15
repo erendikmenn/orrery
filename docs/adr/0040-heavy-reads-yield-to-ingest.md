@@ -44,6 +44,10 @@ which do not wait for `Retry-After`, open some 1,000 connections a second:
    the half cannot cover them, never fewer than one. On two cores that is one
    read of one thread; on 32, four reads of four. A read never waits for the
    sizing; until it ran, reads take the server's threads.
+   Sizing reserves the entire reduction in turns, waiting for turns already
+   in use to return, before retiring them and publishing the cached thread
+   count. Cancelling a pending sizing attempt releases its reservations and
+   leaves the cache uninitialized, so a retry cannot retire turns twice.
 2. **Heavy reads yield to everything else.** With
    `ORRERY_CLICKHOUSE_HEAVY_READ_PRIORITY` above 1 (default 8), every query of
    the process, inserts included, carries ClickHouse `priority = 1`, and a

@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,728** runner-discovered cases in
-the root test suites: 1,645 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,730** runner-discovered cases in
+the root test suites: 1,647 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1924 UI tests. The
-body review maps 3,907 tests and retains 4,821 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,823 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -491,3 +491,8 @@ pre-limit eligibility; whole-trace receive positions; sampled-out continuation;
 equal logical positions; cancelled and competing cursor commits; and the queue
 limit with two streams at the largest valid page size. Existing mappings stay
 unchanged; these cases do not imply general identity-conflict correctness.
+
+The Store sizing review adds two unmapped unit regressions using the actual
+semaphore and sizing cache: publishing waits for every held excess turn, and
+cancelling a pending reservation restores capacity before a retry. They use
+manual future polling without clocks, network calls or database mocks.
