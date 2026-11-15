@@ -13,6 +13,8 @@ import httpx
 import pytest
 from fake_orrery import JOB_KEY
 
+from orrery_worker.evaluators import sandbox
+from orrery_worker.evaluators.sandbox import SandboxPolicy
 from orrery_worker.jobs import FatalError, LeasedJob, RetryableError
 from orrery_worker.kinds.evaluate_run import evaluate_run
 from orrery_worker.llm import ChatResult, CredentialUnusableError, Usage
@@ -314,3 +316,47 @@ async def test_rule_and_runner_evaluations_keep_distinct_provenance() -> None:
     assert "rule_id" not in first_runner["extra"]
     assert first_runner["extra"]["experiment_id"] == "experiment"
     assert first_rule["extra"]["experiment_id"] == "experiment"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        pytest.param(
+            SandboxPolicy(isolate_network=True),
+            marks=pytest.mark.skipif(
+                sandbox.network_gap() is not None,
+                reason="this kernel cannot isolate the network (Landlock ABI 4)",
+            ),
+        ),
+        SandboxPolicy(isolate_network=False),
+        SandboxPolicy(isolate_network=False, refusal="no Landlock here; set the setting"),
+    ],
+    ids=["network-isolated", "weak", "refused"],
+)
+async def test_a_code_evaluator_says_how_its_sandbox_ran_and_why_it_was_refused(
+    monkeypatch: pytest.MonkeyPatch, policy: SandboxPolicy
+) -> None:
+    # ADR 0043: the evaluator run's metadata names the sandbox state, and a
+    # worker whose kernel cannot isolate the network refuses the code
+    # evaluator with an error preview that says why (the dry run's answer).
+    monkeypatch.setattr(sandbox, "_configured", policy)
+    definition = {
+        "name": "draft",
+        "kind": "code",
+        "config_json": json.dumps(
+            {"source": "def evaluate(run, example):\n    return {'score': 1}\n"}
+        ),
+        "feedback_keys": ["k"],
+    }
+    orrery = Orrery()
+    result = await run(orrery, LLM(""), leased(evaluator={"definition": definition}, dry_run=True))
+    [batch] = orrery.batches
+    root = batch["post"][0]
+    assert root["extra"]["metadata"]["orrery_code_sandbox"] == policy.state
+    [preview] = result["feedback"]
+    if policy.refusal is None:
+        assert preview["is_error"] is False
+        assert preview["score"] == 1
+    else:
+        assert preview["is_error"] is True
+        assert preview["comment"] == policy.refusal

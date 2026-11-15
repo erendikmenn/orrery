@@ -21,7 +21,9 @@ trap cleanup EXIT
 if command -v caffeinate >/dev/null; then caffeinate -i -w $$ & awake_pid=$!; fi
 docker compose -p orrery-w6 -f deploy/docker-compose.yml up -d --wait
 cargo build --locked -p orrery-server
+# Where the kernel cannot isolate a code evaluator's network, the weaker sandbox (ADR 0043).
 ORRERY_WORKER_COMMAND='exec uv run --directory python --locked --quiet orrery-worker' \
+  ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX=true \
   target/debug/orrery --role all --listen "127.0.0.1:$ORRERY_E2E_PORT" --otlp-grpc-listen "127.0.0.1:$ORRERY_E2E_GRPC_PORT" > target/lab/server.log 2>&1 &
 server_pid=$!
 export ORRERY_E2E_ENDPOINT="http://127.0.0.1:$ORRERY_E2E_PORT"

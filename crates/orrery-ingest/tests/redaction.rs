@@ -16,7 +16,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use bytes::Bytes;
 use orrery_core::redaction::RedactionPolicy;
@@ -27,7 +27,9 @@ use orrery_ingest::otlp::proto::{
     ResourceSpans, ScopeSpans,
 };
 use orrery_ingest::testing::otlp::{attributes, encode, span, span_id, trace, trace_id};
-use orrery_ingest::{IngestError, OtlpRequest, OtlpTransport};
+use orrery_ingest::{Ingest, IngestConfig, IngestError, IngestStores, OtlpRequest, OtlpTransport};
+use orrery_storage::Storage as _;
+use orrery_storage::testing::TestClickHouse;
 use serde_json::{Value, json};
 
 use crate::common::{Harness, chunked};
@@ -134,6 +136,38 @@ async fn run_attributes(h: &Harness, run: orrery_core::ids::RunId) -> Value {
     serde_json::from_str(detail.attributes.as_deref().expect("attributes")).unwrap()
 }
 
+/// Observe one envelope against empty trace tables, using the same real
+/// metadata and blobs. Replay preserves event time and seq, so competing
+/// redaction variants must not share a live row with the same version.
+async fn replayed_attributes(
+    h: &Harness,
+    record: orrery_blob::ArchiveRecord,
+    run: orrery_core::ids::RunId,
+) -> Value {
+    let target = TestClickHouse::create().await;
+    let ingest = Ingest::start(
+        IngestStores {
+            storage: Arc::new(target.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::clone(&h.archive),
+        },
+        IngestConfig::default(),
+    );
+    ingest.replay_record(record).await.unwrap();
+    let detail = target
+        .storage
+        .get_run(&h.scope, run, None)
+        .await
+        .unwrap()
+        .expect("the replayed run is stored");
+    let attributes =
+        serde_json::from_str(detail.attributes.as_deref().expect("attributes")).unwrap();
+    ingest.shutdown().await;
+    target.drop().await;
+    attributes
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn a_canary_is_stored_nowhere_but_the_archive() {
@@ -210,12 +244,16 @@ async fn replay_removes_exactly_what_the_envelope_lists() {
         )
         .await
         .unwrap();
-    h.ingest.replay_record(record).await.unwrap();
+    h.ingest.replay_record(record.clone()).await.unwrap();
     assert_eq!(run_attributes(&h, run).await, before);
-    h.ingest.replay_record(other).await.unwrap();
-    let replayed = run_attributes(&h, run).await;
+    // A fresh target also proves that the current policy is ignored; an
+    // existing row at the archived version cannot hide a wrong replay.
+    assert_eq!(replayed_attributes(&h, record, run).await, before);
+    let replayed = replayed_attributes(&h, other, run).await;
     assert_eq!(replayed["redacted"]["span"], json!(["user.id"]));
     assert_eq!(replayed["span"]["user.email"], CANARY);
+    assert_eq!(replayed["span"]["user.account_id"], "acct-1");
+    assert!(replayed["span"].get("user.id").is_none());
     h.drop().await;
 }
 

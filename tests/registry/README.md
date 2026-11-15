@@ -189,16 +189,19 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,743** runner-discovered cases in
-the root test suites: 1,655 Rust, 5,056 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,889** runner-discovered cases in
+the root test suites: 1,655 Rust, 5,202 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
-body review maps 3,907 tests and retains 4,836 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 4,977 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
 always reports the current inventory.
+The secret scanner's UI display fixture classification adds three unmapped tooling
+cases. The pinned CLI checks the exact fixture and neighboring values and paths in
+the working tree and deleted history; no whole file, commit or rule is excluded.
 The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
@@ -437,8 +440,63 @@ two unmapped Rust cases against real stores: with one lock connection every feed
 path answers, and sixteen concurrent creates over two lock connections all succeed.
 Its eleventh failpoint adds one unmapped Rust unit case: the eleven points of RB H5 have
 distinct names, each armed by its own name only.
-Existing assertion bodies in changed files were compared with the original
-revision and remain unchanged.
+The network isolation of code evaluators (decision K8, ADR 0043) adds 38 pytest
+cases: 34 in `python/worker`'s `test_sandbox_network.py` (16 ways out of the network,
+each refused with EACCES; what stays open; the weaker sandbox; a child that cannot
+isolate the network runs nothing, mapped to WRK-024; refusal, policy, start-up probe
+and log; the setting, mapped to WRK-025), three in `test_evaluate_run.py` (the sandbox
+state in the evaluator run's metadata and a refusal as an error preview, mapped to
+EVL-012 and EVL-013) and one end-to-end case against the supervised worker; the rest
+are unmapped, since no criterion covers network isolation. Its review adds one
+unmapped case: under a simulated kernel without the isolation, the sandbox's other
+tests run the weaker sandbox and pass. The empty network namespace that closes UDP
+replaces the case of UDP staying open with thirteen unmapped cases: UDP refused in the
+namespace, no capability held in it, UDP open where the host refuses it, a child that
+cannot enter it, the policy (six), the start-up probe and its log (two); the end-to-end
+case checks UDP too. One more unmapped case bounds a fork burst inside the namespace
+whatever its user's other processes do.
+The independent socketpair review adds 35 unmapped cases: 24 external Unix
+datagram routes (CWE-653; including Linux's raw-socket alias, flags and protocol variants,
+with and without the empty network namespace), eight connected stream/seqpacket
+compatibility controls, a duplex multiprocessing pipe, and two refused socket
+families. Existing network-isolation assertions retain their scope.
+The PRV-004 replay-redaction oracle retains in-place idempotence and also
+reads original and altered-envelope variants in separate empty ClickHouse
+targets with the same metadata/blob context. Their archived event clocks
+stay unchanged; removed and retained identity keys are checked directly.
+No criterion mapping or discovered test identity is added.
+The OFF-010 strace observer recognizes rename/link and their at variants
+on Linux ABIs. Its five raw-call ordering controls replace one unmapped
+case, a net four unmapped cases; native durability assertions retain
+their scope and do not claim a power-cut test.
+The red-team lane (`scripts/security.sh redteam`, `python/security/redteam`) is a
+driver, not a runner-discovered suite: its modules hold no `test_*` cases, and its
+rounds' evidence lives outside the repository. Its review adds three unmapped cases in
+`python/security/test_redteam_rounds.py`: only a round whose selected surfaces all
+completed is dry, so a crashed round's `summary.json` never reads as a pass.
+Four more unmapped cases guard its worker-token revocation probe: read the
+CLI's `items` envelope, identify and revoke the newly created token, check
+its heartbeat, and fail setup when that token is missing or ambiguous.
+Its OTLP storage-oracle review adds 23 unmapped cases: HTTP JSON and gRPC
+read back the emitted span's mapped run id in every fixture workspace and
+the local default; the gzip and accepted-gRPC positive controls require
+their stored runs, and unavailable observations cannot prove absence.
+Seven more unmapped cases require the price-isolation owner's expected USD 2
+positive control, including its bounded cache refresh, missing/wrong/unavailable
+prices and the two victim workspaces.
+The complete-round log review adds seven unmapped cases: initialization,
+between-scan and shutdown errors, failed cleanup/observation/evidence copying,
+and a server lost after the last surface all prevent a dry verdict.
+Six listener-lifecycle cases are also unmapped: synchronous bind failures,
+working provider/canary controls and released ports, a failed canary observer,
+and incomplete summaries on listener startup or finalization failure. These
+unit controls use separate ephemeral ports on standard loopback; the real
+round retains its distinct, disallowed canary host.
+The namespace diagnostic review replaces one host-specific errno assertion
+with two controlled EINVAL/EPERM cases and adds a real-kernel refusal check,
+a net two unmapped cases. The real child still must fail closed before its
+source runs and report the refusal observed in a fresh interpreter.
+Existing criterion mappings retain their scope.
 The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record
