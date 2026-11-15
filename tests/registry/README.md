@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,915** runner-discovered cases in
-the root test suites: 1,659 Rust, 5,224 pytest (including 2,563 in
+[existing-tests/](existing-tests/) records **8,916** runner-discovered cases in
+the root test suites: 1,659 Rust, 5,225 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
-body review maps 3,912 tests and retains 5,003 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 5,004 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -209,6 +209,8 @@ authenticated token metadata, signed SDK integrity and withholding corrupt bytes
 across empty transport frames. Existing payload-size corruption and maximum-token
 controls are strengthened. A separate registry tooling control recognizes Python
 3.12 generic clock functions while preserving missing-name and stale-line guards.
+One unmapped campaign-tooling boundary case checks the child build settings,
+provider credential exclusion and exact preservation of allocated ports/project.
 The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
