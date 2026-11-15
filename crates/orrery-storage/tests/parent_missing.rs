@@ -400,3 +400,90 @@ async fn a_losing_root_never_hides_a_selected_missing_parent_in_the_range() {
         "a losing root suppressed selected missing-parent listings: {violations:?}"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_sparse_end_discovers_its_trace_after_the_parented_start_window() {
+    let db = TestDb::new().await;
+    db.raw
+        .query("SYSTEM STOP MERGES runs")
+        .execute()
+        .await
+        .unwrap();
+    let scope = scope();
+    let id = RunId::new_v7();
+    let trace = TraceId::new_v7();
+    let old = at(0);
+    let latest = at(10);
+    let identity = identity(scope, trace, id, old);
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            vec![event(
+                identity,
+                EventKind::Start,
+                1,
+                old,
+                RunFields {
+                    parent_run_id: Some(RunId::new_v7()),
+                    ..RunFields::default()
+                },
+            )],
+        ))
+        .await
+        .unwrap();
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            vec![event(
+                identity,
+                EventKind::End,
+                2,
+                latest,
+                RunFields {
+                    end_time: Some(latest),
+                    ..RunFields::default()
+                },
+            )],
+        ))
+        .await
+        .unwrap();
+    let sparse: u64 = db
+        .raw
+        .query("SELECT count() FROM runs WHERE has_parent = 0 AND toUnixTimestamp64Micro(last_received_at) = ?")
+        .bind(latest.as_micros())
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(
+        sparse, 1,
+        "the end-only partial aggregate is still separate"
+    );
+    let mut query = ChangedRunsQuery::new(project(), old, 2);
+    query.until = Some(latest);
+    let rows = db.storage.settled_orphans(&scope, &query).await.unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "a sparse change must discover its whole trace"
+    );
+    assert_eq!(rows[0].run.id, id);
+    assert_eq!(rows[0].run.end_time, Some(latest));
+    assert!(rows[0].run.parent_missing);
+    assert!(!rows[0].run.is_root);
+    assert_eq!(rows[0].position.last_received_at, latest);
+    query.after = Some(rows[0].position);
+    assert!(
+        db.storage
+            .settled_orphans(&scope, &query)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.raw
+        .query("SYSTEM START MERGES runs")
+        .execute()
+        .await
+        .unwrap();
+    db.drop().await;
+}

@@ -172,6 +172,17 @@ impl TestClickHouse {
             .expect("the query log")
     }
 
+    /// Pauses or resumes background merges of this database's run aggregates.
+    pub async fn set_aggregate_merges(&self, enabled: bool) {
+        let action = if enabled { "START" } else { "STOP" };
+        crate::ch::admin_client(self.storage.config())
+            .with_database(&self.name)
+            .query(&format!("SYSTEM {action} MERGES runs"))
+            .execute()
+            .await
+            .expect("control test aggregate merges");
+    }
+
     /// Makes run-event inserts fail against this test database, or restores
     /// the same table with its materialized-view dependencies intact.
     pub async fn set_run_events_available(&self, available: bool) {

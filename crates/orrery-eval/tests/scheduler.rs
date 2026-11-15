@@ -2401,3 +2401,63 @@ async fn orphan_paging_caps_a_combined_maximum_page_before_the_atomic_enqueue_li
     assert_eq!(f.jobs(rule).await.len(), limit + 2);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_sparse_end_is_scheduled_after_the_cursor_passes_its_parented_start() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 1, 1.0).await;
+    f.ch.set_aggregate_merges(false).await;
+    let old = Timestamp::now().saturating_add_micros(1_000_000);
+    let latest = old.saturating_add_micros(10_000_000);
+    let id = RunId::new_v7();
+    let start = old.saturating_add_micros(-1_000_000);
+    f.write(vec![event(
+        f.scope,
+        f.project,
+        id,
+        start,
+        EventKind::Start,
+        old,
+        RunFields {
+            parent_run_id: Some(RunId::new_v7()),
+            ..RunFields::default()
+        },
+    )])
+    .await;
+    let clock = Arc::new(ControlledClock::new(old.saturating_add_micros(3_000_000)));
+    f.scheduler(quick())
+        .with_clock(clock.clone())
+        .tick()
+        .await
+        .unwrap();
+    assert!(f.jobs(rule).await.is_empty(), "the child has not ended");
+    assert_eq!(f.stored(rule).await.settle, RuleCursor::at(old));
+    f.write(vec![event(
+        f.scope,
+        f.project,
+        id,
+        start,
+        EventKind::End,
+        latest,
+        RunFields {
+            end_time: Some(latest),
+            ..RunFields::default()
+        },
+    )])
+    .await;
+    clock.set(latest.saturating_add_micros(3_000_000));
+    let restarted = f.scheduler(quick()).with_clock(clock.clone());
+    restarted.tick().await.unwrap();
+    assert_eq!(f.stored(rule).await.settle, RuleCursor::at(latest));
+    assert_eq!(f.evaluated(rule).await, HashSet::from([id]));
+    clock.set(latest.saturating_add_micros(4_000_000));
+    f.scheduler(quick()).with_clock(clock).tick().await.unwrap();
+    assert_eq!(
+        f.jobs(rule).await.len(),
+        1,
+        "no loss or duplicate after restart"
+    );
+    f.ch.set_aggregate_merges(true).await;
+    f.drop().await;
+}

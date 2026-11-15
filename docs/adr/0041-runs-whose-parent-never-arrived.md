@@ -56,7 +56,11 @@ missing parent as final at once.
    same exclusive lower and inclusive upper receive bounds. Missing-parent
    positions use the latest selected receive time of the whole trace, then the
    child's start time and run id in byte order; the child's summary retains its
-   own receive time. Eligibility is applied before limiting either stream.
+   own receive time. Candidate discovery includes every trace changed in the
+   receive window: a sparse end/update can omit its parent's field while its
+   earlier start is outside the window. Whole selected identities determine
+   parent membership and rootlessness, never the partial row's `has_parent`.
+   Eligibility is applied before limiting either stream.
    Only their common completed prefix moves the existing cursor. If their
    combined prefix exceeds the queue's 10,000-job transaction limit, it stops
    at that limit's last concrete position. A concrete position at the upper

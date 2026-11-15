@@ -552,7 +552,7 @@ impl ClickHouseStorage {
         let until = params.time(until);
         let traces = format!(
             "(SELECT DISTINCT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} \
-               AND last_received_at > {since} AND last_received_at <= {until} AND has_parent = 1)"
+               AND last_received_at > {since} AND last_received_at <= {until})"
         );
         let missing = parent_missing_sql(&traces, &until, Some(&since));
         let mut conditions = vec![
