@@ -13,6 +13,7 @@ class JobError(Exception):
 
     retryable: bool = False
     retry_after: float | None = None
+    cause: str = "job"
 
 
 class RetryableError(JobError):
@@ -31,11 +32,47 @@ class OrreryUnavailableError(RetryableError):
     ``orrery_unavailable``, which requeues the job without consuming an
     attempt (ADR 0039)."""
 
+    cause = "orrery_unavailable"
+
 
 class FatalError(JobError):
     """Another attempt will not help (an invalid request, a refused key)."""
 
     retryable = False
+
+
+class PersistenceError(JobError):
+    """A failed job could not persist its feedback or trace. Keep the
+    primary failure's attempt charge and retry policy, and report the
+    incomplete write explicitly without exposing response bodies."""
+
+    def __init__(self, primary: JobError, operation: str, failure: Exception) -> None:
+        super().__init__(f"{primary}; could not persist {operation} ({type(failure).__name__})")
+        self.primary = primary
+        self.retryable = primary.retryable
+        self.retry_after = primary.retry_after
+        self.cause = primary.cause
+
+    @classmethod
+    def for_primary(cls, primary: JobError, operation: str, failure: Exception) -> PersistenceError:
+        """Keep the existing exception-family contract as well as its policy."""
+        if primary.cause == "orrery_unavailable":
+            return UnavailablePersistenceError(primary, operation, failure)
+        if primary.retryable:
+            return RetryablePersistenceError(primary, operation, failure)
+        return FatalPersistenceError(primary, operation, failure)
+
+
+class FatalPersistenceError(PersistenceError, FatalError):
+    """An incomplete write after a terminal evaluation failure."""
+
+
+class RetryablePersistenceError(PersistenceError, RetryableError):
+    """An incomplete write after a charged, retryable evaluation failure."""
+
+
+class UnavailablePersistenceError(PersistenceError, OrreryUnavailableError):
+    """An incomplete write after an uncharged orrery availability failure."""
 
 
 @dataclass(frozen=True)

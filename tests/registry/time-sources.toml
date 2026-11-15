@@ -1420,12 +1420,14 @@ sites = [
 [[source]]
 id = "python/worker/src/orrery_worker/kinds/evaluate_run.py"
 file = "python/worker/src/orrery_worker/kinds/evaluate_run.py"
-criterion_ids = ["WRK-022", "EVL-004"]
-controls = "Each evaluator attempt records process now; the logical root reuses first_leased_at or that attempt time as fallback. Code config selects sandbox timeout."
-test_control = "LeasedJob.first_leased_at is explicit; monkeypatch imported now for the fallback; code config sets timeout within definition validation limits."
+criterion_ids = ["EVL-004", "QUE-014", "WRK-017", "WRK-022"]
+controls = "Each evaluator attempt records process now; the logical root reuses first_leased_at or that attempt time as fallback. Code config selects sandbox timeout. Failed evaluations retry deterministic writes at most three times under the same live lease; exponential0.5/1s delays honor Retry-After capped10s; provider execution is outside that loop."
+test_control = "LeasedJob.first_leased_at is explicit; monkeypatch imported now for the fallback; code config sets timeout within definition validation limits. Patch the module sleep callable to record delays or cancel the lease task; recovery controls assert repeated bodies and no second provider call."
 sites = [
-  { function = "_execute", line = 116, code = "timeout_seconds=int(config.get(\"timeout_seconds\", 30))," },
-  { function = "_evaluate_run", line = 180, code = "attempt_started = now()" },
+  { function = "_execute", line = 124, code = "timeout_seconds=int(config.get(\"timeout_seconds\", 30))," },
+  { function = "_persist", line = 199, code = "delay = min(10.0, max(0.5 * 2**attempt, failure.retry_after or 0.0))" },
+  { function = "_persist", line = 200, code = "await sleep(delay)" },
+  { function = "_evaluate_run", line = 211, code = "attempt_started = now()" },
 ]
 
 [[source]]

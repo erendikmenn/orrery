@@ -20,7 +20,15 @@ from test_runtime_contract import leased as runtime_leased
 
 from orrery_worker.client import WorkerClient
 from orrery_worker.job_api import JobApi
-from orrery_worker.jobs import LeasedJob, OrreryUnavailableError, RetryableError
+from orrery_worker.jobs import (
+    FatalError,
+    JobError,
+    LeasedJob,
+    OrreryUnavailableError,
+    PersistenceError,
+    RetryableError,
+)
+from orrery_worker.llm import LeaseEndedError
 from orrery_worker.registry import JobContext
 
 pytestmark = pytest.mark.anyio
@@ -118,3 +126,71 @@ async def test_the_last_attempt_is_the_consumed_ones_not_the_lease_number() -> N
 def test_a_leased_job_reads_its_consumed_attempts_and_older_servers_fall_back() -> None:
     assert LeasedJob.from_json({**job(), "attempts": 7, "charged_attempts": 2}).consumed == 2
     assert LeasedJob.from_json({**job(), "attempts": 7}).consumed == 7
+
+
+@pytest.mark.parametrize(
+    ("primary", "attempt", "feedback_status", "trace_status", "expected"),
+    [
+        (RetryableError("provider failed", 4), 1, 201, 503, RetryableError),
+        (RetryableError("provider failed", 4), 5, 201, 503, FatalError),
+        (RetryableError("provider failed", 4), 5, 503, 503, FatalError),
+        (None, 1, 503, 500, OrreryUnavailableError),
+        (OrreryUnavailableError("proxy unreachable"), 1, 201, 500, OrreryUnavailableError),
+        (None, 1, 201, 503, OrreryUnavailableError),
+        (RetryableError("provider failed", 4), 1, 201, 401, LeaseEndedError),
+    ],
+    ids=[
+        "provider-retry-trace-outage",
+        "provider-final-trace-outage",
+        "provider-final-feedback-and-trace-outage",
+        "feedback-outage-trace-fatal",
+        "primary-outage-trace-fatal",
+        "successful-evaluation-needs-trace",
+        "ended-lease-still-wins",
+    ],
+)
+async def test_persistence_keeps_the_primary_failure_classification(
+    primary: JobError | None,
+    attempt: int,
+    feedback_status: int,
+    trace_status: int,
+    expected: type[JobError],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC:QUE-014 / WRK-017 / K3: a secondary write must not refund a failure."""
+
+    import importlib
+
+    async def sleep(_delay: float) -> None:
+        pass
+
+    monkeypatch.setattr(importlib.import_module("orrery_worker.kinds.evaluate_run"), "sleep", sleep)
+
+    class TraceFailure(Orrery):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/langsmith/runs/batch":
+                self.batches.append(json.loads(request.content))
+                return httpx.Response(trace_status, json={"error": {"code": "unavailable"}})
+            return super().handle(request)
+
+    orrery = TraceFailure(feedback_status=feedback_status)
+    with pytest.raises(JobError) as raised:
+        await run(
+            orrery, LLM('{"reasoning": "right", "correct": true}', primary), leased(attempt=attempt)
+        )
+    failure = raised.value
+    while isinstance(failure, PersistenceError):
+        assert failure.retryable == failure.primary.retryable
+        assert failure.retry_after == failure.primary.retry_after
+        assert failure.cause == failure.primary.cause
+        failure = failure.primary
+    assert type(failure) is expected
+    trace_attempts = (
+        1 if expected is LeaseEndedError or (primary is None and feedback_status == 201) else 3
+    )
+    assert len(orrery.batches) == trace_attempts
+    assert all(batch == orrery.batches[0] for batch in orrery.batches)
+    if primary is not None and expected in (RetryableError, OrreryUnavailableError):
+        assert failure is primary
+    if primary is not None and expected is FatalError:
+        assert "provider failed" in str(failure)
