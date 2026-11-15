@@ -38,9 +38,13 @@ pub struct Job {
     pub status: JobStatus,
     /// Its priority class.
     pub priority: Priority,
-    /// Leases so far (the current lease's attempt number while leased).
+    /// Leases so far, the lease epoch: the current lease's number while
+    /// leased, which fences it (never decreases).
     pub attempts: u32,
-    /// Leases it may have.
+    /// Leases that ended because orrery could not answer (ADR 0039); they
+    /// consume no attempt.
+    pub requeues: u32,
+    /// Attempts it may consume ([`Job::charged_attempts`]).
     pub max_attempts: u32,
     /// Not leased before.
     pub run_after: Timestamp,
@@ -97,6 +101,7 @@ pub(crate) struct JobRow {
     updated_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
     first_leased_at: Option<DateTime<Utc>>,
+    requeues: i32,
 }
 
 fn timestamp(value: DateTime<Utc>) -> Timestamp {
@@ -124,6 +129,7 @@ impl TryFrom<JobRow> for Job {
             priority: Priority::from_i16(row.priority)
                 .ok_or(QueueError::Corrupt("an unknown priority"))?,
             attempts: u32::try_from(row.attempts).unwrap_or(0),
+            requeues: u32::try_from(row.requeues).unwrap_or(0),
             max_attempts: u32::try_from(row.max_attempts).unwrap_or(1),
             run_after: timestamp(row.run_after),
             locked_until: row.locked_until.map(timestamp),
@@ -143,6 +149,16 @@ impl TryFrom<JobRow> for Job {
             finished_at: row.finished_at.map(timestamp),
             first_leased_at: row.first_leased_at.map(timestamp),
         })
+    }
+}
+
+impl Job {
+    /// The attempts it consumed, the current lease's included: its leases
+    /// less those that ended because orrery could not answer (ADR 0039).
+    /// A job is retried after its own failure while this is below
+    /// `max_attempts`.
+    pub const fn charged_attempts(&self) -> u32 {
+        self.attempts.saturating_sub(self.requeues)
     }
 }
 
@@ -359,6 +375,17 @@ pub struct Failure {
     pub retry_after: Option<Duration>,
 }
 
+/// A lease that ended because orrery could not answer its worker: orrery
+/// (Postgres, ClickHouse, the API) was unavailable, overloaded or
+/// unreachable, so the attempt is not the job's own failure (ADR 0039).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requeue {
+    /// What the worker saw (no secret or payload), kept as `last_error`.
+    pub error: String,
+    /// The `Retry-After` orrery answered with.
+    pub retry_after: Option<Duration>,
+}
+
 /// A filter of job lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobFilter {
@@ -408,6 +435,10 @@ pub struct CallReservation {
     pub tokens: u32,
     /// The job's rate-limit keys.
     pub keys: Vec<String>,
+    /// The lease whose reservation this call uses, when it is the lease's
+    /// own (its first call): that reservation stays the lease's until the
+    /// call settles, so a lease that ends first returns it.
+    pub lease: Option<u32>,
 }
 
 /// What an LLM call used, as the provider reported it.

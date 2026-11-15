@@ -461,7 +461,7 @@ pub async fn attachment(
         .ok_or_else(|| ApiError::not_found("attachment"))?;
     let blob = state
         .blob()
-        .open_attachment(tenant.scope(), &attachment.blob_key)
+        .open_attachment_checked(tenant.scope(), attachment)
         .await
         .map_err(|err| match err {
             orrery_blob::BlobError::NotFound => ApiError::not_found("attachment"),

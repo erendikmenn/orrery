@@ -1087,7 +1087,7 @@ So orrery always returns an **absolute, self-authorizing URL**:
 ```
 {base}/langsmith/attachments/{token}
 token = base64url(payload) "." base64url(HMAC-SHA256(key, payload))
-payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>}
+payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>, "i": {"s": <original size>, "h": <BLAKE3>}}
 ```
 
 - In local mode the request authority must pass admission even when a public
@@ -1116,6 +1116,14 @@ payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expi
   HTML file cannot run as a page of orrery's origin. Only processes that
   hold `ORRERY_URL_SIGNING_KEY` serve the route.
 - The token is not logged (request logs show the route, not the path).
+- The signature binds the original size and hash. Downloads apply the
+  same integrity checks as authenticated attachment reads (data model
+  8.2): a size mismatch answers **502**; a hash mismatch terminates the
+  stream before its last chunk. Older readers ignore the additive `i`
+  claim. Older tokens without it remain readable using trusted metadata
+  for that exact blob in retained run uploads or example revisions;
+  **404** when that metadata is no longer available. Original integrity
+  metadata is never reconstructed from the bytes being checked.
 - orrery's own API serves attachments with normal authentication
   (`GET /api/v1/runs/{run_id}/attachments/{name}`).
 

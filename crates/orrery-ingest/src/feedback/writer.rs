@@ -27,7 +27,7 @@ use orrery_core::feedback::{Feedback, FeedbackChange, FeedbackStamp, FeedbackUpd
 use orrery_core::ids::{FeedbackId, RequestId, WorkspaceScope};
 use orrery_core::patch::Patch;
 use orrery_core::time::Timestamp;
-use orrery_meta::{MetaError, MetaStore};
+use orrery_meta::{MetaError, MetaStore, TraceDeletions};
 use orrery_storage::{FeedbackWrite, Storage, StorageError, WriteBatch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -268,7 +268,7 @@ impl FeedbackWriter {
 
     /// Refuses a write about a deleted trace (ADR 0034).
     async fn check_fence(
-        &self,
+        held: &mut orrery_meta::Transaction<'_>,
         scope: &WorkspaceScope,
         writes: &[FeedbackWrite],
     ) -> Result<(), FeedbackError> {
@@ -281,9 +281,16 @@ impl FeedbackWriter {
             runs.iter()
                 .map(|run| orrery_core::ids::TraceId::from_uuid(run.as_uuid())),
         );
-        let deletions = self.meta.trace_deletions_for_feedback();
-        if !deletions.fenced_among(scope, &traces).await?.is_empty()
-            || !deletions.fenced_runs_among(scope, &runs).await?.is_empty()
+        // Read on the connection that holds the stripe lock: a second
+        // connection of the lock pool would let as many concurrent writers
+        // as it has connections each hold one and wait for another (chaos
+        // C-PG-03), and a review's transaction may be its pool's only one.
+        if !TraceDeletions::fenced_among_with(&mut *held, scope, &traces)
+            .await?
+            .is_empty()
+            || !TraceDeletions::fenced_runs_among_with(&mut *held, scope, &runs)
+                .await?
+                .is_empty()
         {
             return Err(FeedbackError::TraceDeleted);
         }
@@ -427,11 +434,12 @@ impl FeedbackWriter {
     /// Archives original bytes and resolved companions alongside the trace write.
     async fn commit(
         &self,
+        held: &mut orrery_meta::Transaction<'_>,
         scope: &WorkspaceScope,
         mut record: ArchiveRecord,
         writes: Vec<FeedbackWrite>,
     ) -> Result<(), FeedbackError> {
-        self.check_fence(scope, &writes).await?;
+        Self::check_fence(held, scope, &writes).await?;
         let companion = record.envelope.protocol != ArchiveProtocol::OrreryFeedback;
         record.envelope.feedback_materialized = companion;
         // As in a request's commit: a retry cannot complete an archive that
@@ -494,7 +502,7 @@ impl FeedbackWriter {
         let mut entry = langsmith_entry(&body, request_id)?;
         self.file(&scope, &mut entry, received_at, false).await?;
         self.check_fits(&scope, &entry).await?;
-        let _held = self.meta.lock_feedback(&scope, &[entry.id]).await?;
+        let mut held = self.meta.lock_feedback(&scope, &[entry.id]).await?;
         let stamp = FeedbackStamp {
             at: received_at,
             version: self.version(),
@@ -511,7 +519,7 @@ impl FeedbackWriter {
             feedback: row.clone(),
             deleted: false,
         };
-        self.commit(&scope, record, vec![write]).await?;
+        self.commit(&mut held, &scope, record, vec![write]).await?;
         tracing::debug!(feedback = %row.id, "feedback created");
         Ok(row)
     }
@@ -550,7 +558,7 @@ impl FeedbackWriter {
             (ArchiveProtocol::LangsmithFeedbackUpdate, stamp),
             body,
         );
-        self.commit(&scope, record, writes).await?;
+        self.commit(&mut held, &scope, record, writes).await?;
         Ok(row)
     }
 
@@ -561,7 +569,7 @@ impl FeedbackWriter {
         id: FeedbackId,
     ) -> Result<(), FeedbackError> {
         let scope = request.scope;
-        let _held = self.meta.lock_feedback(&scope, &[id]).await?;
+        let mut held = self.meta.lock_feedback(&scope, &[id]).await?;
         let stamp = FeedbackStamp {
             at: Timestamp::now(),
             version: self.version(),
@@ -579,7 +587,7 @@ impl FeedbackWriter {
             (ArchiveProtocol::LangsmithFeedbackDelete, stamp),
             Bytes::new(),
         );
-        self.commit(&scope, record, writes).await
+        self.commit(&mut held, &scope, record, writes).await
     }
 
     /// The archive record of an orrery API change: the row it writes.
@@ -646,13 +654,14 @@ impl FeedbackWriter {
         let received_at = Timestamp::now();
         self.file(scope, &mut entry, received_at, strict).await?;
         self.check_fits(scope, &entry).await?;
-        let _held = self.meta.lock_feedback(scope, &[entry.id]).await?;
-        self.write_entry(scope, entry, received_at).await
+        let mut held = self.meta.lock_feedback(scope, &[entry.id]).await?;
+        self.write_entry(&mut held, scope, entry, received_at).await
     }
 
     /// Writes an already validated entry; its caller serializes the id.
     async fn write_entry(
         &self,
+        held: &mut orrery_meta::Transaction<'_>,
         scope: &WorkspaceScope,
         mut entry: NewFeedback,
         received_at: Timestamp,
@@ -668,7 +677,7 @@ impl FeedbackWriter {
         };
         let record = Self::normalized(scope, "/api/v1/feedback", WriteOp::Create, &write)?;
         let row = write.feedback.clone();
-        self.commit(scope, record, vec![write]).await?;
+        self.commit(held, scope, record, vec![write]).await?;
         Ok(row)
     }
 
@@ -741,7 +750,7 @@ impl FeedbackWriter {
         for entry in entries {
             // Reuse the caller's transaction, including its feedback stripes;
             // a one-connection pool never needs another connection here.
-            written.push(self.write_entry(scope, entry, received_at).await?);
+            written.push(self.write_entry(tx, scope, entry, received_at).await?);
         }
         Ok(written)
     }
@@ -764,7 +773,7 @@ impl FeedbackWriter {
         let path = format!("/api/v1/feedback/{id}");
         let record = Self::normalized(scope, &path, WriteOp::Update, &write)?;
         let row = write.feedback.clone();
-        self.commit(scope, record, vec![write]).await?;
+        self.commit(&mut held, scope, record, vec![write]).await?;
         Ok(row)
     }
 
@@ -774,7 +783,7 @@ impl FeedbackWriter {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<(), FeedbackError> {
-        let _held = self.meta.lock_feedback(scope, &[id]).await?;
+        let mut held = self.meta.lock_feedback(scope, &[id]).await?;
         let writes = self
             .storage
             .prepare_feedback_change(scope, id, &FeedbackChange::Delete, None)
@@ -784,7 +793,7 @@ impl FeedbackWriter {
         let first = writes.first().ok_or(FeedbackError::NotFound)?;
         let path = format!("/api/v1/feedback/{id}");
         let record = Self::normalized(scope, &path, WriteOp::Delete, first)?;
-        self.commit(scope, record, writes).await
+        self.commit(&mut held, scope, record, writes).await
     }
 
     /// Replays an archived feedback change: writes the row it wrote, with

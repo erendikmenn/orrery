@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::time::Timestamp;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::error::MetaError;
@@ -181,15 +181,20 @@ impl<'a> TraceDeletions<'a> {
         if runs.is_empty() {
             return Ok(HashSet::new());
         }
-        let ids: Vec<Uuid> = runs.iter().map(RunId::as_uuid).collect();
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            "SELECT run_id FROM deleted_runs WHERE workspace_id = $1 AND run_id = ANY($2)",
-        )
-        .bind(scope.workspace_id().as_uuid())
-        .bind(&ids)
-        .fetch_all(self.pool)
-        .await?;
-        Ok(rows.into_iter().map(|(id,)| RunId::from_uuid(id)).collect())
+        fenced_runs(self.pool, scope, runs).await
+    }
+
+    /// [`Self::fenced_runs_among`], read on `conn`: a caller that holds a
+    /// connection (a feedback writer its stripe lock) needs no second one.
+    pub async fn fenced_runs_among_with(
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        runs: &[RunId],
+    ) -> Result<HashSet<RunId>, MetaError> {
+        if runs.is_empty() {
+            return Ok(HashSet::new());
+        }
+        fenced_runs(conn, scope, runs).await
     }
 
     /// The deletion `id` of the workspace.
@@ -228,19 +233,20 @@ impl<'a> TraceDeletions<'a> {
         if traces.is_empty() {
             return Ok(HashSet::new());
         }
-        let ids: Vec<Uuid> = traces.iter().map(TraceId::as_uuid).collect();
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            "SELECT trace_id FROM deleted_traces \
-             WHERE workspace_id = $1 AND trace_id = ANY($2)",
-        )
-        .bind(scope.workspace_id().as_uuid())
-        .bind(&ids)
-        .fetch_all(self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id,)| TraceId::from_uuid(id))
-            .collect())
+        fenced_traces(self.pool, scope, traces).await
+    }
+
+    /// [`Self::fenced_among`], read on `conn`: a caller that holds a
+    /// connection (a feedback writer its stripe lock) needs no second one.
+    pub async fn fenced_among_with(
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        traces: &[TraceId],
+    ) -> Result<HashSet<TraceId>, MetaError> {
+        if traces.is_empty() {
+            return Ok(HashSet::new());
+        }
+        fenced_traces(conn, scope, traces).await
     }
 
     /// Up to `limit` fenced traces of the workspace, for the in-memory
@@ -424,4 +430,43 @@ impl<'a> ArchiveScrub<'a> {
         .await?;
         Ok(())
     }
+}
+
+/// Which of `traces` of the workspace are fenced, read with `executor`.
+async fn fenced_traces<'e>(
+    executor: impl PgExecutor<'e>,
+    scope: &WorkspaceScope,
+    traces: &[TraceId],
+) -> Result<HashSet<TraceId>, MetaError> {
+    let ids: Vec<Uuid> = traces.iter().map(TraceId::as_uuid).collect();
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT trace_id FROM deleted_traces \
+         WHERE workspace_id = $1 AND trace_id = ANY($2)",
+    )
+    .bind(scope.workspace_id().as_uuid())
+    .bind(&ids)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id,)| TraceId::from_uuid(id))
+        .collect())
+}
+
+/// Which of `runs` of the workspace belong to deleted traces, read with
+/// `executor`.
+async fn fenced_runs<'e>(
+    executor: impl PgExecutor<'e>,
+    scope: &WorkspaceScope,
+    runs: &[RunId],
+) -> Result<HashSet<RunId>, MetaError> {
+    let ids: Vec<Uuid> = runs.iter().map(RunId::as_uuid).collect();
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT run_id FROM deleted_runs WHERE workspace_id = $1 AND run_id = ANY($2)",
+    )
+    .bind(scope.workspace_id().as_uuid())
+    .bind(&ids)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| RunId::from_uuid(id)).collect())
 }

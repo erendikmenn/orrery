@@ -47,6 +47,10 @@ pub enum MetaError {
     /// A cursor that this store did not issue.
     #[error("invalid cursor")]
     InvalidCursor,
+    /// A cursor of this list in a newer version than this store reads: a
+    /// newer server issued it (ADR 0038).
+    #[error("the cursor comes from a newer version")]
+    CursorVersionUnsupported,
     /// The system random number generator failed.
     #[error("the system random number generator failed")]
     RandomUnavailable,
@@ -139,6 +143,7 @@ impl HasErrorCode for MetaError {
             Self::Invalid { .. } | Self::NumberOutOfRange { .. } | Self::InvalidCursor => {
                 ErrorCode::InvalidRequest
             }
+            Self::CursorVersionUnsupported => ErrorCode::CursorVersionUnsupported,
             Self::Unavailable(_) => ErrorCode::Unavailable,
             Self::InvalidUrl
             | Self::RandomUnavailable

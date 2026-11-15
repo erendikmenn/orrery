@@ -225,13 +225,7 @@ fn s3_urls(
     let base = state.public_url().or(base);
     if let Some(base) = base {
         for attachment in &detail.attachments {
-            let url = signed_attachment_url(
-                state,
-                base,
-                scope,
-                &attachment.blob_key,
-                &attachment.content_type,
-            );
+            let url = signed_attachment_url(state, base, scope, attachment);
             if let Some(url) = url {
                 urls.insert(
                     format!("attachment.{}", attachment.name),

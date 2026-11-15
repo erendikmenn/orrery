@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from orrery_worker.jobs import FatalError, RetryableError
+from orrery_worker.jobs import FatalError, OrreryUnavailableError, RetryableError
 
 
 @dataclass(frozen=True)
@@ -113,7 +113,7 @@ def _code(response: httpx.Response) -> str:
 
 
 def _provider_status(response: httpx.Response) -> int | None:
-    """The provider's status a 422 names, when the provider refused."""
+    """The upstream status the proxy names when the provider answered."""
     try:
         details = response.json()["error"]["details"]
         status = details.get("provider_status")
@@ -155,17 +155,26 @@ class ProxyProvider:
         for name, value in (("top_p", top_p), ("seed", seed), ("stop", stop)):
             if value is not None:
                 body[name] = value
+        # The proxy answers its own provider timeout (504) before the
+        # worker's longer one, so no answer at all, like a 503, means orrery
+        # itself could not answer: that consumes no attempt (ADR 0039).
         try:
             response = await self._http.post(self._url, json=body, headers=self._headers)
         except httpx.TimeoutException:
-            raise RetryableError("the LLM call timed out") from None
+            raise OrreryUnavailableError("the LLM call timed out") from None
         except httpx.TransportError as error:
-            raise RetryableError(f"the LLM proxy is unreachable ({type(error).__name__})") from None
+            raise OrreryUnavailableError(
+                f"the LLM proxy is unreachable ({type(error).__name__})"
+            ) from None
         status = response.status_code
         if status == 200:
             return self._result(response)
         message = f"the LLM proxy answered {status} ({_code(response)})"
-        if status in (429, 502, 503, 504):
+        # A local bucket can refuse a call before a provider is contacted.
+        # Upstream refusals carry provider_status and still consume attempts.
+        if status == 503 or (status == 429 and _provider_status(response) is None):
+            raise OrreryUnavailableError(message, _retry_after(response))
+        if status in (429, 502, 504):
             raise RetryableError(message, _retry_after(response))
         if status == 401:
             raise LeaseEndedError(message)

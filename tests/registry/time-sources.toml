@@ -13,8 +13,8 @@ controls = "Mint one-hour signed attachment expiry; verify at request time and c
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Unit signer verification accepts explicit Unix seconds; HTTP tests can re-sign an expired token with their own test signing key."
 sites = [
   { function = "signed_attachment_url", line = 47, code = "let expires_at = unix_seconds(Timestamp::now()) + SIGNED_URL_TTL_SECONDS;" },
-  { function = "download", line = 63, code = "let now = unix_seconds(Timestamp::now());" },
-  { function = "download", line = 83, code = "let remaining = (authorized.expires_at - now).max(0);" },
+  { function = "download", line = 98, code = "let now = unix_seconds(Timestamp::now());" },
+  { function = "download", line = 141, code = "let remaining = (authorized.expires_at - now).max(0);" },
 ]
 
 [[source]]
@@ -71,11 +71,17 @@ sites = [
 id = "crates/orrery-api/src/health.rs"
 file = "crates/orrery-api/src/health.rs"
 criterion_ids = ["OPS-002", "OPS-003"]
-controls = "Each concurrent readiness check is bounded by a fixed two-second timer."
-test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. CHECK_TIMEOUT is fixed; a hanging dependency exercises it."
+controls = "Each concurrent readiness check is bounded by a fixed two-second timer. The writing roles' blob-root write probe result stands for WRITE_PROBE_INTERVAL (three seconds) of std monotonic time (K2). The write probe uses one deadline for mutex waiting and the write itself; cancellation cannot restart its caller's budget."
+test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. CHECK_TIMEOUT is fixed; a hanging dependency exercises it. AppState::with_write_probe_interval shortens or lengthens the probe interval (readiness_writes.rs). The health unit regression holds the probe mutex through the deadline and verifies refusal without a cached result, then recovery."
 sites = [
-  { function = "<module>", line = 23, code = "pub const CHECK_TIMEOUT: Duration = Duration::from_secs(2);" },
-  { function = "check", line = 34, code = "match tokio::time::timeout(CHECK_TIMEOUT, check).await {" },
+  { function = "<module>", line = 27, code = "pub const CHECK_TIMEOUT: Duration = Duration::from_secs(2);" },
+  { function = "<module>", line = 30, code = "pub const WRITE_PROBE_INTERVAL: Duration = Duration::from_secs(3);" },
+  { function = "writable", line = 52, code = "let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;" },
+  { function = "writable", line = 53, code = "let Ok(mut last) = tokio::time::timeout_at(deadline, self.last.lock()).await else {" },
+  { function = "writable", line = 58, code = "&& at.elapsed() < self.interval" },
+  { function = "writable", line = 63, code = "*last = Some((std::time::Instant::now(), ok));" },
+  { function = "check", line = 77, code = "check_until(name, tokio::time::Instant::now() + CHECK_TIMEOUT, check).await" },
+  { function = "check_until", line = 85, code = "match tokio::time::timeout_at(deadline, check).await {" },
 ]
 
 [[source]]
@@ -95,12 +101,12 @@ criterion_ids = ["QRY-033"]
 controls = "Default read range covers project creation minus allowed ingest age through now plus allowed lead; inclusive SDK bound converted to half-open microseconds."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Explicit start/end/runs constrain inputs, not server now; ReadWindow exposes age/lead."
 sites = [
-  { function = "run_window", line = 236, code = "(api.max_start_age, api.max_start_ahead)" },
-  { function = "run_window", line = 240, code = "ingest.config().max_start_age," },
-  { function = "run_window", line = 241, code = "ingest.config().max_start_ahead," },
-  { function = "sessions_scope", line = 277, code = "to: Timestamp::now()" },
-  { function = "sessions_scope", line = 279, code = ".saturating_add_micros(1)," },
-  { function = "scope_of_body", line = 367, code = "to: to.saturating_add_micros(1)," },
+  { function = "run_window", line = 239, code = "(api.max_start_age, api.max_start_ahead)" },
+  { function = "run_window", line = 243, code = "ingest.config().max_start_age," },
+  { function = "run_window", line = 244, code = "ingest.config().max_start_ahead," },
+  { function = "sessions_scope", line = 280, code = "to: Timestamp::now()" },
+  { function = "sessions_scope", line = 282, code = ".saturating_add_micros(1)," },
+  { function = "scope_of_body", line = 370, code = "to: to.saturating_add_micros(1)," },
 ]
 
 [[source]]
@@ -148,8 +154,8 @@ sites = [
   { function = "default", line = 44, code = "read_buffer_wait: Duration::from_secs(5)," },
   { function = "default", line = 45, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
   { function = "default", line = 46, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
-  { function = "new", line = 126, code = "max_age: reads.max_start_age," },
-  { function = "new", line = 127, code = "max_ahead: reads.max_start_ahead," },
+  { function = "new", line = 129, code = "max_age: reads.max_start_age," },
+  { function = "new", line = 130, code = "max_ahead: reads.max_start_ahead," },
 ]
 
 [[source]]
@@ -269,7 +275,7 @@ sites = [
   { function = "lease", line = 89, code = "lease_for: Duration::from_secs(body.lease_seconds)," },
   { function = "lease", line = 90, code = "wait: Duration::from_secs(body.wait_seconds)," },
   { function = "heartbeat", line = 148, code = ".heartbeat(&fence, Duration::from_secs(body.extend_seconds))" },
-  { function = "fail", line = 207, code = "retry_after: body.retry_after_seconds.map(Duration::from_secs)," },
+  { function = "fail", line = 217, code = "retry_after: body.retry_after_seconds.map(Duration::from_secs)," },
 ]
 
 [[source]]
@@ -321,8 +327,8 @@ criterion_ids = ["OFF-032"]
 controls = "One-hour expiry constant; verify rejects expires_at <= now after HMAC."
 test_control = "sign accepts expires_at and verify accepts explicit Unix seconds; no waiting needed for boundary tests."
 sites = [
-  { function = "<module>", line = 30, code = "pub const SIGNED_URL_TTL_SECONDS: i64 = 3_600;" },
-  { function = "verify", line = 176, code = "if claims.e <= now {" },
+  { function = "<module>", line = 36, code = "pub const SIGNED_URL_TTL_SECONDS: i64 = 3_600;" },
+  { function = "verify", line = 223, code = "if claims.e <= now {" },
 ]
 
 [[source]]
@@ -332,11 +338,11 @@ criterion_ids = ["OFF-011", "OPS-010"]
 controls = "S3 retry budget 30 s, 50 ms initial / 2 s maximum backoff, five retries; blob operation latency."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. s3_retry constants are fixed; operation metrics use std Instant and are not virtualized."
 sites = [
-  { function = "s3_retry", line = 32, code = "init_backoff: Duration::from_millis(50)," },
-  { function = "s3_retry", line = 33, code = "max_backoff: Duration::from_secs(2)," },
-  { function = "s3_retry", line = 37, code = "retry_timeout: Duration::from_secs(30)," },
-  { function = "observed", line = 260, code = "let started = std::time::Instant::now();" },
-  { function = "observed", line = 266, code = "metrics().blob_operation(operation, outcome, started.elapsed());" },
+  { function = "s3_retry", line = 35, code = "init_backoff: Duration::from_millis(50)," },
+  { function = "s3_retry", line = 36, code = "max_backoff: Duration::from_secs(2)," },
+  { function = "s3_retry", line = 40, code = "retry_timeout: Duration::from_secs(30)," },
+  { function = "observed", line = 278, code = "let started = std::time::Instant::now();" },
+  { function = "observed", line = 284, code = "metrics().blob_operation(operation, outcome, started.elapsed());" },
 ]
 
 [[source]]
@@ -387,10 +393,13 @@ sites = [
   { function = "<module>", line = 341, code = "pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);" },
   { function = "retry_delay", line = 351, code = "let exponential = BACKOFF_BASE" },
   { function = "retry_delay", line = 361, code = "retry_after.map_or(delay, |after| delay.max(after.min(MAX_RETRY_AFTER)))" },
-  { function = "seconds_between", line = 586, code = "fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {" },
-  { function = "level", line = 593, code = "let refilled = self.tokens + self.refill_per_second * seconds_between(self.updated_at, now);" },
-  { function = "take", line = 614, code = "Err(Duration::from_secs_f64(" },
-  { function = "adjust", line = 622, code = "self.tokens = (self.level(now) + amount).min(self.capacity);" },
+  { function = "<module>", line = 366, code = "pub const REQUEUE_CAP: Duration = Duration::from_secs(60);" },
+  { function = "requeue_delay", line = 375, code = "let exponential = BACKOFF_BASE" },
+  { function = "requeue_delay", line = 385, code = "retry_after.map_or(delay, |after| delay.max(after.min(REQUEUE_CAP)))" },
+  { function = "seconds_between", line = 610, code = "fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {" },
+  { function = "level", line = 617, code = "let refilled = self.tokens + self.refill_per_second * seconds_between(self.updated_at, now);" },
+  { function = "take", line = 638, code = "Err(Duration::from_secs_f64(" },
+  { function = "adjust", line = 646, code = "self.tokens = (self.level(now) + amount).min(self.capacity);" },
 ]
 
 [[source]]
@@ -555,14 +564,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 492, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 493, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 534, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 549, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 566, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 578, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 610, code = "RequestId::new_v7()," },
-  { function = "create_filed", line = 646, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 500, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 501, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 542, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 557, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 574, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 586, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 618, code = "RequestId::new_v7()," },
+  { function = "create_filed", line = 654, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -644,8 +653,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 366, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 367, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 369, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 370, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -853,9 +862,9 @@ criterion_ids = ["DST-005", "DST-007"]
 controls = "Dataset modified/deleted and tag updated timestamps."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "update", line = 512, code = "modified_at = now() \\" },
-  { function = "delete", line = 565, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
-  { function = "put_tag", line = 738, code = "SET version = excluded.version, updated_at = now() \\" },
+  { function = "update", line = 513, code = "modified_at = now() \\" },
+  { function = "delete", line = 566, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
+  { function = "put_tag", line = 739, code = "SET version = excluded.version, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -993,10 +1002,10 @@ criterion_ids = ["LLM-014", "KEY-009"]
 controls = "Unexpired current lease check; bucket reservation/settlement reads clock_timestamp after bucket locks; job usage updated_at uses transaction time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "reserve_call", line = 36, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
-  { function = "reserve_call", line = 57, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 145, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 166, code = "updated_at = now() \\" },
+  { function = "reserve_call", line = 46, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
+  { function = "reserve_call", line = 72, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 180, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 201, code = "updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1031,18 +1040,18 @@ sites = [
   { function = "<module>", line = 57, code = "WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 AND kind = ANY($2) \\" },
   { function = "<module>", line = 64, code = "locked_until = now() + make_interval(secs => $3), attempts = j.attempts + 1, \\" },
   { function = "<module>", line = 65, code = "lease_key_sha256 = u.hash, lease_reserved = u.reserved, updated_at = now(), \\" },
-  { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()) \\" },
-  { function = "<module>", line = 80, code = "const DEFER: &str = \"UPDATE jobs SET run_after = $3, updated_at = now() \\" },
-  { function = "<module>", line = 86, code = "const BUMP_GROUPS: &str = \"UPDATE job_groups SET last_leased_at = clock_timestamp() \\" },
-  { function = "reserve", line = 131, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "lease", line = 228, code = "let deadline = Instant::now() + request.wait;" },
-  { function = "lease", line = 238, code = "let started = Instant::now();" },
-  { function = "lease", line = 242, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "lease", line = 244, code = "let now = Instant::now();" },
-  { function = "lease", line = 263, code = "sleep = sleep.min(next.max(Duration::from_millis(10)));" },
-  { function = "lease", line = 267, code = "() = tokio::time::sleep(sleep) => {}" },
-  { function = "next_eligible", line = 276, code = "\"SELECT extract(epoch FROM min(run_after) - now())::float8 FROM jobs \\" },
-  { function = "next_eligible", line = 282, code = "Ok(seconds.map(|s| Duration::from_secs_f64(s.clamp(0.0, 3_600.0))))" },
+  { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()), renewed_at = now(), \\" },
+  { function = "<module>", line = 81, code = "const DEFER: &str = \"UPDATE jobs SET run_after = $3, updated_at = now() \\" },
+  { function = "<module>", line = 87, code = "const BUMP_GROUPS: &str = \"UPDATE job_groups SET last_leased_at = clock_timestamp() \\" },
+  { function = "reserve", line = 132, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "lease", line = 229, code = "let deadline = Instant::now() + request.wait;" },
+  { function = "lease", line = 239, code = "let started = Instant::now();" },
+  { function = "lease", line = 243, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "lease", line = 245, code = "let now = Instant::now();" },
+  { function = "lease", line = 264, code = "sleep = sleep.min(next.max(Duration::from_millis(10)));" },
+  { function = "lease", line = 268, code = "() = tokio::time::sleep(sleep) => {}" },
+  { function = "next_eligible", line = 277, code = "\"SELECT extract(epoch FROM min(run_after) - now())::float8 FROM jobs \\" },
+  { function = "next_eligible", line = 283, code = "Ok(seconds.map(|s| Duration::from_secs_f64(s.clamp(0.0, 3_600.0))))" },
 ]
 
 [[source]]
@@ -1052,32 +1061,40 @@ criterion_ids = ["QUE-018"]
 controls = "Five-second fallback poll interval for long-poll leasing."
 test_control = "QueueConfig.poll_interval constructor input; no database-clock injection."
 sites = [
-  { function = "default", line = 88, code = "poll_interval: Duration::from_secs(5)," },
+  { function = "<module>", line = 73, code = "pub const DEFAULT_MAX_JOB_AGE: Duration = Duration::from_secs(24 * 3600);" },
+  { function = "default", line = 95, code = "poll_interval: Duration::from_secs(5)," },
 ]
 
 [[source]]
 id = "crates/orrery-queue/src/lifecycle.rs"
 file = "crates/orrery-queue/src/lifecycle.rs"
 criterion_ids = ["QUE-012", "QUE-013", "QUE-014", "QUE-015", "QUE-016", "WRK-002"]
-controls = "Holder fencing checks wall time after acquiring the job row lock; heartbeat extends from clock_timestamp. Completion/failure/cancellation/manual retry, reaper expiry and retry scheduling also use database time."
+controls = "Holder fencing checks wall time after acquiring the job row lock; heartbeat extends from clock_timestamp. Completion/failure/cancellation/manual retry, reaper expiry and retry scheduling also use database time. K3 (ADR 0039): a requeue's age deadline compares created_at with now(), its backoff schedules run_after from now(), and the reaper compares renewed_at with pg_postmaster_start_time()."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "db_now", line = 129, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "extend_lease", line = 161, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
-  { function = "complete_with", line = 275, code = "finished_at = now(), updated_at = now() \\" },
-  { function = "fail_with", line = 323, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
-  { function = "fail_with", line = 327, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
-  { function = "fail_with", line = 328, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
-  { function = "fail_with", line = 330, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
-  { function = "cancel_with", line = 466, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
-  { function = "cancel_with", line = 467, code = "updated_at = now() \\" },
-  { function = "retry_with", line = 525, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
-  { function = "retry_with", line = 527, code = "updated_at = now() \\" },
-  { function = "reap", line = 556, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
-  { function = "reap", line = 598, code = "retry_delay(" },
-  { function = "reap", line = 609, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
-  { function = "reap", line = 611, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
-  { function = "reap", line = 614, code = "lease_reserved = false, updated_at = now() \\" },
+  { function = "decide", line = 130, code = "requeue_delay(" },
+  { function = "decide", line = 136, code = "retry_delay(" },
+  { function = "lock", line = 185, code = "coalesce(created_at < now() - make_interval(secs => $3), false) AS too_old \\" },
+  { function = "db_now", line = 218, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "extend_lease", line = 250, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
+  { function = "extend_lease", line = 251, code = "renewed_at = clock_timestamp(), updated_at = clock_timestamp() \\" },
+  { function = "complete_with", line = 366, code = "finished_at = now(), updated_at = now() \\" },
+  { function = "fail_with", line = 416, code = "let delay = retry_delay(" },
+  { function = "fail_with", line = 424, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "fail_with", line = 425, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
+  { function = "fail_with", line = 427, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
+  { function = "requeue_with", line = 485, code = "let delay = requeue_delay(requeues, requeue.retry_after, random_jitter());" },
+  { function = "requeue_with", line = 495, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "cancel_with", line = 634, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
+  { function = "cancel_with", line = 635, code = "updated_at = now() \\" },
+  { function = "retry_with", line = 693, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
+  { function = "retry_with", line = 695, code = "updated_at = now() \\" },
+  { function = "reap", line = 720, code = "coalesce(renewed_at < pg_postmaster_start_time(), false) AS orrery_side, \\" },
+  { function = "reap", line = 721, code = "created_at < now() - make_interval(secs => $2) AS too_old \\" },
+  { function = "reap", line = 722, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
+  { function = "reap", line = 770, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
+  { function = "reap", line = 772, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
+  { function = "reap", line = 775, code = "lease_reserved = false, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1089,8 +1106,8 @@ test_control = "LeaseRequest and heartbeat durations are inputs; pure validation
 sites = [
   { function = "<module>", line = 20, code = "pub const MAX_LEASE_WAIT: Duration = Duration::from_secs(20);" },
   { function = "<module>", line = 22, code = "pub const LEASE_RANGE: (Duration, Duration) = (Duration::from_secs(10), Duration::from_secs(600));" },
-  { function = "validate", line = 317, code = "\"lease_seconds\"," },
-  { function = "validate", line = 323, code = "\"wait_seconds\"," },
+  { function = "validate", line = 333, code = "\"lease_seconds\"," },
+  { function = "validate", line = 339, code = "\"wait_seconds\"," },
 ]
 
 [[source]]
@@ -1315,21 +1332,21 @@ sites = [
   { function = "heavy", line = 275, code = "answered = tokio::time::timeout(left, read) => answered.ok()," },
   { function = "heavy", line = 280, code = "tokio::time::sleep(CANCELLATION_GRACE).await;" },
   { function = "timed", line = 358, code = "let result = tokio::time::timeout(limit, read)" },
-  { function = "<module>", line = 830, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 833, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 841, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
-  { function = "watch_liveness", line = 865, code = "tokio::time::sleep(period).await;" },
-  { function = "watch_liveness", line = 868, code = "tokio::time::sleep(retry).await;" },
-  { function = "watch_liveness", line = 871, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
-  { function = "execution_limit", line = 910, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 916, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 941, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 951, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 958, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 959, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 963, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 974, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 975, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 843, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 846, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 854, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
+  { function = "watch_liveness", line = 878, code = "tokio::time::sleep(period).await;" },
+  { function = "watch_liveness", line = 881, code = "tokio::time::sleep(retry).await;" },
+  { function = "watch_liveness", line = 884, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
+  { function = "execution_limit", line = 923, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 929, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 954, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 964, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 971, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 972, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 976, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 987, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 988, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]
@@ -1348,14 +1365,14 @@ sites = [
   { function = "store_group", line = 356, code = "let started = Instant::now();" },
   { function = "store_group", line = 364, code = ".observe(started.elapsed().as_secs_f64());" },
   { function = "store_group", line = 385, code = "elapsed_ms = started.elapsed().as_millis()," },
-  { function = "insert_with_retries", line = 446, code = "let deadline = tokio::time::Instant::now() + config.write_deadline;" },
-  { function = "insert_with_retries", line = 449, code = "let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))" },
-  { function = "insert_with_retries", line = 456, code = "let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));" },
-  { function = "insert_with_retries", line = 457, code = "if tokio::time::Instant::now() + backoff >= deadline {" },
-  { function = "insert_with_retries", line = 462, code = "tokio::time::sleep(backoff).await;" },
-  { function = "insert_batches", line = 493, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
-  { function = "insert_batches", line = 517, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
-  { function = "insert_batches", line = 530, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_with_retries", line = 447, code = "let deadline = tokio::time::Instant::now() + config.write_deadline;" },
+  { function = "insert_with_retries", line = 450, code = "let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))" },
+  { function = "insert_with_retries", line = 457, code = "let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));" },
+  { function = "insert_with_retries", line = 458, code = "if tokio::time::Instant::now() + backoff >= deadline {" },
+  { function = "insert_with_retries", line = 463, code = "tokio::time::sleep(backoff).await;" },
+  { function = "insert_batches", line = 494, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_batches", line = 518, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
+  { function = "insert_batches", line = 531, code = ".with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));" },
 ]
 
 [[source]]
@@ -1373,7 +1390,7 @@ sites = [
   { function = "lease", line = 119, code = "answer = await self._post(\"lease\", body, self._timeout + wait_seconds)" },
   { function = "heartbeat", line = 129, code = "answer = await self._post(f\"{job.id}/heartbeat\", body, self._timeout)" },
   { function = "complete", line = 135, code = "await self._post(f\"{job.id}/complete\", body, self._timeout)" },
-  { function = "fail", line = 150, code = "await self._post(f\"{job.id}/fail\", body, self._timeout)" },
+  { function = "fail", line = 159, code = "await self._post(f\"{job.id}/fail\", body, self._timeout)" },
 ]
 
 [[source]]
@@ -1406,12 +1423,14 @@ sites = [
 [[source]]
 id = "python/worker/src/orrery_worker/kinds/evaluate_run.py"
 file = "python/worker/src/orrery_worker/kinds/evaluate_run.py"
-criterion_ids = ["WRK-022", "EVL-004"]
-controls = "Each evaluator attempt records process now; the logical root reuses first_leased_at or that attempt time as fallback. Code config selects sandbox timeout."
-test_control = "LeasedJob.first_leased_at is explicit; monkeypatch imported now for the fallback; code config sets timeout within definition validation limits."
+criterion_ids = ["EVL-004", "QUE-014", "WRK-017", "WRK-022"]
+controls = "Each evaluator attempt records process now; the logical root reuses first_leased_at or that attempt time as fallback. Code config selects sandbox timeout. Failed evaluations retry deterministic writes at most three times under the same live lease; exponential0.5/1s delays honor Retry-After capped10s; provider execution is outside that loop."
+test_control = "LeasedJob.first_leased_at is explicit; monkeypatch imported now for the fallback; code config sets timeout within definition validation limits. Patch the module sleep callable to record delays or cancel the lease task; recovery controls assert repeated bodies and no second provider call."
 sites = [
-  { function = "_execute", line = 116, code = "timeout_seconds=int(config.get(\"timeout_seconds\", 30))," },
-  { function = "_evaluate_run", line = 180, code = "attempt_started = now()" },
+  { function = "_execute", line = 124, code = "timeout_seconds=int(config.get(\"timeout_seconds\", 30))," },
+  { function = "_persist", line = 199, code = "delay = min(10.0, max(0.5 * 2**attempt, failure.retry_after or 0.0))" },
+  { function = "_persist", line = 200, code = "await sleep(delay)" },
+  { function = "_evaluate_run", line = 211, code = "attempt_started = now()" },
 ]
 
 [[source]]
@@ -1430,10 +1449,10 @@ sites = [
   { function = "_pause", line = 184, code = "await asyncio.wait_for(stop.wait(), timeout=seconds)" },
   { function = "_drain", line = 197, code = "_, pending = await asyncio.wait(tasks, timeout=self.settings.shutdown_grace_seconds)" },
   { function = "_run_job", line = 211, code = "timeout=self.settings.http_timeout_seconds," },
-  { function = "_heartbeat", line = 266, code = "interval = max(1.0, self.settings.lease_seconds / 3)" },
-  { function = "_heartbeat", line = 268, code = "await self._sleep(interval)" },
-  { function = "_heartbeat", line = 270, code = "await self.client.heartbeat(job, self.settings.lease_seconds)" },
-  { function = "_report", line = 300, code = "await self._sleep(delay)" },
+  { function = "_heartbeat", line = 268, code = "interval = max(1.0, self.settings.lease_seconds / 3)" },
+  { function = "_heartbeat", line = 270, code = "await self._sleep(interval)" },
+  { function = "_heartbeat", line = 272, code = "await self.client.heartbeat(job, self.settings.lease_seconds)" },
+  { function = "_report", line = 302, code = "await self._sleep(delay)" },
 ]
 
 [[source]]

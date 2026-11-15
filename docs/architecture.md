@@ -215,7 +215,7 @@ flowchart LR
 | `crates/orrery-core` | Domain types shared by every crate: ids, run events, merge semantics, filter AST, feedback, errors |
 | `crates/orrery-storage` | The `Storage` trait and its ClickHouse implementation; owns all ClickHouse SQL and the schema migrations for ClickHouse |
 | `crates/orrery-meta` | Postgres metadata store (sqlx, migrations) |
-| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs |
+| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs binding original size/hash; legacy URLs use trusted retained attachment metadata |
 | `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, the LLM proxy, UI assets |
 | `crates/orrery-llm` | Outbound LLM calls of the LLM proxy ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)): the egress policy, a connector that resolves, checks every address and connects to a checked one, and a bounded OpenAI-compatible client (hyper, rustls on ring, the system's roots) |
@@ -312,7 +312,7 @@ milestones add.
 | `ORRERY_WRITER_CONCURRENCY` | Inserts (and archive segment writes) running at once ([benchmarks](benchmarks.md)) | `8` |
 | `ORRERY_DATABASE_URL` | Postgres connection URL (a secret: it may hold the password) | `postgres://...@127.0.0.1:15432/orrery` |
 | `ORRERY_DATABASE_MAX_CONNECTIONS` | Postgres pool size | `10` |
-| `ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS` | Postgres connections feedback writers hold their advisory locks on, across trace-store and archive writes: a pool of its own, opened on demand, so a stalled store never takes connections from other routes, worker leases or key lookups. It bounds how many feedback writes run at once; more wait as long as for any Postgres connection, then answer 503 | `16` |
+| `ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS` | Postgres connections feedback writers hold their advisory locks on, across trace-store and archive writes: a pool of its own, opened on demand, so a stalled store never takes connections from other routes, worker leases or key lookups. It bounds how many feedback writes run at once; more wait as long as for any Postgres connection, then answer 503. A write needs exactly one: it reads the deletion fence on the connection that holds its lock (tested: `crates/orrery-api/tests/feedback_lock_pool.rs`) | `16` |
 | `ORRERY_MIGRATE` | Apply pending ClickHouse and Postgres migrations at startup | on in the `all` role, off otherwise |
 | `ORRERY_BLOB_URL` | Blob store root: `file://<path>` (created if missing; every write is fsynced before it returns) or `s3://<bucket>[/<prefix>]`, whose region, endpoint (for S3-compatible services) and credentials come from the standard `AWS_*` variables (`AWS_REGION`, `AWS_ENDPOINT_URL`, `AWS_ALLOW_HTTP`, static keys, web identity, ECS and instance credentials) | `file://./.orrery/blobs` |
 | `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener of the `all` and `ingest` roles | `127.0.0.1:4317` |
@@ -1526,7 +1526,8 @@ allows, [ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)),
 `priority`, `fairness_key` (references `job_groups`), `rate_limit_keys`,
 `estimated_units`, `attempts`, `max_attempts`, `run_after`, `locked_by`,
 `locked_until`, `lease_key_sha256` (the current lease's job key),
-`lease_reserved`, `idempotency_key` (unique per workspace), `last_error`,
+`lease_reserved` and `lease_call_open` (a call of the lease uses its
+reservation), `idempotency_key` (unique per workspace), `last_error`,
 `result`, the usage of its LLM calls (`prompt_tokens`,
 `completion_tokens`, `llm_calls`), `rule_id`, `experiment_id`, timestamps.
 
@@ -1588,6 +1589,18 @@ three more attempts than it has made (attempt numbers never repeat, so
 fencing holds). Users cancel `queued` and `leased` jobs; a cancelled
 lease's key stops working at once.
 
+**Attempts are the job's own** ([ADR 0039](adr/0039-attempts-are-consumed-only-by-a-jobs-own-failures.md)):
+`attempts` is the lease epoch (every lease, never decreasing, the fence);
+`requeues` counts the leases that ended because orrery could not answer,
+and only `attempts - requeues` (`charged_attempts`) counts against
+`max_attempts`. A worker reports such an ending with `cause:
+orrery_unavailable` (orrery answered 503 or 429, timed out or was
+unreachable); the reaper treats an expired lease last renewed before
+Postgres last started the same way. Either requeues the job after 1 s
+doubling to 60 s (equal jitter, at least orrery's `Retry-After`) without
+consuming an attempt, until the job is older than `max_job_age` (a day),
+when it fails with an age-deadline error.
+
 **Rate-limit accounting:** a lease takes one call's worth from each of
 a job's buckets (one request; `estimated_units` tokens) and marks the
 job `lease_reserved`. The job's first call through the LLM proxy uses
@@ -1597,7 +1610,13 @@ buckets are corrected by the reservation minus the provider's reported
 usage (a call that never reached the provider gives everything back),
 and the usage is added to the job. A lease that ends with its
 reservation unused (completion, failure, cancellation, expiry) gives it
-back in the same transaction.
+back in the same transaction. The first call's reservation stays the
+lease's (`lease_reserved`) until that call settles, so a proxy that dies
+between the provider's answer and the settlement (chaos C-OR-02) loses
+only the correction: the lease's end returns the reservation, and a
+settlement that arrives after it debits what the call used. Only one call
+at a time uses it (`lease_call_open`, migration 0040): a call made while
+the first is still open reserves again, as a later call does.
 
 **Waiting:** the lease long-polls (up to 20 s). A trigger on `jobs`
 notifies `orrery_jobs` with the job's kind whenever a job becomes
@@ -1914,6 +1933,23 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
 | Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
 
+**Rolling upgrades** ([ADR 0038](adr/0038-migrate-then-roll-and-versioned-page-cursors.md)).
+The runbook for moving a deployment from N-1 to N:
+
+1. Run N's `orrery migrate` once. N-1 processes keep working on schema N: every
+   migration keeps the previous release's processes working (drill U-05).
+2. Replace the `ingest` and `worker` processes in any order; N-1 ones may run
+   beside N ones until the roll ends. Roll the `worker`s promptly: an N-1 worker
+   leading the rule scheduler does not advance a backfill whose stored cursor N
+   moved to a newer version.
+3. Replace the `api` processes together, or drain each behind the load balancer
+   before it stops, so one client's page walk is not served by both versions. A
+   page cursor is versioned and never portable to an older API: one a newer
+   process issued answers 400 `cursor_version_unsupported` (`details.field`
+   `cursor`), and the client restarts from the first page.
+4. Never start N-1 against schema N to roll back: it refuses (drill U-06).
+   Rolling back is a restore of the stores.
+
 Trace deletion and redaction ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md))
 reuse a fence and tombstones and remove physical data in a background pass;
 retention stays a separate decision and must reuse this path.
@@ -1991,7 +2027,8 @@ plus blob lifecycle rules).
     requests that returned nothing after waiting),
     `queue_rate_limited_total` (jobs deferred and calls refused by a
     bucket), `queue_job_outcomes_total{kind, outcome}` (`succeeded`,
-    `failed`, `retried`, `expired`, `cancelled`) and
+    `failed`, `retried`, `expired`, `requeued` (a lease that ended because
+    orrery could not answer; ADR 0039), `cancelled`) and
     `queue_jobs{kind, status}` (queued and leased jobs, sampled every
     15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
     this version knows, else `other`; `queue_compaction_backlog` (terminal jobs
@@ -2041,7 +2078,12 @@ plus blob lifecycle rules).
   dependency) and `/readyz` (readiness: checks the trace store, Postgres and
   the blob store concurrently, two seconds each, and answers 200 or 503 with
   `{"status", "checks": {"trace_store", "postgres", "blob_store"}}`, each
-  `ok` or `unavailable`, never an error message).
+  `ok` or `unavailable`, never an error message). The roles that acknowledge
+  writes (`all`, `ingest`) add `blob_store_writable`: a probe write of
+  `health/write-probe`, whose result stands for three seconds, so readiness
+  never writes per request and a blob root that stops taking writes (a
+  read-only file system, a revoked bucket policy) makes the process unready
+  within that time; `api` and `worker` only read the store, as before.
 - **Evaluator cost visibility:** because evaluator executions are traced, the
   cost of evaluation shows up in orrery itself.
 

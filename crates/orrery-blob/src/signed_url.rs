@@ -4,12 +4,17 @@
 //! The LangSmith SDKs download attachment URLs with a bare HTTP GET,
 //! without the API key, so the URL itself must authorize the download.
 //! A token binds the workspace, the blob key, the content type and an
-//! expiry, signed with HMAC-SHA256 under `ORRERY_URL_SIGNING_KEY`:
+//! expiry and original size/hash, signed with HMAC-SHA256 under
+//! `ORRERY_URL_SIGNING_KEY`:
 //!
 //! ```text
 //! token   = base64url(payload) "." base64url(HMAC-SHA256(key, payload))
-//! payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>}
+//! payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>, "i": {"s": <size>, "h": <BLAKE3>}}
 //! ```
+//!
+//! Legacy tokens omit `i`; their downloads need trusted stored metadata.
+//! Previous readers ignore the additive claim, so rolling fleets can read
+//! both formats without changing the route or the signature algorithm.
 //!
 //! Verification checks the signature in constant time before it parses
 //! anything, then the expiry, then that the key is an attachment of the
@@ -20,6 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use orrery_core::error::{ErrorCode, HasErrorCode};
 use orrery_core::ids::{WorkspaceId, WorkspaceScope};
+use orrery_core::run::Attachment;
 use orrery_core::secret::SecretBytes;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -75,6 +81,19 @@ pub struct SignedAttachment {
     pub content_type: String,
     /// When the token expires (Unix seconds).
     pub expires_at: i64,
+    /// Original metadata bound by the signature; absent in legacy tokens.
+    pub integrity: Option<AttachmentIntegrity>,
+}
+
+/// The original size and hash of signed attachment bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentIntegrity {
+    /// Original size in bytes.
+    #[serde(rename = "s")]
+    pub size_bytes: u64,
+    /// Original BLAKE3 hash (64 lowercase hex digits).
+    #[serde(rename = "h")]
+    pub blake3: String,
 }
 
 impl SignedAttachment {
@@ -90,6 +109,8 @@ struct Claims {
     k: String,
     t: String,
     e: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    i: Option<AttachmentIntegrity>,
 }
 
 /// Signs and verifies attachment URL tokens with one HMAC key.
@@ -124,9 +145,10 @@ impl UrlSigner {
         self.mac.clone()
     }
 
-    /// A token for reading the attachment `key` of the workspace of
+    /// A legacy token for reading the attachment `key` of the workspace of
     /// `scope`, served as `content_type`, valid until `expires_at` (Unix
-    /// seconds; usually now plus [`SIGNED_URL_TTL_SECONDS`]).
+    /// seconds; usually now plus [`SIGNED_URL_TTL_SECONDS`]). New URLs use
+    /// [`Self::sign_attachment`] to bind original integrity metadata.
     pub fn sign(
         &self,
         scope: &WorkspaceScope,
@@ -139,9 +161,34 @@ impl UrlSigner {
             k: key.to_owned(),
             t: content_type.to_owned(),
             e: expires_at,
+            i: None,
         };
+        self.sign_claims(&claims)
+    }
+
+    /// A token that also binds the original attachment size and hash, so
+    /// a download can check its bytes without consulting mutable metadata.
+    pub fn sign_attachment(
+        &self,
+        scope: &WorkspaceScope,
+        attachment: &Attachment,
+        expires_at: i64,
+    ) -> String {
+        self.sign_claims(&Claims {
+            w: scope.workspace_id(),
+            k: attachment.blob_key.clone(),
+            t: attachment.content_type.clone(),
+            e: expires_at,
+            i: Some(AttachmentIntegrity {
+                size_bytes: attachment.size_bytes,
+                blake3: attachment.blake3.clone(),
+            }),
+        })
+    }
+
+    fn sign_claims(&self, claims: &Claims) -> String {
         // Serializing a struct of strings and numbers cannot fail.
-        let payload = serde_json::to_vec(&claims).unwrap_or_default();
+        let payload = serde_json::to_vec(claims).unwrap_or_default();
         let mut mac = self.mac();
         mac.update(&payload);
         let tag = mac.finalize().into_bytes();
@@ -180,11 +227,21 @@ impl UrlSigner {
         if !keys::is_attachment(&claims.k) || !keys::belongs_to(&claims.k, &scope) {
             return Err(reject(TokenRejection::ForeignKey));
         }
+        if let Some(integrity) = &claims.i
+            && (integrity.blake3.len() != 64
+                || !integrity
+                    .blake3
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        {
+            return Err(reject(TokenRejection::Malformed));
+        }
         Ok(SignedAttachment {
             workspace_id: claims.w,
             key: claims.k,
             content_type: claims.t,
             expires_at: claims.e,
+            integrity: claims.i,
         })
     }
 }
@@ -233,12 +290,69 @@ mod tests {
         assert_eq!(authorized.key, key);
         assert_eq!(authorized.content_type, "image/png");
         assert_eq!(authorized.expires_at, NOW + SIGNED_URL_TTL_SECONDS);
+        assert!(
+            authorized.integrity.is_none(),
+            "legacy claims remain readable"
+        );
 
         let expired = signer
             .verify(&token, NOW + SIGNED_URL_TTL_SECONDS)
             .unwrap_err();
         assert_eq!(expired.reason, TokenRejection::Expired);
         assert_eq!(expired.error_code(), ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn signed_integrity_claims_are_authenticated_and_additive() {
+        #[derive(Deserialize)]
+        struct LegacyClaims {
+            w: WorkspaceId,
+            k: String,
+            t: String,
+            e: i64,
+        }
+
+        // CWE-354 / K1 / C-S3-04: verify the original signed hash.
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let attachment = Attachment {
+            name: "data".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size_bytes: 9,
+            blake3: blake3::hash(b"synthetic").to_hex().to_string(),
+            blob_key: attachment_key(scope.workspace_id()),
+        };
+        let signer = signer(1);
+        let token = signer.sign_attachment(&scope, &attachment, NOW + 60);
+        let authorized = signer.verify(&token, NOW).unwrap();
+        assert_eq!(
+            authorized.integrity,
+            Some(AttachmentIntegrity {
+                size_bytes: attachment.size_bytes,
+                blake3: attachment.blake3.clone(),
+            })
+        );
+        let (payload, tag) = token.split_once('.').unwrap();
+        let bytes = URL_SAFE_NO_PAD.decode(payload).unwrap();
+        // The previous reader's four-field claims accept the additive claim.
+        let old: LegacyClaims = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.w, scope.workspace_id());
+        assert_eq!(old.k, attachment.blob_key);
+        assert_eq!(old.t, attachment.content_type);
+        assert_eq!(old.e, NOW + 60);
+        let mut changed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        changed["i"]["s"] = serde_json::json!(10);
+        let forged = format!(
+            "{}.{tag}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap())
+        );
+        assert_eq!(
+            signer.verify(&forged, NOW).unwrap_err().reason,
+            TokenRejection::BadSignature
+        );
+        assert_eq!(
+            signer.verify(&token, NOW + 60).unwrap_err().reason,
+            TokenRejection::Expired
+        );
     }
 
     #[test]

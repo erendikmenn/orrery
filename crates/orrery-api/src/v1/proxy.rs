@@ -246,6 +246,7 @@ async fn answered(
     reservation: &CallReservation,
     answer: ProviderAnswer,
 ) -> Result<Response, Response> {
+    orrery_core::failpoint::crash(orrery_core::failpoint::PROXY_PROVIDER_ANSWERED_BEFORE_SETTLE);
     metrics()
         .llm_call_duration
         .get_or_create(&CallerLabels { caller: "proxy" })

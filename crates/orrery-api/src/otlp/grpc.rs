@@ -73,6 +73,7 @@ const fn code(grpc: GrpcCode) -> Code {
         GrpcCode::Unimplemented => Code::Unimplemented,
         GrpcCode::Unavailable => Code::Unavailable,
         GrpcCode::Unauthenticated => Code::Unauthenticated,
+        GrpcCode::DataLoss => Code::DataLoss,
     }
 }
 

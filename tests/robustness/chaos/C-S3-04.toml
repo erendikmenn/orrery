@@ -3,7 +3,7 @@ id = "C-S3-04"
 description = "bit flip in one offloaded payload blob and one archive segment; a truncated GET"
 expected_behavior = "payload read fails size/BLAKE3 verification with a clear 5xx, never returns garbage; replay counts the corrupt segment as failed (zstd content checksum), continues the others, never panics"
 topology = "split roles, one ingest, S3, HTTP-aware S3 proxy"
-coverage = "single-create durability and archive audit; three offloaded 100 KB payloads read while every 200 answer to a blob GET is cut half way: no read returns wrong data (object_store resumes a cut body with a range request), failures would have to be 5xx, reads recover after; a flipped byte in one stored payload blob must be refused with 502, 503 or 504 (X8 never allows 500) and never served: orrery answers 500, so this row fails until the coordinator decides that contract gap (D18); the corrupt archive segment half of the RB row is not covered"
+coverage = "single-create durability and archive audit; three offloaded 100 KB payloads read while every 200 answer to a blob GET is cut half way: no read returns wrong data (object_store resumes a cut body with a range request), failures would have to be 5xx, reads recover after; a flipped byte in one stored payload blob must be refused with exactly 502 and the code blob_corrupt (decision K1; X8 never allows 500) and never served; the corrupt archive segment half of the RB row is covered by crates/orrery-ingest/tests/replay_modes.rs, not by this run"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.

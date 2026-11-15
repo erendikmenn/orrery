@@ -52,7 +52,11 @@ info:
       its lease ended is 401.
     - **Pagination.** List endpoints are cursor-paginated: pass `limit` and
       the previous page's `next_cursor` as `cursor`; `next_cursor` is `null`
-      on the last page. Cursors are opaque.
+      on the last page. Cursors are opaque and versioned (ADR 0038): a
+      cursor a newer orrery issued, which this server cannot read, is 400
+      with code `cursor_version_unsupported` and `details.field` `cursor`;
+      restart from the first page. Any other unreadable cursor is 400
+      `invalid_request`.
     - **Time.** Timestamps are RFC 3339 strings in UTC with microsecond
       precision. Durations are milliseconds.
     - **Trace-store read deadline.** Each storage read, including waiting for
@@ -73,7 +77,10 @@ info:
       `Retry-After` seconds; missing master-key configuration is 503
       without Retry-After because recovery requires an operator), 500, and 501 with code `not_implemented` (an
       operation this server version does not implement yet, or a process
-      whose role does not serve the API: `ingest`, `worker`). An id in the
+      whose role does not serve the API: `ingest`, `worker`). A read that
+      needs a stored blob failing its integrity check (size or BLAKE3 hash
+      differs from its pointer) answers 502 with code `blob_corrupt` and no
+      `Retry-After`, never 500. An id in the
       path that is not a UUID names no resource: 404. Messages name what is
       wrong, never a submitted value. Secrets never appear in responses
       (provider secrets are write-only; an API key is returned once, at
@@ -530,7 +537,10 @@ paths:
       tags: [Runs]
       operationId: getRunPayload
       summary: Get a full payload value
-      description: The complete current value of one payload field, fetched from the blob store when offloaded.
+      description: |
+        The complete current value of one payload field, fetched from the
+        blob store when offloaded and checked against its pointer's size and
+        BLAKE3 hash: a blob that fails the check answers 502 `blob_corrupt`.
       responses:
         '200':
           description: The JSON value (for `error`, a JSON string).
@@ -541,6 +551,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BlobCorrupt'
   /runs/{run_id}/attachments/{name}:
     parameters:
       - $ref: '#/components/parameters/RunIdPath'
@@ -560,7 +572,11 @@ paths:
         Streams the attachment as a download (`Content-Disposition:
         attachment`, `X-Content-Type-Options: nosniff`, a sandboxing
         `Content-Security-Policy`, never cached), so an uploaded HTML file
-        cannot run on orrery's origin.
+        cannot run on orrery's origin. A stored blob of another size than
+        the attachment's answers 502 `blob_corrupt`; one of the same size
+        whose BLAKE3 hash differs ends the body with an error instead of
+        its last chunk (the 200 is sent before the bytes are read), so a
+        wrong value is never delivered whole.
       responses:
         '200':
           description: The attachment bytes, with the stored content type.
@@ -573,6 +589,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BlobCorrupt'
 
   /traces/query:
     post:
@@ -1350,7 +1368,8 @@ paths:
         The attachment of the example as of the requested version (the
         latest by default), as a download like run attachments
         (`Content-Disposition: attachment`, `nosniff`, a sandboxing
-        `Content-Security-Policy`, never cached).
+        `Content-Security-Policy`, never cached), checked like them: another
+        size answers 502 `blob_corrupt`, another hash ends the body early.
       parameters:
         - $ref: '#/components/parameters/AsOfVersion'
         - $ref: '#/components/parameters/AsOfTag'
@@ -1367,6 +1386,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BlobCorrupt'
 
   /experiments:
     get:
@@ -2836,7 +2857,12 @@ paths:
         `retry_after_seconds` when that is later (a provider's
         `Retry-After`, at most an hour), while it has attempts left; else,
         and for a non-retryable failure, the job ends `failed` with
-        `error` as its `last_error`. Fenced like the heartbeat.
+        `error` as its `last_error`. Fenced like the heartbeat. With `cause:
+        orrery_unavailable` the attempt is not consumed: the job is queued
+        again after 1 s doubling per such requeue to at most 60 s (at least
+        `retry_after_seconds`, capped at 60 s), unless it is older than the
+        queue's age deadline (a day) or a dependency is gone, when it ends
+        `failed`.
       security:
         - WorkerToken: []
       requestBody:
@@ -3125,6 +3151,16 @@ components:
             $ref: '#/components/schemas/Error'
     Conflict:
       description: The request conflicts with the current state (for example a duplicate name).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BlobCorrupt:
+      description: |
+        A stored blob (an offloaded payload or an attachment) failed its
+        integrity check: its size or BLAKE3 hash is not what its pointer
+        recorded. Code `blob_corrupt`, no `Retry-After` (a retry reads the
+        same bytes). Never a 500.
       content:
         application/json:
           schema:
@@ -5992,10 +6028,19 @@ components:
         attempts:
           type: integer
           minimum: 0
-          description: Leases so far. In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`).
+          description: Leases so far, the lease epoch (it never decreases). In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`).
+        charged_attempts:
+          type: integer
+          minimum: 0
+          description: The attempts the job consumed (`attempts - requeues`), the current lease's included while leased; only these count against `max_attempts` (ADR 0039).
+        requeues:
+          type: integer
+          minimum: 0
+          description: Leases that ended because orrery could not answer (a worker's `orrery_unavailable` failure, a lease that expired under a Postgres restart). They consume no attempt.
         max_attempts:
           type: integer
           minimum: 1
+          description: The attempts the job may consume (`charged_attempts`).
         run_after:
           $ref: '#/components/schemas/Timestamp'
         locked_until:
@@ -6185,7 +6230,16 @@ components:
           type: integer
           minimum: 0
           maximum: 3600
-          description: A provider's `Retry-After`, honored when the job is queued again.
+          description: A provider's `Retry-After` (or orrery's, with `orrery_unavailable`), honored when the job is queued again.
+        cause:
+          type: string
+          enum: [job, orrery_unavailable]
+          default: job
+          description: |
+            `job`: the job's own failure, which consumes its attempt.
+            `orrery_unavailable`: orrery could not answer the worker (503 or
+            429, a timeout, no connection), which requeues the job without
+            consuming an attempt and ignores `retryable` (ADR 0039).
     ChatCompletionRequest:
       type: object
       required: [messages]

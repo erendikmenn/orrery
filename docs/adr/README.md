@@ -52,6 +52,8 @@ current design as a whole is described in
 | [0035](0035-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
 | [0036](0036-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
 | [0037](0037-producer-profiles-for-model-calls.md) | Recognize model calls by producer profile, never by evidence | Accepted |
+| [0038](0038-migrate-then-roll-and-versioned-page-cursors.md) | Migrate, then roll; page cursors are versioned and never portable to an older API | Accepted |
+| [0039](0039-attempts-are-consumed-only-by-a-jobs-own-failures.md) | Attempts are consumed only by a job's own failures | Accepted |
 | [0043](0043-network-isolation-for-code-evaluators.md) | Network isolation for code evaluators | Accepted |
 
 ## Writing a new ADR

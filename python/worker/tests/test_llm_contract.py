@@ -11,7 +11,13 @@ import httpx
 import pytest
 from fake_orrery import JOB_KEY, job
 
-from orrery_worker.jobs import FatalError, JobError, LeasedJob, RetryableError
+from orrery_worker.jobs import (
+    FatalError,
+    JobError,
+    LeasedJob,
+    OrreryUnavailableError,
+    RetryableError,
+)
 from orrery_worker.llm import (
     ChatResult,
     CredentialUnusableError,
@@ -139,9 +145,9 @@ async def test_anything_else_in_a_200_is_not_a_chat_completion(response: httpx.R
 @pytest.mark.parametrize(
     ("status", "error"),
     [
-        (429, RetryableError),
+        (429, OrreryUnavailableError),
         (502, RetryableError),
-        (503, RetryableError),
+        (503, OrreryUnavailableError),
         (504, RetryableError),
         (500, FatalError),
         (400, FatalError),
@@ -152,6 +158,7 @@ async def test_anything_else_in_a_200_is_not_a_chat_completion(response: httpx.R
     ],
 )
 async def test_each_status_is_its_job_error_and_says_so(status: int, error: type[JobError]) -> None:
+    """AC:QUE-014 / WRK-018: classify retry causes without charging local throttles."""
     response = httpx.Response(status, json={"error": {"code": "c"}}, headers={"retry-after": "12"})
     with pytest.raises(error) as raised:
         await Proxy(response).provider().chat(MESSAGES)
@@ -159,6 +166,20 @@ async def test_each_status_is_its_job_error_and_says_so(status: int, error: type
     assert str(raised.value) == f"the LLM proxy answered {status} (c)"
     if isinstance(raised.value, RetryableError):
         assert raised.value.retry_after == 12.0
+
+
+async def test_provider_throttling_still_consumes_a_job_attempt() -> None:
+    """AC:QUE-014 / K3: distinguish the provider's refusal from local buckets."""
+    response = httpx.Response(
+        429,
+        json={"error": {"code": "overloaded", "details": {"provider_status": 429}}},
+        headers={"retry-after": "7"},
+    )
+    with pytest.raises(RetryableError) as raised:
+        await Proxy(response).provider().chat(MESSAGES)
+    assert type(raised.value) is RetryableError
+    assert raised.value.retry_after == 7.0
+    assert str(raised.value) == "the LLM proxy answered 429 (overloaded)"
 
 
 async def test_a_refusal_names_the_providers_status() -> None:

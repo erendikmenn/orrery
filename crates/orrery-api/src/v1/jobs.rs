@@ -28,6 +28,8 @@ pub fn job_json(job: &Job) -> Value {
         "status": job.status.as_str(),
         "priority": job.priority.as_str(),
         "attempts": job.attempts,
+        "charged_attempts": job.charged_attempts(),
+        "requeues": job.requeues,
         "max_attempts": job.max_attempts,
         "run_after": job.run_after,
         "locked_until": job.locked_until,
@@ -134,6 +136,9 @@ pub async fn list(
         .map_err(|error| match error {
             QueueError::Store(orrery_meta::MetaError::InvalidCursor) => {
                 invalid("cursor", "is not a cursor of this list")
+            }
+            QueueError::Store(orrery_meta::MetaError::CursorVersionUnsupported) => {
+                ApiError::cursor_version_unsupported()
             }
             other => queue_error(other),
         })?;

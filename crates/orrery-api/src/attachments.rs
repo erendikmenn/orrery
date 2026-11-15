@@ -15,14 +15,15 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse as _, Response};
-use orrery_blob::signed_url::SIGNED_URL_TTL_SECONDS;
+use orrery_blob::signed_url::{AttachmentIntegrity, SIGNED_URL_TTL_SECONDS};
 use orrery_blob::{BlobError, BlobStream};
 use orrery_core::error::{ErrorCode, HasErrorCode as _};
-use orrery_core::ids::WorkspaceScope;
+use orrery_core::ids::{DatasetId, ExampleId, RunId, WorkspaceScope};
+use orrery_core::run::Attachment;
 use orrery_core::time::Timestamp;
 use url::Url;
 
-use crate::error::LangSmithError;
+use crate::error::{ApiError, LangSmithError};
 use crate::state::AppState;
 
 /// The route of signed attachment downloads.
@@ -32,7 +33,7 @@ fn unix_seconds(at: Timestamp) -> i64 {
     at.as_micros().div_euclid(1_000_000)
 }
 
-/// The absolute, self-authorizing URL of the attachment `key` of the
+/// The absolute, self-authorizing URL of `attachment` of the
 /// workspace of `scope`, valid for an hour. `request_base` is the scheme
 /// and host the listing request reached (used when `ORRERY_PUBLIC_URL` is
 /// not set). `None` in a process without a signing key.
@@ -40,15 +41,49 @@ pub fn signed_attachment_url(
     state: &AppState,
     request_base: &Url,
     scope: &WorkspaceScope,
-    key: &str,
-    content_type: &str,
+    attachment: &Attachment,
 ) -> Option<String> {
     let signer = state.url_signer()?;
     let expires_at = unix_seconds(Timestamp::now()) + SIGNED_URL_TTL_SECONDS;
-    let token = signer.sign(scope, key, content_type, expires_at);
+    let token = signer.sign_attachment(scope, attachment, expires_at);
     let base = state.public_url().unwrap_or(request_base);
     let base = base.as_str().trim_end_matches('/');
     Some(format!("{base}/langsmith/attachments/{token}"))
+}
+
+/// Legacy tokens lack an integrity claim. Use trusted metadata still
+/// referencing their exact blob, never a hash computed from the bytes
+/// being checked. Without that metadata the download fails closed.
+async fn legacy_attachment(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    key: &str,
+) -> Result<Option<Attachment>, ApiError> {
+    let parts: Vec<_> = key.split('/').collect();
+    match parts.as_slice() {
+        ["attachments", _, _, _, _, run, _, _] => {
+            let Ok(run) = run.parse::<RunId>() else {
+                return Ok(None);
+            };
+            Ok(state
+                .storage()
+                .attachment_by_blob_key(scope, run, key)
+                .await?)
+        }
+        ["examples", _, dataset, example, _, "attachments", _] => {
+            let (Ok(dataset), Ok(example)) =
+                (dataset.parse::<DatasetId>(), example.parse::<ExampleId>())
+            else {
+                return Ok(None);
+            };
+            Ok(state
+                .meta()
+                .examples()
+                .attachment_by_blob_key(scope, dataset, example, key)
+                .await?)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// `GET /langsmith/attachments/{token}`.
@@ -68,7 +103,30 @@ pub async fn download(State(state): State<AppState>, Path(token): Path<String>) 
     // scope comes from the token, not from a `Tenant`.
     #[allow(clippy::disallowed_methods)]
     let scope = authorized.scope();
-    let blob = match state.blob().open_attachment(&scope, &authorized.key).await {
+    let integrity = match authorized.integrity {
+        Some(integrity) => integrity,
+        None => match legacy_attachment(&state, &scope, &authorized.key).await {
+            Ok(Some(attachment)) => AttachmentIntegrity {
+                size_bytes: attachment.size_bytes,
+                blake3: attachment.blake3,
+            },
+            Ok(None) => {
+                return LangSmithError::new(ErrorCode::NotFound, "attachment not found")
+                    .into_response();
+            }
+            Err(error) => return LangSmithError::new(error.code, error.message).into_response(),
+        },
+    };
+    let blob = match state
+        .blob()
+        .open_attachment_verified(
+            &scope,
+            &authorized.key,
+            integrity.size_bytes,
+            &integrity.blake3,
+        )
+        .await
+    {
         Ok(blob) => blob,
         Err(BlobError::NotFound) => {
             return LangSmithError::new(ErrorCode::NotFound, "attachment not found")

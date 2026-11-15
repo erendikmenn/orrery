@@ -81,6 +81,13 @@ impl Failure {
                 tracing::warn!(error = %error, "the {store} is unavailable");
                 Self::new(code, format!("the {store} is unavailable; retry later"))
             }
+            ErrorCode::BlobCorrupt => {
+                tracing::error!(error = %error, "a {store} blob failed its integrity check");
+                Self::new(
+                    code,
+                    format!("a blob of the {store} failed its integrity check"),
+                )
+            }
             _ => {
                 tracing::error!(error = %error, "a {store} request failed");
                 Self::new(ErrorCode::Internal, "internal error")
@@ -97,6 +104,9 @@ impl Failure {
                 ErrorCode::Unprocessable,
                 format!("{field}: {}", self.message),
             ),
+            Some(field) if self.code == ErrorCode::CursorVersionUnsupported => {
+                LangSmithError::new(self.code, format!("{field}: {}", self.message))
+            }
             _ => LangSmithError::new(self.code, self.message),
         }
     }
@@ -107,6 +117,9 @@ impl Failure {
         match self.field {
             Some(field) if self.code == ErrorCode::InvalidRequest => {
                 ApiError::invalid(&ValidationError::new(field, self.message))
+            }
+            Some(_) if self.code == ErrorCode::CursorVersionUnsupported => {
+                ApiError::cursor_version_unsupported()
             }
             _ => ApiError::new(self.code, self.message),
         }
@@ -135,6 +148,12 @@ impl From<MetaError> for Failure {
     fn from(error: MetaError) -> Self {
         match error {
             MetaError::InvalidCursor => Self::invalid("cursor", "is not a cursor of this list"),
+            MetaError::CursorVersionUnsupported => Self {
+                code: ErrorCode::CursorVersionUnsupported,
+                field: Some("cursor".to_owned()),
+                message: "comes from a newer orrery version; restart from the first page"
+                    .to_owned(),
+            },
             MetaError::Conflict { .. } => {
                 Self::new(ErrorCode::Conflict, "conflicts with an existing resource")
             }

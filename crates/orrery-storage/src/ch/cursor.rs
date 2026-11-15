@@ -97,12 +97,22 @@ pub(crate) fn encode<T: Serialize>(kind: &str, position: &T) -> String {
     format!("{kind}.{}", URL_SAFE_NO_PAD.encode(json))
 }
 
-/// Decodes a cursor of `kind`.
+/// Decodes a cursor of `kind`; a cursor of a later version of the same
+/// list is [`StorageError::CursorVersionUnsupported`] (ADR 0038).
 pub(crate) fn decode<T: DeserializeOwned>(kind: &str, cursor: &str) -> Result<T, StorageError> {
     let encoded = cursor
         .strip_prefix(kind)
         .and_then(|rest| rest.strip_prefix('.'))
-        .ok_or(StorageError::InvalidCursor)?;
+        .ok_or_else(|| {
+            let newer = cursor
+                .split_once('.')
+                .is_some_and(|(other, _)| orrery_core::page::is_newer_kind(kind, other));
+            if newer {
+                StorageError::CursorVersionUnsupported
+            } else {
+                StorageError::InvalidCursor
+            }
+        })?;
     let json = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| StorageError::InvalidCursor)?;
@@ -126,6 +136,12 @@ mod tests {
         assert!(list.encode(IdOrder::Bytes, &7_i64).starts_with("list2."));
         assert!(list.encode(IdOrder::Halves, &7_i64).starts_with("list1."));
         for other in [encode("list3", &7_i64), encode("list11", &7_i64)] {
+            assert!(matches!(
+                list.decode::<i64>(&other),
+                Err(StorageError::CursorVersionUnsupported)
+            ));
+        }
+        for other in [encode("list0", &7_i64), encode("turns3", &7_i64)] {
             assert!(matches!(
                 list.decode::<i64>(&other),
                 Err(StorageError::InvalidCursor)

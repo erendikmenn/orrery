@@ -288,6 +288,7 @@ fn decode_version_cursor(text: &str) -> Result<i64, MetaError> {
         .decode(text)
         .map_err(|_| MetaError::InvalidCursor)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| MetaError::InvalidCursor)?;
+    crate::cursor::refuse_newer(VERSION_CURSOR, text)?;
     let version = text
         .strip_prefix(VERSION_CURSOR)
         .and_then(|rest| rest.strip_prefix(':'))
@@ -775,6 +776,14 @@ impl<'a> Datasets<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_cursor_of_a_newer_version_is_refused_as_such() {
+        assert!(matches!(
+            decode_version_cursor(&URL_SAFE_NO_PAD.encode("d2:3")),
+            Err(MetaError::CursorVersionUnsupported)
+        ));
+    }
 
     #[test]
     fn version_cursors_round_trip() {

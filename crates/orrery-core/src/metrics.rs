@@ -128,7 +128,9 @@ pub struct JobOutcomeLabels {
     /// A known job kind, or `other`.
     pub kind: &'static str,
     /// `succeeded`, `failed`, `retried` (a retryable failure queued again),
-    /// `expired` (a lease the reaper requeued) or `cancelled`.
+    /// `expired` (a lease the reaper requeued), `requeued` (a lease that
+    /// ended because orrery could not answer, which consumes no attempt;
+    /// ADR 0039) or `cancelled`.
     pub outcome: &'static str,
 }
 

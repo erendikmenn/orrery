@@ -25,7 +25,7 @@ use orrery_core::feedback::{
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
-use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
+use orrery_core::run::{Attachment, RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
 use orrery_core::stats::{ProjectStats, RootlessCounts, StatsBucket, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
@@ -267,6 +267,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         run_id: RunId,
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError>;
+
+    /// Original metadata for an exact attachment blob of a run, including
+    /// retained older uploads of the same name. Legacy signed URLs use
+    /// this to verify bytes rather than trusting their current extent.
+    async fn attachment_by_blob_key(
+        &self,
+        scope: &WorkspaceScope,
+        run_id: RunId,
+        key: &str,
+    ) -> Result<Option<Attachment>, StorageError>;
 
     /// The merged state of several runs, each named with its trace, as
     /// [`Storage::get_run`] returns it (full payloads, attachments,

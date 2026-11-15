@@ -172,7 +172,12 @@ inventory review. The recorded sites include SQL timestamp defaults, queue lease
 scheduler fresh/settle scans, experiment status thresholds, ingest deferral,
 network deadlines, shutdown, and worker CPU/wall limits. Each source names its
 functions, affected criteria and current test controls. `just registry` checks
-the anchors against the checkout and exports them in the matrix. This is an
+the anchors against the checkout and exports them in the matrix. Decision K2 adds three
+anchors in `orrery-api`'s `health.rs`: the blob-root write probe's interval and its
+monotonic-clock check. Decision K3 adds eleven: the heartbeat's `renewed_at` (the lease's
+anchor now includes it), the requeue backoff, the reaper's (its retry backoff anchor
+moves with it into `decide`) and their cap, the age deadline and its default, and the
+reaper's comparison with the Postgres start time. This is an
 implementation inventory, not a new clock abstraction or a coverage claim.
 
 Notable controls already available are `SeqClock::with_time_source`, explicit
@@ -184,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,856** runner-discovered cases in
-the root test suites: 1,630 Rust, 5,195 pytest (including 2,563 in
-`python/security` and 877 in `python/reality`), 109 Node e2e and 1922 UI tests. The
-body review maps 3,912 tests and retains 4,944 with empty mappings. The UI's browser
+[existing-tests/](existing-tests/) records **8,916** runner-discovered cases in
+the root test suites: 1,659 Rust, 5,225 pytest (including 2,563 in
+`python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
+body review maps 3,912 tests and retains 5,004 with empty mappings. The UI's browser
 tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -197,6 +202,15 @@ always reports the current inventory.
 The secret scanner's UI display fixture classification adds three unmapped tooling
 cases. The pinned CLI checks the exact fixture and neighboring values and paths in
 the working tree and deleted history; no whole file, commit or rule is excluded.
+The Ops corrective review adds twenty-five unmapped cases: local/provider429
+classification, seven primary classification cases, thirteen persistence recovery,
+reconciliation, dry-run and lease controls, the readiness mutex deadline,
+authenticated token metadata, signed SDK integrity and withholding corrupt bytes
+across empty transport frames. Existing payload-size corruption and maximum-token
+controls are strengthened. A separate registry tooling control recognizes Python
+3.12 generic clock functions while preserving missing-name and stale-line guards.
+One unmapped campaign-tooling boundary case checks the child build settings,
+provider credential exclusion and exact preservation of allocated ports/project.
 The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
@@ -397,6 +411,44 @@ judge string or a result that cannot travel as JSON, mapped to EVL-012 and EVL-0
 one unmapped case in which an evaluator error carries no lone surrogate; RT-06
 (CWE-526) one, no process outside the evaluator lends it its environment, and RT-07
 (CWE-770) one, a fork burst stops at the task limit, both mapped to WRK-024.
+Decision K1 (chaos C-S3-04, a corrupt blob answers 502 `blob_corrupt`) adds five
+unmapped Rust cases: the code's status, the blob error's code, a checked attachment
+read that refuses another size and never ends a wrong value, and two against real
+stores (a corrupt offloaded payload on both read surfaces, a corrupt attachment).
+Its archive half adds one more against real stores: a replay counts a segment with a
+flipped bit as failed and replays the others.
+Decision K2 (chaos C-S3-08, `/readyz` of the writing roles probes the blob root) adds
+three unmapped Rust cases: the probe write on a read-only root, and against real
+stores a read-only root that makes a writing role unready until it is writable again
+and twenty polls inside the interval that write the probe once.
+Decision K5 (ADR 0038, versioned page cursors) adds five unmapped Rust cases: the new
+code's status, cursor kinds split into list and version, a newer metadata cursor and a
+newer dataset version cursor refused as such, and against real stores a newer runs and
+projects cursor answered 400 `cursor_version_unsupported`. Two existing cursor cases
+change: a run cursor of a later version of its list is now that refusal, not an invalid
+cursor, and the metadata list's foreign cursors name another list instead of `m2`.
+Decision K3 (ADR 0039, attempts consumed only by a job's own failures) adds 13 unmapped
+cases: four Rust cases of the queue against real stores (orrery-side endings consume no
+attempt while the lease epoch keeps fencing, the job's own failures still exhaust its
+attempts, the age deadline ends the requeues, an expiry under a Postgres restart is
+requeued uncharged) and one of the worker API (the `cause` field); seven pytest cases
+in `python/worker` (the cause reported and sent, 429 and 503 and silence as orrery
+unavailable, the last attempt counted in consumed attempts and never ended by orrery's
+unavailability, the consumed attempts read with a fallback); and one UI case, the jobs
+table showing consumed attempts. Three parameter cases of `python/worker` are renamed,
+their expected error now `OrreryUnavailableError`, with bodies unchanged, and the queue's
+lease unit case builds its lock with the two new fields.
+Decision K9 (C-OR-02's proxy failpoint) adds two unmapped Rust cases against real
+stores: a first LLM call that never settles leaves its reservation with the lease, whose
+end returns it, and a settled one takes it from the lease once. Its follow-up adds one
+more: a call made while the first is still open reserves anew (`lease_call_open`,
+migration 0040), and two existing queue cases now settle the call, or expect the
+reservation still the lease's, before the lease ends.
+The fix of the feedback lock pool's self-deadlock that C-PG-03 found under decision K3 adds
+two unmapped Rust cases against real stores: with one lock connection every feedback write
+path answers, and sixteen concurrent creates over two lock connections all succeed.
+Its eleventh failpoint adds one unmapped Rust unit case: the eleven points of RB H5 have
+distinct names, each armed by its own name only.
 The network isolation of code evaluators (decision K8, ADR 0043) adds 38 pytest
 cases: 34 in `python/worker`'s `test_sandbox_network.py` (16 ways out of the network,
 each refused with EACCES; what stays open; the weaker sandbox; a child that cannot
@@ -453,7 +505,7 @@ The namespace diagnostic review replaces one host-specific errno assertion
 with two controlled EINVAL/EPERM cases and adds a real-kernel refusal check,
 a net two unmapped cases. The real child still must fail closed before its
 source runs and report the refusal observed in a fresh interpreter.
-Existing assertion bodies in other changed files retain their scope.
+Existing criterion mappings retain their scope.
 The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record

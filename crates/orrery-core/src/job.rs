@@ -361,6 +361,30 @@ pub fn retry_delay(attempt: u32, retry_after: Option<Duration>, jitter: f64) -> 
     retry_after.map_or(delay, |after| delay.max(after.min(MAX_RETRY_AFTER)))
 }
 
+/// Requeues after orrery could not answer back off exponentially from
+/// [`BACKOFF_BASE`] up to this delay (ADR 0039).
+pub const REQUEUE_CAP: Duration = Duration::from_secs(60);
+
+/// The delay before a job is leased again after its `requeue`-th requeue
+/// (1-based), a lease that ended because orrery could not answer:
+/// exponential from [`BACKOFF_BASE`], doubling up to [`REQUEUE_CAP`], with
+/// equal jitter like [`retry_delay`], and at least `retry_after` (an
+/// overloaded orrery's `Retry-After`, at most [`REQUEUE_CAP`]).
+pub fn requeue_delay(requeue: u32, retry_after: Option<Duration>, jitter: f64) -> Duration {
+    let doublings = requeue.saturating_sub(1).min(20);
+    let exponential = BACKOFF_BASE
+        .saturating_mul(1_u32 << doublings)
+        .min(REQUEUE_CAP);
+    let half = exponential / 2;
+    let jitter = if jitter.is_finite() {
+        jitter.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let delay = half + half.mul_f64(jitter);
+    retry_after.map_or(delay, |after| delay.max(after.min(REQUEUE_CAP)))
+}
+
 /// A random jitter in `[0, 1)` for [`retry_delay`].
 pub fn random_jitter() -> f64 {
     let mut bytes = [0_u8; 4];

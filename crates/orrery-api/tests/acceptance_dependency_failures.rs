@@ -121,8 +121,10 @@ async fn acceptance_info_survives_unavailable_stores_and_ingest_shutdown() {
     assert_eq!(readiness.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         readiness.body["checks"],
+        // A role that acknowledges writes probes the blob root too (K2).
         json!({
-            "trace_store":"unavailable", "postgres":"unavailable", "blob_store":"unavailable"
+            "trace_store":"unavailable", "postgres":"unavailable", "blob_store":"unavailable",
+            "blob_store_writable":"unavailable"
         })
     );
     for drained in [false, true] {

@@ -64,6 +64,8 @@ pub const fn otlp_status(code: ErrorCode) -> (StatusCode, GrpcCode, bool) {
         | ErrorCode::GatewayTimeout => {
             (StatusCode::SERVICE_UNAVAILABLE, GrpcCode::Unavailable, true)
         }
+        // K1: a blob that fails its integrity check reads the same on a retry.
+        ErrorCode::BlobCorrupt => (StatusCode::BAD_GATEWAY, GrpcCode::DataLoss, false),
         ErrorCode::NotImplemented => (StatusCode::NOT_IMPLEMENTED, GrpcCode::Unimplemented, false),
         ErrorCode::MethodNotAllowed => (
             StatusCode::METHOD_NOT_ALLOWED,
@@ -76,6 +78,7 @@ pub const fn otlp_status(code: ErrorCode) -> (StatusCode, GrpcCode, bool) {
             false,
         ),
         ErrorCode::InvalidRequest
+        | ErrorCode::CursorVersionUnsupported
         | ErrorCode::NotFound
         | ErrorCode::Conflict
         | ErrorCode::Unprocessable => (StatusCode::BAD_REQUEST, GrpcCode::InvalidArgument, false),

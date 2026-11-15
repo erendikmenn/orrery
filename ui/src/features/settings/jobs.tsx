@@ -59,7 +59,10 @@ function jobColumns(rowLink: (job: Job) => ReactNode, now: number): DataColumn<J
     {
       id: "attempts",
       header: "Attempts",
-      cell: (job) => <MonoValue>{`${job.attempts} of ${job.max_attempts}`}</MonoValue>,
+      // Only the attempts the job consumed count (ADR 0039); an older server sends none.
+      cell: (job) => (
+        <MonoValue>{`${job.charged_attempts ?? job.attempts} of ${job.max_attempts}`}</MonoValue>
+      ),
     },
     { id: "error", header: "Last error", cell: lastErrorCell },
     {

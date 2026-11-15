@@ -47,11 +47,18 @@ pub enum ErrorCode {
     /// A provider orrery called on the client's behalf did not answer in
     /// time (HTTP 504).
     GatewayTimeout,
+    /// A stored blob (an offloaded payload, an attachment, an archive
+    /// segment) failed its integrity check: its bytes are not what its
+    /// pointer recorded (HTTP 502). Retrying reads the same bytes.
+    BlobCorrupt,
+    /// A page cursor of a newer version than this server reads (HTTP
+    /// 400): a client restarts the walk from the first page (ADR 0038).
+    CursorVersionUnsupported,
 }
 
 impl ErrorCode {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::InvalidRequest,
         Self::Unauthorized,
         Self::Forbidden,
@@ -67,6 +74,8 @@ impl ErrorCode {
         Self::UnsupportedMediaType,
         Self::BadGateway,
         Self::GatewayTimeout,
+        Self::BlobCorrupt,
+        Self::CursorVersionUnsupported,
     ];
 
     /// The stable string used as the `code` of API error bodies.
@@ -87,13 +96,15 @@ impl ErrorCode {
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::BadGateway => "bad_gateway",
             Self::GatewayTimeout => "gateway_timeout",
+            Self::BlobCorrupt => "blob_corrupt",
+            Self::CursorVersionUnsupported => "cursor_version_unsupported",
         }
     }
 
     /// The HTTP status code for this category.
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::InvalidRequest => 400,
+            Self::InvalidRequest | Self::CursorVersionUnsupported => 400,
             Self::Unauthorized => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
@@ -106,7 +117,7 @@ impl ErrorCode {
             Self::NotImplemented => 501,
             Self::MethodNotAllowed => 405,
             Self::UnsupportedMediaType => 415,
-            Self::BadGateway => 502,
+            Self::BadGateway | Self::BlobCorrupt => 502,
             Self::GatewayTimeout => 504,
         }
     }
@@ -204,6 +215,23 @@ mod tests {
         assert_eq!(ErrorCode::Unavailable.to_string(), "unavailable");
         assert!(ErrorCode::Unavailable.is_retryable());
         assert!(!ErrorCode::InvalidRequest.is_retryable());
+    }
+
+    #[test]
+    fn a_newer_cursor_is_a_bad_request_with_its_own_code() {
+        assert_eq!(
+            ErrorCode::CursorVersionUnsupported.as_str(),
+            "cursor_version_unsupported"
+        );
+        assert_eq!(ErrorCode::CursorVersionUnsupported.http_status(), 400);
+        assert!(!ErrorCode::CursorVersionUnsupported.is_retryable());
+    }
+
+    #[test]
+    fn a_corrupt_blob_is_a_bad_gateway_that_retrying_does_not_fix() {
+        assert_eq!(ErrorCode::BlobCorrupt.as_str(), "blob_corrupt");
+        assert_eq!(ErrorCode::BlobCorrupt.http_status(), 502);
+        assert!(!ErrorCode::BlobCorrupt.is_retryable());
     }
 
     #[test]

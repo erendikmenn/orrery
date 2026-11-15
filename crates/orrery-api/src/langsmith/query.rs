@@ -145,6 +145,9 @@ fn store_error(error: &StorageError) -> LangSmithError {
     match error {
         StorageError::Invalid(validation) => invalid(validation),
         StorageError::InvalidCursor => bad_request("cursor: is not a cursor of this query"),
+        StorageError::CursorVersionUnsupported => {
+            bad_request("cursor: comes from a newer orrery version; restart from the first page")
+        }
         other => {
             tracing::warn!(error = %other, "a LangSmith runs query failed");
             let detail = match other.error_code() {

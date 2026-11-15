@@ -111,6 +111,8 @@ def environment(run_id: str) -> dict[str, str]:
         env[key] = os.environ[key]
     env.update(
         {
+            "CARGO_INCREMENTAL": "0",
+            "CARGO_PROFILE_DEV_DEBUG": "0",
             "ORRERY_TEST_DATABASE": "orrery_it_" + uuid.uuid4().hex,
             "ORRERY_TEST_IMAGE": f"orrery-campaign-backend:{run_id}",
             "ORRERY_FAULTPROXY_IMAGE": f"orrery-campaign-proxy:{run_id}",

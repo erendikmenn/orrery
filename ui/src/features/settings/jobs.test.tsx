@@ -268,6 +268,18 @@ describe("the list of jobs", () => {
     expect(screen.getByText("2 jobs")).toBeDefined();
   });
 
+  it("counts only the attempts a job consumed, not its requeues", async () => {
+    // Seven leases, five of them ended because orrery could not answer (ADR 0039).
+    renderApp(
+      JOBS,
+      withJobs([job({ status: "queued", attempts: 7, requeues: 5, charged_attempts: 2 })]),
+    );
+    const table = await screen.findByRole("table", { name: "Jobs" });
+    const row = within(table).getByRole("link", { name: JOB_ID }).closest('[role="row"]');
+    expect(row?.textContent).toContain("2 of 3");
+    expect(row?.textContent).not.toContain("7 of 3");
+  });
+
   it("shows a job that retried after an error without calling it failed", async () => {
     renderApp(JOBS, withJobs([job({ status: "queued", last_error: "lease expired" })]));
     await screen.findByRole("table", { name: "Jobs" });

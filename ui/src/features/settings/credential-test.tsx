@@ -52,7 +52,7 @@ function checkResult(job: Job): { ok?: unknown; model?: unknown; latency_ms?: un
 }
 
 function jobOutcome(job: Job): Outcome {
-  const attempts = `${job.attempts} of ${job.max_attempts}`;
+  const attempts = `${job.charged_attempts ?? job.attempts} of ${job.max_attempts}`;
   const jobFacts: Outcome["facts"] = [
     ["Job", job.id],
     ["Status", job.status],
