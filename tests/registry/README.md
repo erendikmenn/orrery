@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,734** runner-discovered cases in
-the root test suites: 1,651 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,735** runner-discovered cases in
+the root test suites: 1,652 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1924 UI tests. The
-body review maps 3,907 tests and retains 4,827 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,828 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -508,3 +508,5 @@ hide a selected missing-parent sibling. Narrow-range positive controls and
 ordinary losing-root rows establish that the broad root-only omission is real.
 
 Two unmapped real-ClickHouse/Postgres cases cover failed pipelined writes followed by recovery and archived retries, for single and batched creates. Existing assertions and mappings are retained.
+
+One unmapped real-ClickHouse/Postgres regression checks repeated workspace selectors through server replay, including raw physical event counts and the summary count. All prior assertions and mappings remain unchanged.

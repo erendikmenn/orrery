@@ -54,6 +54,25 @@ impl Default for ReplayOptions {
     }
 }
 
+/// Resolve selectors once before target checks or per-workspace dispatch.
+async fn selected_workspaces(
+    blob: &BlobStore,
+    options: &ReplayOptions,
+) -> anyhow::Result<Vec<WorkspaceId>> {
+    let mut workspaces = if options.workspaces.is_empty() {
+        blob.list_archive_workspaces()
+            .await
+            .context("cannot list the archive")?
+    } else {
+        options.workspaces.clone()
+    };
+    // A selector denotes a workspace, not another concurrent replay of it.
+    // Deduplicate before both emptiness checks and independent replay states.
+    workspaces.sort_unstable();
+    workspaces.dedup();
+    Ok(workspaces)
+}
+
 /// Replays the archive and returns the summary that `orrery replay`
 /// prints.
 pub async fn replay(config: &Config, options: &ReplayOptions) -> anyhow::Result<serde_json::Value> {
@@ -70,13 +89,7 @@ pub async fn replay(config: &Config, options: &ReplayOptions) -> anyhow::Result<
     let blob = BlobStore::open(&config.blob_url)
         .await
         .context("cannot open the blob store")?;
-    let workspaces = if options.workspaces.is_empty() {
-        blob.list_archive_workspaces()
-            .await
-            .context("cannot list the archive")?
-    } else {
-        options.workspaces.clone()
-    };
+    let workspaces = selected_workspaces(&blob, options).await?;
     let mut empty = BTreeMap::new();
     for workspace in &workspaces {
         let holds = storage

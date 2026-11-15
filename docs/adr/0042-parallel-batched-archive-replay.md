@@ -44,7 +44,9 @@ so digests equal the live store's.
    every stored run, since it wrote them, and a run it never wrote is not
    looked up: a first create costs no read.
 4. **Workspaces replay in parallel.** `orrery replay --parallel <n>` (default 4)
-   replays that many workspaces at once, each in archive order; workspaces
+   replays that many distinct workspaces at once, each in archive order;
+   selectors are deduplicated before target emptiness checks and dispatch, so
+   each workspace has one replay state and one complete report. Workspaces
    share no order. The next archive segment is read while one is replayed.
 5. `Ingest::replay_record`, replaying one record alone, keeps waiting for its
    writes.
