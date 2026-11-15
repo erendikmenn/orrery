@@ -49,13 +49,17 @@ impl WriteProbe {
     /// Whether the blob store took the probe write, as of at most
     /// `interval` ago. Concurrent callers wait for the one probe in flight.
     async fn writable(&self, blob: &orrery_blob::BlobStore) -> bool {
-        let mut last = self.last.lock().await;
+        let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;
+        let Ok(mut last) = tokio::time::timeout_at(deadline, self.last.lock()).await else {
+            tracing::warn!(check = "blob_store_writable", "readiness check timed out");
+            return false;
+        };
         if let Some((at, ok)) = *last
             && at.elapsed() < self.interval
         {
             return ok;
         }
-        let ok = check("blob_store_writable", blob.probe_write()).await;
+        let ok = check_until("blob_store_writable", deadline, blob.probe_write()).await;
         *last = Some((std::time::Instant::now(), ok));
         ok
     }
@@ -70,7 +74,15 @@ async fn check<E: std::fmt::Display>(
     name: &'static str,
     check: impl Future<Output = Result<(), E>>,
 ) -> bool {
-    match tokio::time::timeout(CHECK_TIMEOUT, check).await {
+    check_until(name, tokio::time::Instant::now() + CHECK_TIMEOUT, check).await
+}
+
+async fn check_until<E: std::fmt::Display>(
+    name: &'static str,
+    deadline: tokio::time::Instant,
+    check: impl Future<Output = Result<(), E>>,
+) -> bool {
+    match tokio::time::timeout_at(deadline, check).await {
         Ok(Ok(())) => true,
         Ok(Err(err)) => {
             tracing::warn!(check = name, error = %err, "readiness check failed");
@@ -116,4 +128,29 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_write_probe_bounds_its_mutex_wait_by_the_readiness_deadline() {
+        // AC:OPS-003 / K2: another request can hold the lock until cancelled.
+        let probe = WriteProbe::new(WRITE_PROBE_INTERVAL);
+        let held = probe.last.lock().await;
+        let store = orrery_blob::BlobStore::in_memory();
+        let result = tokio::time::timeout(
+            CHECK_TIMEOUT + Duration::from_secs(1),
+            probe.writable(&store),
+        )
+        .await;
+        assert!(matches!(result, Ok(false)), "{result:?}");
+        assert!(
+            held.is_none(),
+            "a caller that never probed must not cache a result"
+        );
+        drop(held);
+        assert!(probe.writable(&store).await, "a later request can recover");
+    }
 }

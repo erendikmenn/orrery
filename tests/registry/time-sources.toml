@@ -71,14 +71,17 @@ sites = [
 id = "crates/orrery-api/src/health.rs"
 file = "crates/orrery-api/src/health.rs"
 criterion_ids = ["OPS-002", "OPS-003"]
-controls = "Each concurrent readiness check is bounded by a fixed two-second timer. The writing roles' blob-root write probe result stands for WRITE_PROBE_INTERVAL (three seconds) of std monotonic time (K2)."
-test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. CHECK_TIMEOUT is fixed; a hanging dependency exercises it. AppState::with_write_probe_interval shortens or lengthens the probe interval (readiness_writes.rs)."
+controls = "Each concurrent readiness check is bounded by a fixed two-second timer. The writing roles' blob-root write probe result stands for WRITE_PROBE_INTERVAL (three seconds) of std monotonic time (K2). The write probe uses one deadline for mutex waiting and the write itself; cancellation cannot restart its caller's budget."
+test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. CHECK_TIMEOUT is fixed; a hanging dependency exercises it. AppState::with_write_probe_interval shortens or lengthens the probe interval (readiness_writes.rs). The health unit regression holds the probe mutex through the deadline and verifies refusal without a cached result, then recovery."
 sites = [
   { function = "<module>", line = 27, code = "pub const CHECK_TIMEOUT: Duration = Duration::from_secs(2);" },
   { function = "<module>", line = 30, code = "pub const WRITE_PROBE_INTERVAL: Duration = Duration::from_secs(3);" },
-  { function = "writable", line = 54, code = "&& at.elapsed() < self.interval" },
-  { function = "writable", line = 59, code = "*last = Some((std::time::Instant::now(), ok));" },
-  { function = "check", line = 73, code = "match tokio::time::timeout(CHECK_TIMEOUT, check).await {" },
+  { function = "writable", line = 52, code = "let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;" },
+  { function = "writable", line = 53, code = "let Ok(mut last) = tokio::time::timeout_at(deadline, self.last.lock()).await else {" },
+  { function = "writable", line = 58, code = "&& at.elapsed() < self.interval" },
+  { function = "writable", line = 63, code = "*last = Some((std::time::Instant::now(), ok));" },
+  { function = "check", line = 77, code = "check_until(name, tokio::time::Instant::now() + CHECK_TIMEOUT, check).await" },
+  { function = "check_until", line = 85, code = "match tokio::time::timeout_at(deadline, check).await {" },
 ]
 
 [[source]]
