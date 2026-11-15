@@ -221,3 +221,97 @@ async fn a_missing_parent_marker_never_transfers_to_a_losing_identity() {
     );
     db.drop().await;
 }
+
+// K6 / ADR0041: the key chosen by a root-only page must survive both late
+// materialization paths when projects share the same run/start/trace tuple.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_root_page_keeps_full_identity_through_both_materialization_paths() {
+    use orrery_core::query::SortField;
+    use orrery_core::run::RunType;
+    use orrery_core::usage::Usd;
+
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::new_v7();
+    let id = RunId::new_v7();
+    let missing = RunId::new_v7();
+    let stored_parent = RunId::new_v7();
+    let losing_project = ProjectId::from_uuid(Uuid::from_u128(u128::MAX));
+    let parent_project = ProjectId::from_uuid(Uuid::from_u128(u128::MAX - 1));
+    let mut events = Vec::new();
+    for (project_id, parent, tokens) in [
+        (project(), missing, 11),
+        (losing_project, stored_parent, 999),
+    ] {
+        let mut identity_events = run(scope, trace, id, Some(parent), at(10), at(0));
+        for event in &mut identity_events {
+            event.identity.project_id = project_id;
+            event.fields.run_type = Some(RunType::new("llm"));
+            event.fields.tokens.total_tokens = Some(tokens);
+            event.fields.cost.total_cost = Some(Usd::from_nanos(i64::try_from(tokens).unwrap()));
+        }
+        events.extend(identity_events);
+    }
+    let mut parent = run(
+        scope,
+        trace,
+        stored_parent,
+        Some(RunId::new_v7()),
+        at(5),
+        at(0),
+    );
+    for event in &mut parent {
+        event.identity.project_id = parent_project;
+    }
+    events.extend(parent);
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let mut single = RunQuery::new(
+        vec![project()],
+        TimeRange {
+            from: at(0),
+            to: at(30),
+        },
+    );
+    single.root_only = true;
+    let control = db.storage.query_runs(&scope, &single).await.unwrap();
+    assert_eq!(control.items.len(), 1);
+    assert_eq!(control.items[0].id, id);
+    assert_eq!(control.items[0].project_id, project());
+    assert_eq!(control.items[0].tokens.total_tokens, Some(11));
+    let mut violations = Vec::new();
+    for field in [
+        SortField::StartTime,
+        SortField::Name,
+        SortField::TotalTokens,
+        SortField::TotalCost,
+    ] {
+        let mut query = single.clone();
+        query.project_ids.push(losing_project);
+        query.sort.field = field;
+        let page = db.storage.query_runs(&scope, &query).await.unwrap();
+        let keys: Vec<_> = page
+            .items
+            .iter()
+            .map(|row| {
+                (
+                    row.id,
+                    row.project_id,
+                    row.parent_run_id,
+                    row.parent_missing,
+                )
+            })
+            .collect();
+        if keys != vec![(id, project(), Some(missing), true)] || page.next_cursor.is_some() {
+            violations.push(format!("{field:?}: {keys:?}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "full-identity materialization violations: {violations:?}"
+    );
+    db.drop().await;
+}

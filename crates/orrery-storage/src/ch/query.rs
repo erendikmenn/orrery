@@ -265,7 +265,11 @@ pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct KeyRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    project_id: Uuid,
     start_micros: i64,
+    #[serde(with = "clickhouse::serde::uuid")]
+    trace_id: Uuid,
     #[serde(with = "clickhouse::serde::uuid")]
     run_id: Uuid,
 }
@@ -290,7 +294,7 @@ impl ClickHouseStorage {
         let range = range.join(" AND ");
         let (cte, select) = rolled_select(&range, roots_only);
         let sql = format!(
-            "{cte} SELECT toUnixTimestamp64Micro(start_time) AS start_micros, run_id FROM ( \
+            "{cte} SELECT project_id, toUnixTimestamp64Micro(start_time) AS start_micros, trace_id, run_id FROM ( \
                {select}) \
              WHERE {conditions} ORDER BY {order} LIMIT {limit}",
             conditions = conditions.join(" AND "),
@@ -320,19 +324,26 @@ impl ClickHouseStorage {
             .fetch_all::<SummaryRow>()
             .await
             .map_err(|e| classify(&e))?;
-        let mut by_key: std::collections::HashMap<(i64, Uuid), RunSummary> = rows
+        let mut by_key: std::collections::HashMap<(Uuid, i64, Uuid, Uuid), RunSummary> = rows
             .into_iter()
             .map(|row| {
                 let summary = row.into_summary()?;
                 Ok((
-                    (summary.start_time.as_micros(), summary.id.as_uuid()),
+                    (
+                        summary.project_id.as_uuid(),
+                        summary.start_time.as_micros(),
+                        summary.trace_id.as_uuid(),
+                        summary.id.as_uuid(),
+                    ),
                     summary,
                 ))
             })
             .collect::<Result<_, StorageError>>()?;
         let mut items: Vec<RunSummary> = keys
             .iter()
-            .filter_map(|key| by_key.remove(&(key.start_micros, key.run_id)))
+            .filter_map(|key| {
+                by_key.remove(&(key.project_id, key.start_micros, key.trace_id, key.run_id))
+            })
             .collect();
         self.apply_rollups(scope, &mut items.iter_mut().collect::<Vec<_>>())
             .await?;
@@ -412,8 +423,8 @@ impl ClickHouseStorage {
             // primary key.
             let sql = format!(
                 "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-                 WHERE {range} AND (start_time, run_id) IN ( \
-                   SELECT start_time, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                 WHERE {range} AND (project_id, start_time, trace_id, run_id) IN ( \
+                   SELECT project_id, start_time, trace_id, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
                    WHERE {conditions} ORDER BY {order} LIMIT {limit}) \
                  ORDER BY {order}",
                 range = range.join(" AND "),

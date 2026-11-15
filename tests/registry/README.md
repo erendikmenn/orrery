@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,730** runner-discovered cases in
-the root test suites: 1,647 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,731** runner-discovered cases in
+the root test suites: 1,648 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1924 UI tests. The
-body review maps 3,907 tests and retains 4,823 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,824 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -496,3 +496,8 @@ The Store sizing review adds two unmapped unit regressions using the actual
 semaphore and sizing cache: publishing waits for every held excess turn, and
 cancelling a pending reservation restores capacity before a retry. They use
 manual future polling without clocks, network calls or database mocks.
+
+The second Store review adds one unmapped real-ClickHouse regression for
+full-identity materialization across projects with equal start/run/trace keys,
+including ordinary/name and token/cost sorted root-only pages. Its positive
+single-project control also checks the selected subtree usage.

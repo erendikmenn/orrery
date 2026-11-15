@@ -35,6 +35,8 @@ missing parent as final at once.
    Missing-parent membership keeps the full selected identity
    `(project_id, start_time, trace_id, run_id)` through the read, so a losing
    identity never inherits its marker or rule eligibility.
+   The full key also survives page selection and late materialization, including
+   usage-sorted or usage-filtered pages spanning several projects.
 2. It is a read fact. Nothing is stored or replayed, no event or run is
    written, `is_root` stays false, and the archive is untouched. When the
    parent arrives, the trace has a root, the run is a child, and the next read
