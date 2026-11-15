@@ -595,7 +595,7 @@ test_control = "No process wall-clock injection exists. Tests can supply past/fu
 sites = [
   { function = "resolve_loop", line = 28, code = "let mut ticks = tokio::time::interval(inner.config.deferred_interval);" },
   { function = "resolve_deferred", line = 73, code = "let now = Timestamp::now();" },
-  { function = "resolve_workspace", line = 297, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
+  { function = "resolve_workspace", line = 302, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
 ]
 
 [[source]]

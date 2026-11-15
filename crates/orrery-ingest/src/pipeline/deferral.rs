@@ -163,6 +163,11 @@ impl Inner {
         events: &[DeferredEvent],
         replay: Option<&ReplayState>,
     ) -> Result<HashMap<RunId, StoredIdentity>, crate::error::IngestError> {
+        if let Some(state) = replay
+            && state.has_pending(events.iter().map(|event| event.event.identity.run_id))
+        {
+            state.flush(&self.identities).await;
+        }
         let workspace = scope.workspace_id();
         let unknown: Vec<RunId> = events
             .iter()

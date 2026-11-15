@@ -37,7 +37,9 @@ so digests equal the live store's.
    and before a record with feedback, the replay waits for every write in flight,
    and when 8,192 records, 32,768 events or 64 MiB are in flight. So a read
    sees every earlier record, as before. A write that fails is counted in the
-   report's `failed` by kind and leaves `written`.
+   report's `failed` by kind and leaves `written`. Deferred-update resolution
+   settles affected identities before inspecting its cache; removing cache hits
+   from a later storage lookup must not bypass that barrier.
 3. **Into an empty database, nothing written is looked up.** `orrery replay`
    checks that the target holds none of a workspace's events (it already
    refuses one that does, without `--allow-existing`). Then the replay knows

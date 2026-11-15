@@ -252,3 +252,276 @@ async fn replayed_deferrals_follow_receive_time_not_the_wall_clock() {
     fresh.drop().await;
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deferred_replay_uses_the_pending_matching_start_identity() {
+    let h = Harness::new().await;
+    let project =
+        h.pg.meta
+            .projects()
+            .get_or_create(&h.scope, "placed")
+            .await
+            .unwrap()
+            .id;
+    let default =
+        h.pg.meta
+            .projects()
+            .get_or_create(&h.scope, "default")
+            .await
+            .unwrap()
+            .id;
+    assert_ne!(project, default);
+    let hour = 3_600_000_000;
+    let received = Timestamp::from_micros(
+        Timestamp::now().as_micros().div_euclid(hour) * hour - 2 * hour + 100_000_000,
+    );
+    let start_a = received.saturating_add_micros(-10_000_000);
+    let start_b = start_a.saturating_add_micros(1_000_000);
+    let run = RunId::new_v7();
+    let patch = |named: bool| {
+        let mut entry = json!({"id": run, "trace_id": run,
+            "dotted_order": dotted_order(None, start_a, run),
+            "end_time": received, "outputs": {"deferred": !named}});
+        if named {
+            entry["session_id"] = json!(project);
+        }
+        json!({"patch": [entry]})
+    };
+    // All three records share one receive hour, so the first waits until
+    // the later-hour record. A and B have distinct physical aggregate keys.
+    archived(&h, received, 1, &patch(false)).await;
+    archived(
+        &h,
+        received.saturating_add_micros(1_000_000),
+        2,
+        &json!({"post": [{"id": run, "trace_id": run, "name": "create-B",
+            "run_type": "chain", "start_time": start_b, "session_id": project,
+            "dotted_order": dotted_order(None, start_b, run)}]}),
+    )
+    .await;
+    archived(
+        &h,
+        received.saturating_add_micros(2_000_000),
+        3,
+        &patch(true),
+    )
+    .await;
+    let later = received.saturating_add_micros(2 * hour);
+    archived(
+        &h,
+        later,
+        4,
+        &json!({"post": [{"id": RunId::new_v7(),
+        "name": "later-hour", "run_type": "chain", "start_time": later,
+        "session_id": project}]}),
+    )
+    .await;
+    let target = TestClickHouse::create().await;
+    let replay = Ingest::start(
+        IngestStores {
+            storage: Arc::new(target.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::clone(&h.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = replay
+        .replay_workspace_into(
+            h.scope.workspace_id(),
+            orrery_ingest::ReplayMode::Fresh,
+            true,
+        )
+        .await
+        .unwrap();
+    replay.shutdown().await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert_eq!(report.records, 4);
+    assert_eq!(report.written, 4);
+    let rows: Vec<serde_json::Value> = target
+        .run_event_rows()
+        .await
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4);
+    let record = |seq: u64| {
+        rows.iter()
+            .find(|row| {
+                row["seq"]
+                    .as_u64()
+                    .or_else(|| row["seq"].as_str()?.parse().ok())
+                    == Some(seq)
+            })
+            .unwrap()
+    };
+    let deferred = record(1);
+    let create = record(2);
+    let explicit = record(3);
+    assert_eq!(explicit["project_id"], project.to_string());
+    assert_eq!(
+        deferred["project_id"],
+        project.to_string(),
+        "deferred update must join P at start A"
+    );
+    assert_eq!(deferred["run_id"], run.to_string());
+    assert_eq!(deferred["trace_id"], run.to_string());
+    assert_eq!(deferred["start_time"], explicit["start_time"]);
+    assert_ne!(deferred["start_time"], create["start_time"]);
+    target.drop().await;
+    h.drop().await;
+}
+
+/// A historical, non-materialized multipart feedback record.
+async fn archived_inline_feedback(
+    h: &Harness,
+    received_at: Timestamp,
+    seq: u64,
+    id: orrery_core::ids::FeedbackId,
+    run: RunId,
+) {
+    let body = orrery_ingest::testing::Multipart::new().json(
+        &format!("feedback.{id}"),
+        &json!({"run_id":run,"key":"quality","score":0.5}),
+    );
+    let content_type = body.content_type();
+    h.archive
+        .append_urgent(ArchiveRecord {
+            envelope: ArchiveEnvelope {
+                request_id: RequestId::new_v7(),
+                received_at,
+                workspace_id: h.scope.workspace_id(),
+                protocol: ArchiveProtocol::LangsmithMultipart,
+                path: "/langsmith/runs/multipart".to_owned(),
+                content_type: Some(content_type),
+                content_encoding: None,
+                project_hint: None,
+                seq_base: seq,
+                seq_count: 1,
+                mapping_rules: 3,
+                rejected_feedback: Vec::new(),
+                feedback_materialized: false,
+                redacted_keys: Vec::new(),
+                scrubbed_ops: Vec::new(),
+                scrubbed: false,
+            },
+            body: Bytes::from(body.finish()),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn inline_replayed_feedback_prefers_the_stored_create_over_an_update_hint() {
+    let h = Harness::new().await;
+    let project =
+        h.pg.meta
+            .projects()
+            .get_or_create(&h.scope, "inline")
+            .await
+            .unwrap()
+            .id;
+    let received = Timestamp::now();
+    let start_a = received.saturating_add_micros(-10_000_000);
+    let start_b = start_a.saturating_add_micros(1_000_000);
+    let run = RunId::new_v7();
+    archived(
+        &h,
+        received,
+        1,
+        &json!({"post": [{"id":run,"trace_id":run,
+        "name":"create-B","run_type":"chain","start_time":start_b,"session_id":project,
+        "dotted_order":dotted_order(None,start_b,run)}]}),
+    )
+    .await;
+    archived(
+        &h,
+        received.saturating_add_micros(1_000_000),
+        2,
+        &json!({"patch":[{"id":run,"trace_id":run,"session_id":project,
+            "dotted_order":dotted_order(None,start_a,run),"end_time":received}]}),
+    )
+    .await;
+    let feedback = orrery_core::ids::FeedbackId::new_v7();
+    archived_inline_feedback(
+        &h,
+        received.saturating_add_micros(2_000_000),
+        3,
+        feedback,
+        run,
+    )
+    .await;
+    let target = TestClickHouse::create().await;
+    let replay = Ingest::start(
+        IngestStores {
+            storage: Arc::new(target.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::clone(&h.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = replay
+        .replay_workspace_into(
+            h.scope.workspace_id(),
+            orrery_ingest::ReplayMode::Fresh,
+            true,
+        )
+        .await
+        .unwrap();
+    replay.shutdown().await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert_eq!(report.records, 3);
+    assert_eq!(report.written, 3);
+    let row = target
+        .storage
+        .get_feedback(&h.scope, feedback)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.id, feedback);
+    assert_eq!(row.run_id, Some(run));
+    assert_eq!(row.key, "quality");
+    assert_eq!(row.score, Some(orrery_core::feedback::Score::Number(0.5)));
+    assert_eq!(row.project_id, Some(project));
+    assert_eq!(
+        row.run_start_time,
+        Some(start_b),
+        "a stored start wins over an update-only identity"
+    );
+    assert_ne!(row.run_start_time, Some(start_a));
+    let identities = target
+        .storage
+        .ingest_identities(&h.scope, &[run])
+        .await
+        .unwrap();
+    assert_eq!(
+        identities.len(),
+        2,
+        "both conflicting starts must be present"
+    );
+    let a = identities
+        .iter()
+        .find(|entry| entry.identity.start_time == start_a)
+        .unwrap();
+    let b = identities
+        .iter()
+        .find(|entry| entry.identity.start_time == start_b)
+        .unwrap();
+    assert!(!a.has_start);
+    assert!(b.has_start);
+    assert!(a.last_received_at > b.last_received_at);
+    assert!(
+        identities
+            .iter()
+            .all(|entry| entry.identity.project_id == project
+                && entry.identity.run_id == run
+                && entry.identity.trace_id.as_uuid() == run.as_uuid())
+    );
+    target.drop().await;
+    h.drop().await;
+}
