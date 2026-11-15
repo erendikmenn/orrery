@@ -69,7 +69,7 @@ def validate_time_sources(path: Path, criteria: set[str], root: Path) -> dict[st
             if not isinstance(function, str) or not function:
                 raise ValueError("time source site needs a function")
             if function != "<module>" and not re.search(
-                rf"\b(?:fn|def)\s+{re.escape(function)}\s*(?:\(|<)", source
+                rf"\b(?:fn|def)\s+{re.escape(function)}\s*(?:\(|<|\[)", source
             ):
                 raise ValueError(f"unknown time source function: {record['file']}:{function}")
             site_count += 1
