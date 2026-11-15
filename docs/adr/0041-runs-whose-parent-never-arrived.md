@@ -32,6 +32,9 @@ missing parent as final at once.
    time after which every accepted event is visible to reads.
    `ORRERY_PARENT_SETTLE_SECONDS` sets the listings' window for a deployment;
    rules use the scheduler's horizon.
+   Missing-parent membership keeps the full selected identity
+   `(project_id, start_time, trace_id, run_id)` through the read, so a losing
+   identity never inherits its marker or rule eligibility.
 2. It is a read fact. Nothing is stored or replayed, no event or run is
    written, `is_root` stays false, and the archive is untouched. When the
    parent arrives, the trace has a root, the run is a child, and the next read

@@ -8,7 +8,7 @@
 mod common;
 
 use common::{TestDb, at, event, identity, project, scope};
-use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::query::{RunQuery, TimeRange};
 use orrery_core::run::{EventKind, RunEvent, RunFields};
 use orrery_core::time::Timestamp;
@@ -151,6 +151,64 @@ async fn root_only_lists_settled_orphans_until_their_parent_arrives() {
     assert_eq!(
         after.iter().map(|r| r.id).collect::<Vec<_>>(),
         vec![live_child]
+    );
+    db.drop().await;
+}
+
+// K6 / RL-015 / ADR 0041: missing-parent eligibility belongs to the selected
+// full identity, never to another project/start row sharing its trace/run ids.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_missing_parent_marker_never_transfers_to_a_losing_identity() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let id = RunId::new_v7();
+    let stored_parent = RunId::new_v7();
+    let other_project = ProjectId::new_v7();
+    let old = at(0);
+    let mut events = run(scope, trace, id, Some(RunId::new_v7()), at(10), old);
+    events.extend(run(
+        scope,
+        trace,
+        stored_parent,
+        Some(RunId::new_v7()),
+        at(5),
+        old,
+    ));
+    let mut losing = run(scope, trace, id, Some(stored_parent), at(20), old);
+    for event in &mut losing {
+        event.identity.project_id = other_project;
+    }
+    events.extend(losing);
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+
+    let selected = listed(&db, &scope).await;
+    assert_eq!(selected.len(), 2);
+    assert!(selected.contains(&(id, false, true)));
+    assert!(selected.contains(&(stored_parent, false, true)));
+    let mut query = RunQuery::new(
+        vec![other_project],
+        TimeRange {
+            from: at(-3_600),
+            to: at(3_600),
+        },
+    );
+    query.root_only = true;
+    let listed = db.storage.query_runs(&scope, &query).await.unwrap().items;
+    let scheduled = db
+        .storage
+        .settled_orphans(&scope, &[other_project], old, old, 100)
+        .await
+        .unwrap();
+    assert!(
+        listed.is_empty() && scheduled.is_empty(),
+        "a losing identity with a stored parent leaked into {} root rows and {} rule candidates",
+        listed.len(),
+        scheduled.len()
     );
     db.drop().await;
 }

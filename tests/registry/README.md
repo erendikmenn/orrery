@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,719** runner-discovered cases in
-the root test suites: 1,636 Rust, 5,049 pytest (including 2,509 in
+[existing-tests/](existing-tests/) records **8,720** runner-discovered cases in
+the root test suites: 1,637 Rust, 5,049 pytest (including 2,509 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1924 UI tests. The
-body review maps 3,907 tests and retains 4,812 with empty mappings. The UI's browser
+body review maps 3,907 tests and retains 4,813 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -479,3 +479,8 @@ or infer an assertion from an endpoint merely used in setup. The standard
 checks exercise the CLI against this committed data and its existing tooling
 suite. Additional validator mutation checks for this change were run from
 ignored `target/` to honor the no-test-file-edit constraint.
+
+The Store identity review adds one unmapped real-ClickHouse regression: a missing-parent
+marker and rule eligibility cannot transfer from the selected identity to a losing
+project/start row whose parent is stored. Positive selected-identity controls keep
+the two refusal assertions from passing vacuously.

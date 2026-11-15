@@ -343,7 +343,7 @@ impl ClickHouseStorage {
         let settle = i64::try_from(self.config.reads.parent_settle.as_micros()).unwrap_or(i64::MAX);
         let settled = params.time(Timestamp::now().saturating_add_micros(-settle));
         let missing = parent_missing_sql(&rootless_in_range(&range.join(" AND ")), &settled, None);
-        format!("(is_root = 1 OR (trace_id, run_id) IN ({missing}))")
+        format!("(is_root = 1 OR (project_id, start_time, trace_id, run_id) IN ({missing}))")
     }
 
     /// A page of runs.
@@ -539,7 +539,7 @@ impl ClickHouseStorage {
         let missing = parent_missing_sql(&traces, &to, Some(&from));
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE project_id IN {projects} AND (trace_id, run_id) IN ({missing}) \
+             WHERE project_id IN {projects} AND (project_id, start_time, trace_id, run_id) IN ({missing}) \
              ORDER BY last_received_at, start_time, {RUN_ID_KEY} LIMIT {limit}"
         );
         let rows = params
