@@ -24,7 +24,7 @@ use orrery_core::feedback::{
 };
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
-use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
+use orrery_core::query::{ChangedRunsCursor, ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
 use orrery_core::stats::{ProjectStats, RootlessCounts, StatsBucket, StatsQuery};
@@ -33,6 +33,17 @@ use orrery_core::time::Timestamp;
 use orrery_core::trace::{TraceFacts, TracePage, TraceQuery, TraceTree};
 
 use crate::error::StorageError;
+
+/// A settled missing-parent run and its separate scheduler scan position.
+/// The position uses the whole trace's latest selected receive time; the
+/// summary keeps the run's own receive time.
+#[derive(Clone, Debug)]
+pub struct SettledOrphan {
+    /// The selected full identity's merged list state.
+    pub run: RunSummary,
+    /// Its position in trace-receive, start-time and run-id byte order.
+    pub position: ChangedRunsCursor,
+}
 
 /// One feedback row to write as is: a create or update (`deleted = false`)
 /// or a delete tombstone (`deleted = true`). The row's `version` decides
@@ -300,19 +311,18 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError>;
 
-    /// The runs of `project_ids` whose parent is not stored, in traces
-    /// without a root whose latest event was received at or after `from`
-    /// and at or before `to`: settled as of `to` (ADR 0041). At most
-    /// `limit`, in receive order. Rule scans pass the window their cursor
-    /// moved over, so each such trace is seen when its last event is.
+    /// A bounded page of selected runs whose parent is not stored, in
+    /// rootless traces settled as of the required `query.until` (ADR 0041).
+    /// The exclusive `since`, inclusive `until` and seek position apply to
+    /// the whole trace's latest selected receive time, then start time and
+    /// run-id byte order. Apply the query filter before its limit. Summaries
+    /// and positions come from the same read: no materialization may silently
+    /// discard a candidate and thereby make a full page appear exhausted.
     async fn settled_orphans(
         &self,
         scope: &WorkspaceScope,
-        project_ids: &[ProjectId],
-        from: Timestamp,
-        to: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<RunSummary>, StorageError>;
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<SettledOrphan>, StorageError>;
 
     /// A page of a project's threads (turns grouped by `thread_id`: root
     /// runs and the heads of rootless traces) with a turn that started in

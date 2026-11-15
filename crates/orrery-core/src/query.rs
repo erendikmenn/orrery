@@ -176,7 +176,9 @@ pub type RunPage = Page<RunSummary>;
 /// The position after which a changed-runs query continues.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedRunsCursor {
-    /// The last returned run's `last_received_at`.
+    /// The receive position: the run's `last_received_at` for changed runs,
+    /// or the latest selected receive time of its trace for settled orphans.
+    /// The orphan's summary keeps its own `last_received_at`.
     pub last_received_at: Timestamp,
     /// The last returned run's start time.
     pub start_time: Timestamp,
@@ -209,7 +211,7 @@ pub struct ChangedRunsQuery {
     pub until: Option<Timestamp>,
     /// A filter on the merged state.
     pub filter: Option<RunFilter>,
-    /// Continue after this run of a previous page.
+    /// Continue strictly after this position of a previous page.
     pub after: Option<ChangedRunsCursor>,
     /// The most runs to return (1 to [`MAX_CHANGED_RUNS`]).
     pub limit: u32,

@@ -50,6 +50,19 @@ missing parent as final at once.
    window, sampled and keyed like any run. A trace is seen when its last event
    is passed, which is when it settled. Explicit filters already reach any ended
    run. A job enqueued before the parent arrived stays.
+   Each bounded page reads the ordinary and missing-parent streams with the
+   same exclusive lower and inclusive upper receive bounds. Missing-parent
+   positions use the latest selected receive time of the whole trace, then the
+   child's start time and run id in byte order; the child's summary retains its
+   own receive time. Eligibility is applied before limiting either stream.
+   Only their common completed prefix moves the existing cursor. If their
+   combined prefix exceeds the queue's 10,000-job transaction limit, it stops
+   at that limit's last concrete position. A concrete position at the upper
+   receive bound still has a tail to scan; the end-of-window position follows
+   every concrete position at that time. Each pass keeps its page budget and
+   atomically commits jobs with the cursor, including sampled-out pages.
+   Equal positions for conflicting identities need one eligible representative:
+   the rule's existing job key names the logical run id, not every identity.
 5. Threads keep ADR 0031's turn: the head of a rootless trace. A trace has one
    turn whatever the number of runs listed for their missing parent.
 6. The UI marks such a row "parent missing" in the runs table, and the trace
@@ -72,6 +85,9 @@ missing parent as final at once.
   among them only. A project without rootless traces pays the scans.
 - A rule's settle pass reads the rootless traces received in its window once per
   page: a bounded, workspace-wide scan by receive time.
+- This preserves future continuation; it does not rewind a cursor already
+  advanced by an older, incomplete scan. Such omissions require explicit
+  backfill or an operator-controlled rewind.
 - A judge given such a run scores a child's input and output. That is what the
   rule's user sees in the runs table too; ADR 0031 kept it away from the default
   filter for that reason, and RL-015 showed that reaching nothing is worse.

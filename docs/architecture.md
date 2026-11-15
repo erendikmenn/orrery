@@ -739,6 +739,16 @@ sequenceDiagram
   experiment's dataset version) is the judge's `reference_outputs`.
   Project rules' jobs are interactive, dataset and experiment rules'
   experiment priority, backfills backfill priority.
+- For the default filter, settled missing-parent runs form a second bounded
+  stream ([ADR 0041](adr/0041-runs-whose-parent-never-arrived.md)). Its position
+  is the whole trace's latest selected receive time, the child's start time
+  and run id; the summary keeps the child's receive time. Both streams apply
+  eligibility before their limit and share a cursor only through their common
+  completed prefix, capped at the queue's 10,000-job transaction limit. A
+  concrete position at the upper receive bound resumes within that timestamp;
+  the end-of-window position follows all its concrete positions. The existing
+  page budget and atomic enqueue/cursor transaction also cover these pages.
+  The job key still evaluates one logical run id, not every conflicting identity.
 - Grace is an exact eligibility boundary (`last_received_at <= now - grace`).
   The default 2 s tick is a cadence after a completed pass, not a per-run
   latency bound under backlog. The monotonic work budget is checked between

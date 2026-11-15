@@ -2,9 +2,12 @@
 //! the changed-runs query, over the merged state (`runs_merged`,
 //! `runs_changed_in`).
 
+use orrery_core::error::ValidationError;
 use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
-use orrery_core::ids::{ProjectId, WorkspaceScope};
-use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField};
+use orrery_core::ids::WorkspaceScope;
+use orrery_core::query::{
+    ChangedRunsCursor, ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField,
+};
 use orrery_core::run::RunSummary;
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
@@ -18,7 +21,7 @@ use super::sql::{Params, RUN_ID_KEY, SearchScope, Value, compile_filter, search_
 use super::traces::{parent_missing_sql, rootless_in_range};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
-use crate::storage::RunLocation;
+use crate::storage::{RunLocation, SettledOrphan};
 
 const CURSORS: RunCursors = RunCursors {
     bytes: "runs2",
@@ -343,7 +346,10 @@ impl ClickHouseStorage {
         let settle = i64::try_from(self.config.reads.parent_settle.as_micros()).unwrap_or(i64::MAX);
         let settled = params.time(Timestamp::now().saturating_add_micros(-settle));
         let missing = parent_missing_sql(&rootless_in_range(&range.join(" AND ")), &settled, None);
-        format!("(is_root = 1 OR (project_id, start_time, trace_id, run_id) IN ({missing}))")
+        format!(
+            "(is_root = 1 OR (project_id, start_time, trace_id, run_id) IN \
+               (SELECT project_id, start_time, trace_id, run_id FROM ({missing})))"
+        )
     }
 
     /// A page of runs.
@@ -514,45 +520,70 @@ impl ClickHouseStorage {
         rows.into_iter().map(SummaryRow::into_summary).collect()
     }
 
-    /// The runs of `project_ids` listed for their missing parent in the
-    /// rootless traces whose latest event was received in `[from, to]`.
+    /// Selected missing-parent summaries and their trace-receive positions,
+    /// filtered, sought and limited together in one query.
     pub(crate) async fn query_settled_orphans(
         &self,
         scope: &WorkspaceScope,
-        project_ids: &[ProjectId],
-        from: Timestamp,
-        to: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<RunSummary>, StorageError> {
-        if project_ids.is_empty() || to < from {
-            return Ok(Vec::new());
-        }
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<SettledOrphan>, StorageError> {
+        query.validate()?;
+        let until = query
+            .until
+            .ok_or_else(|| ValidationError::new("until", "a settled scan needs an upper bound"))?;
         let mut params = Params::default();
-        let projects = params.projects(project_ids);
-        let from = params.time(from);
-        let to = params.time(to);
-        let limit = params.bind("UInt32", Value::UInt(u64::from(limit)));
+        let projects = params.projects(&query.project_ids);
+        let since = params.time(query.since);
+        let until = params.time(until);
         let traces = format!(
             "(SELECT DISTINCT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} \
-               AND last_received_at >= {from} AND last_received_at <= {to} AND has_parent = 1)"
+               AND last_received_at > {since} AND last_received_at <= {until} AND has_parent = 1)"
         );
-        let missing = parent_missing_sql(&traces, &to, Some(&from));
+        let missing = parent_missing_sql(&traces, &until, Some(&since));
+        let mut conditions = vec![
+            format!("project_id IN {projects}"),
+            format!("trace_latest_received > {since}"),
+        ];
+        if let Some(filter) = &query.filter {
+            conditions.push(compile_filter(&mut params, filter, None)?);
+        }
+        if let Some(after) = query.after {
+            let received = params.time(after.last_received_at);
+            let start = params.time(after.start_time);
+            let run = params.bind("UUID", Value::Text(after.run_id.to_string()));
+            conditions.push(format!(
+                "(trace_latest_received, start_time, {RUN_ID_KEY}) > \
+                   ({received}, {start}, UUIDToNum({run}))"
+            ));
+        }
+        let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit)));
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE project_id IN {projects} AND (project_id, start_time, trace_id, run_id) IN ({missing}) \
-             ORDER BY last_received_at, start_time, {RUN_ID_KEY} LIMIT {limit}"
+            "WITH missing AS ({missing}) \
+             SELECT {SUMMARY_COLUMNS}, trace_latest_received FROM ( \
+               SELECT r.*, m.trace_latest_received \
+               FROM runs_merged(workspace_id = {{ws:UUID}}) AS r \
+               INNER JOIN missing AS m USING (project_id, start_time, trace_id, run_id)) \
+             WHERE {} ORDER BY trace_latest_received, start_time, {RUN_ID_KEY}, \
+               UUIDToNum(project_id), UUIDToNum(trace_id) LIMIT {limit}",
+            conditions.join(" AND "),
         );
         let rows = params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
-            .fetch_all::<SummaryRow>()
+            .fetch_all::<(SummaryRow, i64)>()
             .await
             .map_err(|e| classify(&e))?;
         rows.into_iter()
-            .map(|row| {
-                row.into_summary().map(|mut run| {
-                    run.parent_missing = true;
-                    run
+            .map(|(row, trace_latest)| {
+                let mut run = row.into_summary()?;
+                run.parent_missing = true;
+                Ok(SettledOrphan {
+                    position: ChangedRunsCursor {
+                        last_received_at: Timestamp::from_micros(trace_latest),
+                        start_time: run.start_time,
+                        run_id: run.id,
+                    },
+                    run,
                 })
             })
             .collect()

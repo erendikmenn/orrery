@@ -57,7 +57,8 @@ pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
 use crate::storage::{
-    FeedbackWrite, MAX_RUN_LOOKUP, RunKey, RunLocation, Storage, StoredIdentity, WriteBatch,
+    FeedbackWrite, MAX_RUN_LOOKUP, RunKey, RunLocation, SettledOrphan, Storage, StoredIdentity,
+    WriteBatch,
 };
 
 /// How to reach ClickHouse.
@@ -571,19 +572,12 @@ impl Storage for ClickHouseStorage {
     async fn settled_orphans(
         &self,
         scope: &WorkspaceScope,
-        project_ids: &[ProjectId],
-        from: Timestamp,
-        to: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<RunSummary>, StorageError> {
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<SettledOrphan>, StorageError> {
         self.heavy(
             "settled_orphans",
             HeavyRead::Aggregate,
-            |store| async move {
-                store
-                    .query_settled_orphans(scope, project_ids, from, to, limit)
-                    .await
-            },
+            |store| async move { store.query_settled_orphans(scope, query).await },
         )
         .await
     }

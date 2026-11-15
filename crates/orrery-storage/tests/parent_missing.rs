@@ -9,8 +9,8 @@ mod common;
 
 use common::{TestDb, at, event, identity, project, scope};
 use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceScope};
-use orrery_core::query::{RunQuery, TimeRange};
-use orrery_core::run::{EventKind, RunEvent, RunFields};
+use orrery_core::query::{ChangedRunsQuery, RunQuery, TimeRange};
+use orrery_core::run::{EventKind, RunEvent, RunFields, RunSummary};
 use orrery_core::time::Timestamp;
 use orrery_storage::{Storage, WriteBatch};
 use uuid::Uuid;
@@ -39,6 +39,28 @@ fn run(
         event(identity, EventKind::Start, 1, received, fields),
         event(identity, EventKind::End, 2, received, end),
     ]
+}
+
+// Preserve the existing tests' inclusive bounds while using the new
+// exclusive-since seek contract; none of their refusal assertions change.
+async fn settled(
+    db: &TestDb,
+    scope: &WorkspaceScope,
+    projects: &[ProjectId],
+    from: Timestamp,
+    to: Timestamp,
+    limit: u32,
+) -> Vec<RunSummary> {
+    let mut query =
+        ChangedRunsQuery::of_projects(projects.to_vec(), from.saturating_add_micros(-1), limit);
+    query.until = Some(to);
+    db.storage
+        .settled_orphans(scope, &query)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|positioned| positioned.run)
+        .collect()
 }
 
 async fn listed(db: &TestDb, scope: &WorkspaceScope) -> Vec<(RunId, bool, bool)> {
@@ -104,11 +126,7 @@ async fn root_only_lists_settled_orphans_until_their_parent_arrives() {
     assert_eq!(listed(&db, &scope).await, expected);
 
     // Rules find the same run in the window its trace's last event is in.
-    let orphans = db
-        .storage
-        .settled_orphans(&scope, &[project()], old, old, 100)
-        .await
-        .unwrap();
+    let orphans = settled(&db, &scope, &[project()], old, old, 100).await;
     assert_eq!(
         orphans
             .iter()
@@ -117,17 +135,16 @@ async fn root_only_lists_settled_orphans_until_their_parent_arrives() {
         vec![(tool, true)]
     );
     assert!(
-        db.storage
-            .settled_orphans(
-                &scope,
-                &[project()],
-                old.saturating_add_micros(1),
-                at(60),
-                100
-            )
-            .await
-            .unwrap()
-            .is_empty()
+        settled(
+            &db,
+            &scope,
+            &[project()],
+            old.saturating_add_micros(1),
+            at(60),
+            100
+        )
+        .await
+        .is_empty()
     );
 
     // The parent arrives: it is the root again, and the tool a child.
@@ -143,11 +160,7 @@ async fn root_only_lists_settled_orphans_until_their_parent_arrives() {
     assert_eq!(listed(&db, &scope).await, expected);
     // Up to now, only the live trace is rootless: settled as of now, its
     // child is the one run found.
-    let after = db
-        .storage
-        .settled_orphans(&scope, &[project()], old, Timestamp::now(), 100)
-        .await
-        .unwrap();
+    let after = settled(&db, &scope, &[project()], old, Timestamp::now(), 100).await;
     assert_eq!(
         after.iter().map(|r| r.id).collect::<Vec<_>>(),
         vec![live_child]
@@ -199,11 +212,7 @@ async fn a_missing_parent_marker_never_transfers_to_a_losing_identity() {
     );
     query.root_only = true;
     let listed = db.storage.query_runs(&scope, &query).await.unwrap().items;
-    let scheduled = db
-        .storage
-        .settled_orphans(&scope, &[other_project], old, old, 100)
-        .await
-        .unwrap();
+    let scheduled = settled(&db, &scope, &[other_project], old, old, 100).await;
     assert!(
         listed.is_empty() && scheduled.is_empty(),
         "a losing identity with a stored parent leaked into {} root rows and {} rule candidates",

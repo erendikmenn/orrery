@@ -111,7 +111,8 @@ pub(super) fn shapes_sql(traces: &str, having: &str) -> String {
 }
 
 /// The full selected identity `(project_id, start_time, trace_id, run_id)`
-/// of every run whose parent is not stored, in traces `traces` names (a
+/// plus its trace's latest selected receive time, of every run whose
+/// parent is not stored, in traces `traces` names (a
 /// SQL set) that have no root and are settled: no
 /// run of the trace was received after `settled` (ADR 0041). With
 /// `received_from`, only traces whose latest receive time is at or after
@@ -126,13 +127,15 @@ pub(super) fn parent_missing_sql(
         .map(|from| format!(" AND max(last_received_at) >= {from}"))
         .unwrap_or_default();
     format!(
-        "SELECT project_id, start_time, trace_id, run_id FROM ( \
+        "SELECT project_id, start_time, trace_id, run_id, trace_latest_received FROM ( \
            WITH sel AS ({selected}), \
-             quiet AS (SELECT trace_id FROM sel GROUP BY trace_id \
+             quiet AS (SELECT trace_id, max(last_received_at) AS trace_latest_received \
+               FROM sel GROUP BY trace_id \
                HAVING countIf(isNull(parent_run_id)) = 0 \
                  AND max(last_received_at) <= {settled}{from}) \
-           SELECT project_id, start_time, trace_id, run_id FROM sel \
-           WHERE isNotNull(parent_run_id) AND trace_id IN (SELECT trace_id FROM quiet) \
+           SELECT sel.project_id, sel.start_time, sel.trace_id, sel.run_id, \
+             quiet.trace_latest_received FROM sel INNER JOIN quiet USING (trace_id) \
+           WHERE isNotNull(parent_run_id) \
              AND (trace_id, assumeNotNull(parent_run_id)) NOT IN (SELECT trace_id, run_id FROM sel))"
     )
 }

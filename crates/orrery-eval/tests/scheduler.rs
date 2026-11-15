@@ -1861,3 +1861,543 @@ async fn a_default_rule_reaches_a_killed_agents_run_once_its_trace_settles() {
     assert_eq!(f.jobs(rule).await.len(), 1);
     f.drop().await;
 }
+
+// K6 / ADR 0041 review: a full orphan-only page must not advance past its
+// unscanned tail, including a continuation exactly at the window's upper bound.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn an_orphan_page_resumes_at_the_upper_receive_bound_after_restart() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+    let received = Timestamp::now().saturating_add_micros(1_000_000);
+    let start = received.saturating_add_micros(-1_000_000);
+    let trace = TraceId::new_v7();
+    let missing_parent = RunId::new_v7();
+    let mut expected = Vec::new();
+    let mut events = Vec::new();
+    for index in 1..=501_u128 {
+        // Native ClickHouse UUID order differs from the byte order these
+        // high/low halves require; the scan must keep the latter.
+        let id = RunId::from_uuid(uuid::Uuid::from_u128((index << 64) | (502 - index)));
+        let (_, mut row) = ended(f.scope, f.project, received);
+        row.identity.run_id = id;
+        row.identity.trace_id = trace;
+        row.fields.parent_run_id = Some(missing_parent);
+        expected.push(id);
+        events.push(row);
+    }
+    f.write(events).await;
+    let clock = Arc::new(ControlledClock::new(
+        received.saturating_add_micros(3_000_000),
+    ));
+    let config = SchedulerConfig {
+        page_size: 500,
+        max_pages: 1,
+        ..quick()
+    };
+    let scheduler = f.scheduler(config).with_clock(clock.clone());
+    scheduler.tick().await.unwrap();
+    assert_eq!(
+        f.evaluated(rule).await,
+        expected[..500].iter().copied().collect()
+    );
+    let first = f.stored(rule).await.fresh;
+    assert_eq!(first.received_at, received);
+    assert_eq!(
+        first.last,
+        Some((start, expected[499])),
+        "a full orphan page must retain its concrete continuation instead of skipping its tail"
+    );
+    let restarted = f.scheduler(config).with_clock(clock);
+    restarted.tick().await.unwrap();
+    assert_eq!(f.evaluated(rule).await, expected.iter().copied().collect());
+    assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(received));
+    restarted.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), 501);
+    f.drop().await;
+}
+
+// K6 / ADR 0041: the slower stream limits the committed prefix; rows
+// already fetched beyond it must not be enqueued ahead of that prefix.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_joins_mixed_stream_frontiers_without_skipping_or_early_jobs() {
+    for (roots, orphans, page, first_times, concrete) in [
+        (vec![2, 8], vec![3, 4], 2, vec![2, 3, 4], Some(4)),
+        (vec![2, 4], vec![3, 8], 2, vec![2, 3, 4], Some(4)),
+        (vec![8], vec![3, 4], 2, vec![3, 4], Some(4)),
+        (vec![2, 8], vec![3, 4], 3, vec![2, 3, 4, 8], None),
+    ] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+        let base = Timestamp::now().saturating_add_micros(1_000_000);
+        let mut ids = HashMap::new();
+        let mut starts = HashMap::new();
+        let mut events = Vec::new();
+        for (times, parented) in [(&roots, false), (&orphans, true)] {
+            for time in times {
+                let received = base.saturating_add_micros(*time);
+                let (id, mut row) = ended(f.scope, f.project, received);
+                if parented {
+                    row.fields.parent_run_id = Some(RunId::new_v7());
+                }
+                ids.insert(*time, id);
+                starts.insert(*time, row.identity.start_time);
+                events.push(row);
+            }
+        }
+        f.write(events).await;
+        let until = base.saturating_add_micros(10);
+        let clock = Arc::new(ControlledClock::new(until.saturating_add_micros(3_000_000)));
+        let config = SchedulerConfig {
+            page_size: page,
+            max_pages: 1,
+            ..quick()
+        };
+        f.scheduler(config)
+            .with_clock(clock.clone())
+            .tick()
+            .await
+            .unwrap();
+        assert_eq!(
+            f.evaluated(rule).await,
+            first_times.iter().map(|time| ids[time]).collect(),
+        );
+        let cursor = f.stored(rule).await.fresh;
+        if let Some(time) = concrete {
+            assert_eq!(
+                cursor,
+                RuleCursor {
+                    received_at: base.saturating_add_micros(time),
+                    last: Some((starts[&time], ids[&time])),
+                }
+            );
+        } else {
+            assert_eq!(cursor, RuleCursor::at(until));
+        }
+        let restarted = f.scheduler(config).with_clock(clock);
+        for _ in 0..3 {
+            restarted.tick().await.unwrap();
+        }
+        assert_eq!(f.evaluated(rule).await, ids.values().copied().collect());
+        assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(until));
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_filters_pending_and_empty_job_markers_before_limiting() {
+    for eligible in [0_usize, 3] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+        let received = Timestamp::now().saturating_add_micros(1_000_000);
+        let trace = TraceId::new_v7();
+        let missing = RunId::new_v7();
+        let mut events = Vec::new();
+        let mut expected = HashSet::new();
+        for index in 0..1002 + eligible {
+            let (id, mut row) = ended(f.scope, f.project, received);
+            row.identity.trace_id = trace;
+            row.identity.start_time = row
+                .identity
+                .start_time
+                .saturating_add_micros(i64::try_from(index).unwrap());
+            row.fields.parent_run_id = Some(missing);
+            if index < 501 {
+                row.fields.end_time = None;
+            } else if index < 1002 {
+                row.fields.metadata = Some(BTreeMap::from([(
+                    orrery_core::rule::JOB_METADATA_KEY.to_owned(),
+                    String::new(),
+                )]));
+            } else {
+                expected.insert(id);
+            }
+            events.push(row);
+        }
+        f.write(events).await;
+        let clock = Arc::new(ControlledClock::new(
+            received.saturating_add_micros(3_000_000),
+        ));
+        let config = SchedulerConfig {
+            page_size: 2,
+            max_pages: 1,
+            ..quick()
+        };
+        f.scheduler(config)
+            .with_clock(clock.clone())
+            .tick()
+            .await
+            .unwrap();
+        assert_eq!(f.jobs(rule).await.len(), eligible.min(2));
+        let restarted = f.scheduler(config).with_clock(clock);
+        restarted.tick().await.unwrap();
+        restarted.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await, expected);
+        assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(received));
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_uses_the_whole_selected_trace_time_without_changing_run_time() {
+    let f = Fixture::new().await;
+    let old = Timestamp::now().saturating_add_micros(-60_000_000);
+    let (orphan, mut row) = ended(f.scope, f.project, old);
+    let trace = row.identity.trace_id;
+    row.fields.parent_run_id = Some(RunId::new_v7());
+    f.write(vec![row.clone()]).await;
+    let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+    let initial = f.stored(rule).await.fresh;
+    assert!(initial.received_at > old);
+    let other = f
+        .meta()
+        .projects()
+        .create(&f.scope, NewProject::named("other"))
+        .await
+        .unwrap()
+        .id;
+    let latest = Timestamp::now().saturating_add_micros(1_000_000);
+    let (inner, mut descendant) = ended(f.scope, other, latest);
+    descendant.identity.trace_id = trace;
+    descendant.fields.parent_run_id = Some(orphan);
+    descendant.fields.end_time = None;
+    descendant.fields.metadata = Some(BTreeMap::from([(
+        orrery_core::rule::JOB_METADATA_KEY.to_owned(),
+        String::new(),
+    )]));
+    // A losing update-only identity's newer receive time cannot postpone the trace.
+    row.identity.project_id = other;
+    row.identity.start_time = row.identity.start_time.saturating_add_micros(1);
+    row.received_at = latest.saturating_add_micros(600_000_000);
+    row.kind = EventKind::Update;
+    row.event_time = row.received_at;
+    row.request_id = RequestId::new_v7();
+    row.event_id = EventId::derive(row.request_id, 0);
+    f.write(vec![descendant, row]).await;
+    let mut query = orrery_core::query::ChangedRunsQuery::new(f.project, initial.since(), 1);
+    query.until = Some(latest);
+    let positioned =
+        f.ch.storage
+            .settled_orphans(&f.scope, &query)
+            .await
+            .unwrap();
+    assert_eq!(positioned.len(), 1);
+    assert_eq!(positioned[0].run.id, orphan);
+    assert_eq!(positioned[0].run.last_received_at, Some(old));
+    assert_eq!(positioned[0].position.last_received_at, latest);
+    let clock = Arc::new(ControlledClock::new(
+        latest.saturating_add_micros(3_000_000),
+    ));
+    let config = SchedulerConfig {
+        page_size: 1,
+        max_pages: 1,
+        ..quick()
+    };
+    f.scheduler(config)
+        .with_clock(clock.clone())
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(f.evaluated(rule).await, HashSet::from([orphan]));
+    assert!(!f.evaluated(rule).await.contains(&inner));
+    assert_eq!(f.stored(rule).await.fresh.received_at, latest);
+    assert!(f.stored(rule).await.fresh.last.is_some());
+    f.scheduler(config).with_clock(clock).tick().await.unwrap();
+    assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(latest));
+    assert_eq!(f.jobs(rule).await.len(), 1);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_advances_sampled_out_pages_to_a_sampled_in_tail() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 3, 0.5).await;
+    let received = Timestamp::now().saturating_add_micros(1_000_000);
+    let trace = TraceId::new_v7();
+    let missing = RunId::new_v7();
+    let mut events = Vec::new();
+    let mut expected = None;
+    for index in 0..5 {
+        let wanted = index == 4;
+        let (id, mut row) = loop {
+            let candidate = ended(f.scope, f.project, received);
+            if sampled(rule, candidate.0, 0.5) == wanted {
+                break candidate;
+            }
+        };
+        row.identity.trace_id = trace;
+        row.identity.start_time = row.identity.start_time.saturating_add_micros(index);
+        row.event_time = row.identity.start_time;
+        row.fields.parent_run_id = Some(missing);
+        if wanted {
+            expected = Some(id);
+        }
+        events.push(row);
+    }
+    f.write(events).await;
+    let clock = Arc::new(ControlledClock::new(
+        received.saturating_add_micros(3_000_000),
+    ));
+    let config = SchedulerConfig {
+        page_size: 2,
+        max_pages: 1,
+        ..quick()
+    };
+    let scheduler = f.scheduler(config).with_clock(clock.clone());
+    for _ in 0..2 {
+        scheduler.tick().await.unwrap();
+        assert!(f.jobs(rule).await.is_empty());
+        assert!(f.stored(rule).await.fresh.last.is_some());
+    }
+    f.scheduler(config).with_clock(clock).tick().await.unwrap();
+    assert_eq!(f.evaluated(rule).await, HashSet::from([expected.unwrap()]));
+    assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(received));
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_keeps_one_eligible_representative_per_equal_logical_position() {
+    for pending_first in [false, true] {
+        let f = Fixture::new().await;
+        // Separate project identities must remain independently materialized.
+        let dataset = f
+            .meta()
+            .datasets()
+            .create(
+                &f.scope,
+                NewDataset {
+                    name: "equal-positions".to_owned(),
+                    description: None,
+                    data_type: DataType::Kv,
+                    inputs_schema: None,
+                    outputs_schema: None,
+                    transformations: None,
+                    metadata: serde_json::Map::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let mut projects = Vec::new();
+        for name in ["one", "two"] {
+            let mut project = NewProject::named(name);
+            project.experiment = Some(ExperimentDataset {
+                dataset_id: dataset.id,
+                version: None,
+            });
+            projects.push(
+                f.meta()
+                    .projects()
+                    .create(&f.scope, project)
+                    .await
+                    .unwrap()
+                    .id,
+            );
+        }
+        projects.sort_unstable();
+        let rule = f.rule(RuleTarget::Dataset(dataset.id), 3, 1.0).await;
+        let received = Timestamp::now().saturating_add_micros(1_000_000);
+        let id = RunId::new_v7();
+        let mut events = Vec::new();
+        for trace in [1_u128, 2] {
+            let (_, mut row) = ended(
+                f.scope,
+                projects[usize::try_from(trace - 1).unwrap()],
+                received,
+            );
+            row.identity.run_id = id;
+            row.identity.trace_id = TraceId::from_uuid(uuid::Uuid::from_u128(trace));
+            row.fields.parent_run_id = Some(RunId::new_v7());
+            if trace == 1 && pending_first {
+                row.fields.end_time = None;
+            }
+            events.push(row);
+        }
+        let (tail, mut row) = ended(f.scope, projects[0], received);
+        row.identity.start_time = row.identity.start_time.saturating_add_micros(1);
+        row.event_time = row.identity.start_time;
+        row.fields.parent_run_id = Some(RunId::new_v7());
+        events.push(row);
+        f.write(events).await;
+        let clock = Arc::new(ControlledClock::new(
+            received.saturating_add_micros(3_000_000),
+        ));
+        let config = SchedulerConfig {
+            page_size: 1,
+            max_pages: 1,
+            ..quick()
+        };
+        f.scheduler(config)
+            .with_clock(clock.clone())
+            .tick()
+            .await
+            .unwrap();
+        let jobs = f.jobs(rule).await;
+        assert_eq!(jobs.len(), 1);
+        let expected_trace = uuid::Uuid::from_u128(if pending_first { 2 } else { 1 }).to_string();
+        assert_eq!(jobs[0].payload["run"]["id"], id.to_string());
+        assert_eq!(jobs[0].payload["run"]["trace_id"], expected_trace);
+        let restarted = f.scheduler(config).with_clock(clock);
+        restarted.tick().await.unwrap();
+        restarted.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await, HashSet::from([id, tail]));
+        assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(received));
+        f.drop().await;
+    }
+}
+
+// A real Postgres table lock holds the enqueue boundary. Observing both
+// blocked inserts proves both schedulers read the old cursor/page first.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_rolls_back_cancellation_and_losing_concurrent_cursor_commits() {
+    for cancel in [true, false] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+        let initial = f.stored(rule).await.fresh;
+        let received = Timestamp::now().saturating_add_micros(1_000_000);
+        let mut events = Vec::new();
+        let mut ids = Vec::new();
+        for index in 1..=3_u128 {
+            let (_, mut row) = ended(f.scope, f.project, received);
+            let id = RunId::from_uuid(uuid::Uuid::from_u128(index));
+            row.identity.run_id = id;
+            row.identity.trace_id = TraceId::from_uuid(id.as_uuid());
+            row.fields.parent_run_id = Some(RunId::new_v7());
+            ids.push(id);
+            events.push(row);
+        }
+        f.write(events).await;
+        let clock = Arc::new(ControlledClock::new(
+            received.saturating_add_micros(3_000_000),
+        ));
+        let config = SchedulerConfig {
+            page_size: 1,
+            max_pages: 1,
+            ..quick()
+        };
+        let mut held = f.meta().pool().begin().await.unwrap();
+        sqlx::query("LOCK TABLE jobs IN SHARE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let scheduler = f.scheduler(config).with_clock(clock.clone());
+        let left = tokio::spawn(async move { scheduler.tick().await });
+        let right = if cancel {
+            None
+        } else {
+            let scheduler = f.scheduler(config).with_clock(clock.clone());
+            Some(tokio::spawn(async move { scheduler.tick().await }))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let blocked: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() \
+                   AND wait_event_type='Lock' \
+                   AND query ~* 'insert[[:space:]]+into[[:space:]]+(jobs|job_groups)([[:space:](]|$)'",
+            )
+            .fetch_one(f.meta().pool())
+            .await
+            .unwrap();
+            if blocked >= if cancel { 1 } else { 2 } {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "scheduler transactions did not reach the held commit boundary"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if cancel {
+            left.abort();
+            assert!(left.await.unwrap_err().is_cancelled());
+            held.commit().await.unwrap();
+            assert!(f.jobs(rule).await.is_empty());
+            assert_eq!(f.stored(rule).await.fresh, initial);
+        } else {
+            held.commit().await.unwrap();
+            let first = left.await.unwrap().unwrap();
+            let second = right.unwrap().await.unwrap().unwrap();
+            assert_eq!(first.jobs_enqueued + second.jobs_enqueued, 1);
+            assert_eq!(f.evaluated(rule).await, HashSet::from([ids[0]]));
+            let stored = f.stored(rule).await;
+            assert_eq!(stored.jobs_enqueued, 1);
+            assert_eq!(stored.runs_scanned, 1);
+        }
+        let restarted = f.scheduler(config).with_clock(clock);
+        for _ in 0..4 {
+            restarted.tick().await.unwrap();
+        }
+        assert_eq!(f.evaluated(rule).await, ids.into_iter().collect());
+        assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(received));
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn orphan_paging_caps_a_combined_maximum_page_before_the_atomic_enqueue_limit() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 3, 1.0).await;
+    let received = Timestamp::now().saturating_add_micros(1_000_000);
+    let trace = TraceId::new_v7();
+    let missing = RunId::new_v7();
+    let limit = orrery_queue::MAX_ENQUEUE;
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    let mut starts = Vec::new();
+    for index in 0..limit + 2 {
+        let (id, mut row) = ended(f.scope, f.project, received);
+        row.identity.start_time =
+            received.saturating_add_micros(-2_000_000 + i64::try_from(index).unwrap());
+        row.event_time = row.identity.start_time;
+        if index % 2 == 1 {
+            row.identity.trace_id = trace;
+            row.fields.parent_run_id = Some(missing);
+        }
+        ids.push(id);
+        starts.push(row.identity.start_time);
+        events.push(row);
+    }
+    f.write(events).await;
+    let clock = Arc::new(ControlledClock::new(
+        received.saturating_add_micros(3_000_000),
+    ));
+    let config = SchedulerConfig {
+        page_size: orrery_core::query::MAX_CHANGED_RUNS,
+        max_pages: 1,
+        ..quick()
+    };
+    let first = f
+        .scheduler(config)
+        .with_clock(clock.clone())
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(
+        first.failed, 0,
+        "combined streams must respect the existing atomic enqueue limit"
+    );
+    assert_eq!(
+        f.evaluated(rule).await,
+        ids[..limit].iter().copied().collect()
+    );
+    assert_eq!(
+        f.stored(rule).await.fresh,
+        RuleCursor {
+            received_at: received,
+            last: Some((starts[limit - 1], ids[limit - 1])),
+        }
+    );
+    let restarted = f.scheduler(config).with_clock(clock);
+    restarted.tick().await.unwrap();
+    assert_eq!(f.evaluated(rule).await, ids.iter().copied().collect());
+    assert_eq!(f.stored(rule).await.fresh, RuleCursor::at(received));
+    restarted.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), limit + 2);
+    f.drop().await;
+}
