@@ -607,11 +607,16 @@ impl Inner {
         run_id: RunId,
     ) -> Result<(), IngestError> {
         let scope = &request.scope;
+        if let Some(state) = &request.replay_state
+            && state.has_pending([run_id])
+        {
+            state.flush(&self.identities).await;
+        }
         let cached = self.identities.get(scope.workspace_id(), run_id);
         let created = cached.is_some_and(|c| c.has_start) || {
             let mut lookup = vec![run_id];
             if let Some(state) = &request.replay_state {
-                state.before_lookup(&mut lookup).await;
+                state.before_lookup(&mut lookup, &self.identities).await;
             }
             !lookup.is_empty()
                 && self

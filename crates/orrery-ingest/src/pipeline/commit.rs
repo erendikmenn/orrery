@@ -502,6 +502,7 @@ impl Inner {
         record: Option<ArchiveRecord>,
         mut batch: WriteBatch,
         feedback: Vec<NewFeedback>,
+        cached: Vec<(RunId, CachedIdentity)>,
     ) -> Result<(), IngestError> {
         if let Some(state) =
             replay.filter(|state| state.pipelined() && feedback.is_empty() && record.is_none())
@@ -515,11 +516,17 @@ impl Inner {
                 }
                 storage.write(batch).await.map_err(IngestError::from)
             });
-            state.submit(write, events, request.raw.len());
+            state.submit(
+                write,
+                request.scope.workspace_id(),
+                cached,
+                events,
+                request.raw.len(),
+            );
             return Ok(());
         }
         if let Some(state) = replay {
-            state.flush().await;
+            state.flush(&self.identities).await;
         }
         // Dropping the wait leaves the group commits running, as a client
         // that disconnects does; the answer says nothing was acknowledged.
@@ -531,7 +538,12 @@ impl Inner {
                 .await
                 .map_err(|_| IngestError::Unavailable("a store"))?,
             None => write.await,
+        }?;
+        for (run, identity) in cached {
+            self.identities
+                .insert(request.scope.workspace_id(), run, identity);
         }
+        Ok(())
     }
 
     /// Offloads, archives and writes a request, then records what it
@@ -544,7 +556,6 @@ impl Inner {
         feedback: Vec<NewFeedback>,
         mut drops: DropSummary,
     ) -> Result<IngestOutcome, IngestError> {
-        let scope = request.scope;
         let protocol = request.protocol;
         let replay_state = request.replay_state.clone();
         let mut outcome = IngestOutcome::default();
@@ -558,7 +569,7 @@ impl Inner {
                 entry.legacy_filing = true;
             }
         }
-        let mut batch = WriteBatch::new(scope);
+        let mut batch = WriteBatch::new(request.scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
         for placed in placed {
@@ -605,14 +616,18 @@ impl Inner {
         if let Some(state) = &replay_state {
             state.wrote(cached.iter().map(|(run_id, _)| *run_id));
         }
-        self.store(&request, replay_state.as_deref(), record, batch, feedback)
-            .await?;
+        self.store(
+            &request,
+            replay_state.as_deref(),
+            record,
+            batch,
+            feedback,
+            cached,
+        )
+        .await?;
         failpoint::crash(failpoint::BOTH_DONE_BEFORE_RESPONSE);
         drop(request);
 
-        for (run_id, entry) in cached {
-            self.identities.insert(scope.workspace_id(), run_id, entry);
-        }
         record_operations(protocol, &outcome);
         self.counters.request();
         drops.count_into(&self.counters);

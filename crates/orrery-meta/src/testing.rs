@@ -93,6 +93,19 @@ impl TestDatabase {
         }
     }
 
+    /// Advisory lock waiters in this fresh database, for deterministic
+    /// cross-store failure/recovery barriers in integration tests.
+    pub async fn waiting_advisory_locks(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' \
+             AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = $1)",
+        )
+        .bind(&self.name)
+        .fetch_one(self.meta.pool())
+        .await
+        .expect("count advisory lock waiters")
+    }
+
     /// Closes the pool and drops the database.
     pub async fn drop(self) {
         self.meta.close().await;

@@ -26,12 +26,15 @@ so digests equal the live store's.
 
 1. **A record's writes are not waited for.** A replayed record without
    feedback hands its events to the trace store's group commit, not urgent,
-   and the replay places the next one; the identities it wrote are cached at
-   once, as they were after the wait. Writes are batched by the group commit
+   and the replay places the next one. Pending identities stay beside their
+   writes, apart from the durable identity cache. A successful write publishes
+   its identities in archive order; a failed write publishes none, so a later
+   archived retry can restore it. Writes are batched by the group commit
    (an insert per 250 ms or per 100,000 rows, not one per record).
 2. **Reads wait for the writes in flight.** Before any read of the trace
-   store (an identity lookup, a deferred update's resolution, feedback) and
-   before a record with feedback, the replay waits for every write in flight,
+   store (an identity lookup, a deferred update's resolution, feedback), before
+   using an identity affected by pending writes (including duplicate detection),
+   and before a record with feedback, the replay waits for every write in flight,
    and when 8,192 records, 32,768 events or 64 MiB are in flight. So a read
    sees every earlier record, as before. A write that fails is counted in the
    report's `failed` by kind and leaves `written`.

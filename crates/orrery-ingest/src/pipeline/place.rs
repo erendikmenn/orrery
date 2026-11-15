@@ -268,14 +268,19 @@ impl Inner {
         Ok(deleted_at.is_some_and(|deleted| start.is_none_or(|start| start < deleted)))
     }
 
-    /// Resolves the projects the candidates name, each distinct name or
-    /// id once. A patch that must wait for its run's identity stays
+    /// Settles pending identities before placement can use its cache, then
+    /// resolves the projects the candidates name, each distinct name or id once. A patch that must wait for its run's identity stays
     /// unresolved, and is returned as a gate.
     async fn resolve_projects(
         &self,
         request: &InFlight,
         candidates: &[Candidate],
     ) -> Result<(Vec<ResolvedProject>, Vec<NameGate>), IngestError> {
+        if let Some(state) = &request.replay_state
+            && state.has_pending(candidates.iter().map(|candidate| candidate.head.id))
+        {
+            state.flush(&self.identities).await;
+        }
         let scope = &request.scope;
         let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
         let mut by_name: HashMap<String, Result<ProjectId, RejectReason>> = HashMap::new();
@@ -347,7 +352,7 @@ impl Inner {
         run_ids.sort_unstable();
         run_ids.dedup();
         if let Some(state) = replay {
-            state.before_lookup(&mut run_ids).await;
+            state.before_lookup(&mut run_ids, &self.identities).await;
         }
         let mut found: HashMap<RunId, StoredIdentity> = HashMap::new();
         for chunk in run_ids.chunks(LOOKUP_CHUNK) {

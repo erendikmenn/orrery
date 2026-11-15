@@ -172,6 +172,42 @@ impl TestClickHouse {
             .expect("the query log")
     }
 
+    /// Makes run-event inserts fail against this test database, or restores
+    /// the same table with its materialized-view dependencies intact.
+    pub async fn set_run_events_available(&self, available: bool) {
+        let (from, to) = if available {
+            ("run_events_unavailable", "run_events")
+        } else {
+            ("run_events", "run_events_unavailable")
+        };
+        crate::ch::admin_client(self.storage.config())
+            .with_database(&self.name)
+            .query(&format!("RENAME TABLE {from} TO {to}"))
+            .execute()
+            .await
+            .expect("rename the test run-events table");
+    }
+
+    /// Failed write/schema lookup error codes in this database, without payloads.
+    pub async fn failed_write_exceptions(&self) -> Vec<u32> {
+        let client = crate::ch::admin_client(self.storage.config());
+        client
+            .query("SYSTEM FLUSH LOGS")
+            .execute()
+            .await
+            .expect("flush query log");
+        client
+            .query(
+                "SELECT toUInt32(exception_code) FROM system.query_log \
+                 WHERE current_database = ? AND query_kind IN ('Insert', 'Describe') \
+                   AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')",
+            )
+            .bind(&self.name)
+            .fetch_all::<u32>()
+            .await
+            .expect("failed insert codes")
+    }
+
     /// Flushes the storage and drops the database.
     pub async fn drop(self) {
         self.storage.shutdown().await;

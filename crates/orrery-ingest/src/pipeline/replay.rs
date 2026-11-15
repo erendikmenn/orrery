@@ -12,8 +12,8 @@
 //! A workspace's replay does not wait for each record's writes
 //! ([`ReplayState`]'s pipeline, `docs/adr/0042-parallel-batched-archive-replay.md`):
 //! a record's events go to the trace store's group commit and the replay
-//! moves on, with the run identities it wrote remembered at once. It waits
-//! for every write in flight before anything reads the trace store, before
+//! moves on, with pending identities kept apart from the durable cache. It waits
+//! for every write in flight before using an affected identity or reading the trace store, before
 //! a record with feedback, when the window of writes in flight is full and
 //! at the end, so every read sees the records before it, as a replay one
 //! record at a time did. Into a database that held none of the workspace's
@@ -49,6 +49,7 @@ use crate::error::IngestError;
 use crate::feedback::StartWindow;
 use crate::feedback::writer::{FeedbackError, FeedbackReplay, FeedbackWriter, ReplayFence};
 use crate::otlp::{self, OtlpFormat};
+use crate::resolve::identities::{CachedIdentity, IdentityCache};
 
 /// How a replay treats what it writes (`docs/contracts/data-model.md`
 /// section 8.4).
@@ -141,11 +142,22 @@ pub(super) struct ReplayState {
 /// waited for yet.
 #[derive(Debug, Default)]
 struct Pipeline {
-    writes: Vec<JoinHandle<Result<(), IngestError>>>,
+    writes: Vec<PendingWrite>,
+    /// Runs whose identity depends on a write not settled yet.
+    pending: HashSet<RunId>,
     events: usize,
     bytes: usize,
     /// Writes that failed, by error kind.
     failed: BTreeMap<&'static str, usize>,
+}
+
+/// Cache entries become durable only when their write succeeds. Keeping
+/// them beside the join handle also publishes them in archive order.
+#[derive(Debug)]
+struct PendingWrite {
+    write: JoinHandle<Result<(), IngestError>>,
+    workspace: WorkspaceId,
+    identities: Vec<(RunId, CachedIdentity)>,
 }
 
 #[derive(Debug, Default)]
@@ -275,14 +287,30 @@ impl ReplayState {
     pub(super) fn submit(
         &self,
         write: JoinHandle<Result<(), IngestError>>,
+        workspace: WorkspaceId,
+        identities: Vec<(RunId, CachedIdentity)>,
         events: usize,
         bytes: usize,
     ) {
         if let Ok(mut pipeline) = self.pipeline.lock() {
-            pipeline.writes.push(write);
+            pipeline
+                .pending
+                .extend(identities.iter().map(|(id, _)| *id));
+            pipeline.writes.push(PendingWrite {
+                write,
+                workspace,
+                identities,
+            });
             pipeline.events += events;
             pipeline.bytes += bytes;
         }
+    }
+
+    /// Whether using any of these cached identities depends on pending writes.
+    pub(super) fn has_pending(&self, runs: impl IntoIterator<Item = RunId>) -> bool {
+        self.pipeline
+            .lock()
+            .is_ok_and(|pipeline| runs.into_iter().any(|run| pipeline.pending.contains(&run)))
     }
 
     /// Whether the window of writes in flight is full.
@@ -295,19 +323,25 @@ impl ReplayState {
     }
 
     /// Waits for every write in flight; the failed ones are counted.
-    pub(super) async fn flush(&self) {
+    pub(super) async fn flush(&self, identities: &IdentityCache) {
         let writes = match self.pipeline.lock() {
             Ok(mut pipeline) => {
                 pipeline.events = 0;
                 pipeline.bytes = 0;
+                pipeline.pending.clear();
                 std::mem::take(&mut pipeline.writes)
             }
             Err(_) => return,
         };
         let mut failed: BTreeMap<&'static str, usize> = BTreeMap::new();
-        for write in writes {
-            let kind = match write.await {
-                Ok(Ok(())) => continue,
+        for pending in writes {
+            let kind = match pending.write.await {
+                Ok(Ok(())) => {
+                    for (run, identity) in pending.identities {
+                        identities.insert(pending.workspace, run, identity);
+                    }
+                    continue;
+                }
                 Ok(Err(err)) => {
                     tracing::warn!(error = %err, "a replayed request could not be written");
                     err.kind()
@@ -346,14 +380,14 @@ impl ReplayState {
     /// Prepares a read of the stored identities of `runs`: drops the runs
     /// known not to be stored, and when any is left, waits for the writes
     /// in flight so the read sees them.
-    pub(super) async fn before_lookup(&self, runs: &mut Vec<RunId>) {
+    pub(super) async fn before_lookup(&self, runs: &mut Vec<RunId>, identities: &IdentityCache) {
         if let Some(written) = &self.written
             && let Ok(written) = written.lock()
         {
             runs.retain(|run| written.contains(run));
         }
         if !runs.is_empty() {
-            self.flush().await;
+            self.flush(identities).await;
         }
     }
 }
@@ -474,7 +508,7 @@ impl Ingest {
     /// writes before it are stored.
     async fn replay_feedback(&self, request: &InFlight) -> Result<Replayed, IngestError> {
         if let Some(state) = &request.replay_state {
-            state.flush().await;
+            state.flush(&self.inner.identities).await;
         }
         let inner = &self.inner;
         let envelope = ArchiveEnvelope {
@@ -600,14 +634,14 @@ impl Ingest {
                     }
                 }
                 if state.window_full() {
-                    state.flush().await;
+                    state.flush(&self.inner.identities).await;
                 }
             }
             orrery_core::failpoint::crash(orrery_core::failpoint::REPLAY_MID_WORKSPACE);
         }
-        state.flush().await;
+        state.flush(&self.inner.identities).await;
         self.release_due(&state, None, &mut report).await;
-        state.flush().await;
+        state.flush(&self.inner.identities).await;
         // A record whose write failed was counted written when it was
         // handed to the trace store.
         for (kind, count) in state.take_failed() {

@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 475, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 478, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 480, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 483, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -644,8 +644,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 503, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 504, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 537, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 538, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]
