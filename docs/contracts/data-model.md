@@ -871,6 +871,14 @@ filter reaches any ended run, as before.
   to the nil id. A cursor in a tie scans that tie again, one whose receive and
   start time no other run shares scans only its own run again, and job
   idempotency keys keep either from enqueuing a run twice (tested).
+- Every cursor is versioned ([ADR 0038](../adr/0038-migrate-then-roll-and-versioned-page-cursors.md)):
+  its kind is letters naming the list and digits its version (`runs2`,
+  `turns2`, `threads1`, `traces1`, `fb1`, `cmp1`; `m1` and `d1` inside the
+  base64url of metadata cursors). A server reads the versions it knows and
+  answers a cursor of the same list with a higher version 400
+  `cursor_version_unsupported`, so a client restarts from the first page;
+  cursors are never portable to an older API (tested:
+  `crates/orrery-api/tests/cursor_versions.rs`).
 
 ## 7. Threads
 
@@ -939,6 +947,22 @@ BLAKE3 of the uncompressed bytes (recorded from day one for later
 content-addressed storage), `key` the blob key (may contain `/`; never `:`).
 Readers must reject other prefixes or versions.
 
+A blob whose bytes fail their integrity check (an offloaded payload whose
+size, zstd stream or BLAKE3 hash differs from its pointer; an attachment
+whose stored size or hash differs from its `run_attachments` or example
+row; an archive segment that does not decode) is never served as data and
+never answers 500. Reads through either API answer 502 with the stable code
+`blob_corrupt` (LangSmith's surface: 502 with a `detail`; OTLP: 502, gRPC
+`DATA_LOSS`), without `Retry-After`, since a retry reads the same bytes. An
+attachment of the recorded size streams with its last chunk held back until
+the hash is known, and ends in an error instead of it when the hash differs
+(the 200 was sent before its bytes were read). Each such failure is logged
+with the blob key and the check that failed, never the bytes. Archive
+segments are read only by replay, which counts a segment that does not
+decode under `failed.corrupt_segment` of its report, logs its key and
+replays the other segments (tested: `crates/orrery-ingest/tests/replay_modes.rs`, `crates/orrery-api/tests/blob_corrupt.rs`,
+`crates/orrery-blob/src/attachment.rs`).
+
 ### 8.3 Blob key layout
 
 Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
@@ -966,7 +990,7 @@ archive.
 | Replay payload field | `replays/{replay_id}/payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` (a replay into fresh tables writes its offloaded payloads here, never over a key the live tables point to) |
 | Tombstone | `tombstones/v1/{workspace_id}/{kind}-{uuid}.json` ([8.4](#84-raw-event-archive)) |
 | Erasure marker | `erasures/v1/{workspace_id}.json` (`{"workspace_id", "erased_at"}`, outside the workspace's prefixes) |
-| Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
+| Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store; `health/write-probe`, which `/readyz` of the roles that acknowledge writes (`all`, `ingest`) overwrites at most every three seconds to check that the store takes a write (tested: `crates/orrery-api/tests/readiness_writes.rs`) |
 
 ### 8.4 Raw event archive
 
@@ -1655,7 +1679,7 @@ queue).
 | `experiment_runners` | orrery's runner ([ADR 0017](../adr/0017-orrery-s-experiment-runner.md)), one row per experiment it started, keyed like its project: the pinned dataset version and splits, the target (JSON text, as its jobs carry it), the pinned evaluator revisions, repetitions, the concurrency window, the planned runs, the cursor through the items (an example's place in the dataset's order and the repetition), whether every item was enqueued, the state (`running`, `finished` or `cancelled`, `finished_at` set exactly when not running), the time of the last retry request (migration 0016; tested) and why it stopped (`stop_reason`, stamped by the dataset fence; migration 0026). `jobs_experiment_progress_idx` supports counting an experiment's own jobs (its targets and its evaluators', not its rules') by kind and status. Migration 0017 records that ownership as `jobs.runner_owned`, so deleting a rule and clearing its job's `rule_id` cannot transfer that job into runner progress or cancellation. |
 | `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, ordered rubric bound to workspace feedback configs, items targeting a run (`run_id`, `trace_id`, `run_start_time`) or a thread (`project_id`, `thread_id`); status `pending`/`completed`/`skipped`. Migration 0018 adds queue `reservation_seconds` (default 900, 1–86400) and item `reserved_by`/`reserved_until`; only pending items may hold reservations. Queue-row locks serialize reservation renewal, membership changes and reviews across API processes (tested). |
 | `model_prices` | Per model pattern and optional provider, in USD per million tokens, with optional per-token-type breakdowns (`input_price_details`, `output_price_details`: JSON objects of non-negative numbers); `source` `api` (workspace rows, at most 500 per workspace: 409 beyond; creates of a workspace are serialized by an advisory lock), `seed` or `openrouter` (global rows only); added, never changed, so costs are reproducible as of a receive time; workspace rows override global ones ([section 9](#9-tokens-and-cost)). |
-| `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts, `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). Terminal rows are compacted past the retention period ([section 12.2](#122-terminal-job-retention)). |
+| `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts (the lease epoch) and `requeues` (leases that ended because orrery could not answer, which consume no attempt: `attempts - requeues` counts against `max_attempts`; `renewed_at`, when the lease was last taken or extended; migration 0039, [ADR 0039](../adr/0039-attempts-are-consumed-only-by-a-jobs-own-failures.md), tested), `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`; `lease_call_open` while a call of the lease uses it, so a second open call reserves anew; migration 0040, tested), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). Terminal rows are compacted past the retention period ([section 12.2](#122-terminal-job-retention)). |
 | `job_receipts` | One row per admitted idempotency key, primary key `(workspace_id, idempotency_key)`, with the `job_id` that holds it (unique): a `BEFORE INSERT` trigger on `jobs` claims the key and drops a duplicate insert, and enqueue resolves a taken key to that id (migration 0021; tested). Compaction fills the rest from the job row and sets `compacted`: kind, outcome, priority, `runner_owned`, origin rule and experiment, usage (`prompt_tokens`, `completion_tokens`, `llm_calls`), `created_at` and `finished_at`; never payload, result, error text or grants. Kept until workspace erasure (cascade). Rule and experiment counts read compacted receipts through covering partial indexes (migration 0029; tested). |
 | `job_audit` (view) | Live jobs and compacted receipts in one relation, a receipt's origin rule and experiment standing for the job's (migration 0021). Kept for the previous binary; the count reads of this version name only the columns they group by, because the view's branches differ in column types and Postgres reads every column of it. |
 

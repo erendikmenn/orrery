@@ -69,6 +69,30 @@ fn preference(row: &DetailRow) -> IdentityPreference {
 }
 
 impl ClickHouseStorage {
+    /// Original metadata for the exact blob named by a legacy signed URL.
+    /// Do not use FINAL: an older retained upload can still have a URL.
+    pub(crate) async fn read_attachment_by_blob_key(
+        &self,
+        scope: &WorkspaceScope,
+        run_id: RunId,
+        key: &str,
+    ) -> Result<Option<Attachment>, StorageError> {
+        let row = self
+            .client
+            .query_raw(
+                "SELECT name, content_type, size_bytes, toString(blake3) AS blake3, blob_key \
+             FROM run_attachments WHERE workspace_id = {ws:UUID} \
+               AND run_id = {run:UUID} AND blob_key = {key:String} LIMIT 1",
+            )
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("run", run_id.to_string())
+            .param("key", key)
+            .fetch_optional::<AttachmentReadRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        Ok(row.map(Attachment::from))
+    }
+
     /// The merged state of a run, with attachments.
     pub(crate) async fn read_run(
         &self,

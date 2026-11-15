@@ -30,6 +30,7 @@ create a token with `orrery admin create-worker-token --name <fleet>`.
 | `ORRERY_WORKER_HTTP_TIMEOUT_SECONDS` | `30` | worker API calls |
 | `ORRERY_WORKER_LLM_TIMEOUT_SECONDS` | `150` | one call through the LLM proxy |
 | `ORRERY_WORKER_LOG_FORMAT` | `text` | `text` or `json` (stderr) |
+| `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX` | `false` | run code evaluators where the kernel cannot isolate their network (below Linux 6.7, not Linux); refused there otherwise |
 
 Job kinds register their handlers on a `Registry`
 (`orrery_worker.registry`); this package runs `credential_check` and
@@ -38,8 +39,9 @@ Job kinds register their handlers on a `Registry`
 reads the evaluator revision, the run and its reference example with the
 job's key, runs an LLM-as-judge through the proxy
 (`orrery_worker.evaluators.judge`) or Python code in a separate
-`python -I` process with an empty environment, a temporary directory and
-CPU, memory, file and wall-clock limits (`orrery_worker.evaluators.sandbox`;
-not a security boundary), traces the execution into the `evaluators`
+`python -I` process with an empty environment, a temporary directory,
+CPU, memory, file and wall-clock limits and, on Linux 6.7 and later, no TCP
+or Unix sockets, nor UDP where the host allows an empty network namespace
+(`orrery_worker.evaluators.sandbox`, ADR 0043; not a security boundary), traces the execution into the `evaluators`
 project and writes the feedback. Logs carry job ids, kinds, attempts and
 outcomes, never payloads, prompts, completions or keys.

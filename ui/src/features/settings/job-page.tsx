@@ -85,7 +85,7 @@ function JobFacts({ job, now, workspaceId }: { job: Job; now: number; workspaceI
       </Fact>
       <Fact label="Priority">{job.priority}</Fact>
       <Fact label="Attempts">
-        <MonoValue>{`${job.attempts} of ${job.max_attempts}`}</MonoValue>
+        <MonoValue>{`${job.charged_attempts ?? job.attempts} of ${job.max_attempts}`}</MonoValue>
       </Fact>
       <Fact label="Created">
         <TimeAgo value={job.created_at} now={now} />

@@ -29,7 +29,8 @@ macro_rules! job_columns {
     () => {
         "id, workspace_id, kind, payload, status, priority, attempts, max_attempts, run_after, \
          locked_until, idempotency_key, last_error, result, prompt_tokens, completion_tokens, \
-         llm_calls, rule_id, experiment_id, runner_owned, created_at, updated_at, finished_at, first_leased_at"
+         llm_calls, rule_id, experiment_id, runner_owned, created_at, updated_at, finished_at, first_leased_at, \
+         requeues"
     };
 }
 
@@ -63,10 +64,13 @@ pub use crate::lifecycle::{MAX_RESULT_BYTES, record_outcome, record_outcomes};
 pub use crate::model::{
     CallReservation, CallUsage, Enqueued, Failure, Fence, Holder, Job, JobAccess, JobFilter,
     JobPage, LEASE_RANGE, LeaseRequest, LeasedJob, MAX_ERROR_LEN, MAX_IDEMPOTENCY_KEY_LEN,
-    MAX_LEASE_JOBS, MAX_LEASE_WAIT, NewJob,
+    MAX_LEASE_JOBS, MAX_LEASE_WAIT, NewJob, Requeue,
 };
 pub use crate::retention::{CompactionOutcome, CompactionReport};
 pub use crate::rules::{RuleJobStats, cancel_rule_jobs_with};
+
+/// The default [`QueueConfig::max_job_age`]: a day.
+pub const DEFAULT_MAX_JOB_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// Tuning of the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +84,9 @@ pub struct QueueConfig {
     pub reap_batch: u32,
     /// Attempts a manual retry adds to what the job has made.
     pub manual_retry_attempts: u32,
+    /// The age past which a job is no longer requeued when orrery could
+    /// not answer its worker: it fails instead (ADR 0039).
+    pub max_job_age: Duration,
 }
 
 impl Default for QueueConfig {
@@ -89,6 +96,7 @@ impl Default for QueueConfig {
             max_groups_per_lease: 16,
             reap_batch: 500,
             manual_retry_attempts: 3,
+            max_job_age: DEFAULT_MAX_JOB_AGE,
         }
     }
 }

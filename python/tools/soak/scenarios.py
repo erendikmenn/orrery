@@ -1240,6 +1240,9 @@ class PayloadIntegrity(ProxyFault):
             authenticated=True,
             timeout=40,
         )
+        if status != 200:
+            with contextlib.suppress(ValueError, AttributeError, TypeError):
+                self.last_error_code = json.loads(body)["error"]["code"]
         return status, (json.loads(body) if status == 200 else None)
 
     def apply(self) -> None:
@@ -1302,13 +1305,17 @@ class PayloadIntegrity(ProxyFault):
             "payload_unreadable_after_fault",
         )
         flipped = self.flip_one_payload()
+        self.last_error_code = None
         status, data = self.read_payload(flipped)
         self.report["flipped_payload_read_status"] = status
+        self.report["flipped_payload_error_code"] = self.last_error_code
         # A blob that fails its size/BLAKE3 check is refused, never served, and RB's
-        # "clear 5xx" is held to X8, which never allows a 500. orrery answers 500 (an
-        # integrity failure is an internal error); until the coordinator decides that
-        # contract gap (D18), this check fails rather than accept the 500.
-        self.expect(status in (502, 503, 504) and data is None, "corrupt_blob_not_refused")
+        # "clear 5xx" is held to X8, which never allows a 500. Decision K1 makes it
+        # exactly 502 with the stable code blob_corrupt (data model 8.2).
+        self.expect(
+            status == 502 and data is None and self.last_error_code == "blob_corrupt",
+            "corrupt_blob_not_refused",
+        )
 
 
 # Deterministic job-output ids (data-model 3.2): uuid5(namespace, "<idempotency key>/<key>").
@@ -2457,10 +2464,28 @@ class Failpoints(Scenario):
     its name to the container's /tmp/orrery-failpoints (a tmpfs, empty again
     after the restart). The load generator is paused while a point is armed so
     the crashing request is the probe. `proxy.provider_answered_before_settle`
-    needs a provider and is not run.
+    calls the D10 provider stub through the LLM proxy with a leased judge job's
+    key (decision K9).
     """
 
     image_features = "failpoints"
+    overlay = "deploy/test/chaos/provider-stub.yml"
+
+    def environment(self) -> dict[str, str]:
+        import base64
+
+        self.stub_port = free_lane_port(set(self.ctx.ports.values()))
+        self.stub = ProviderStub(self.ctx.output / "provider-tls", "172.17.0.1", self.stub_port)
+        return {
+            # A throwaway master key for this run's fake credential; never written out.
+            "ORRERY_CHAOS_MASTER_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "ORRERY_CHAOS_CA_BUNDLE": str(self.stub.bundle),
+        }
+
+    def cleanup(self) -> None:
+        if hasattr(self, "stub"):
+            with contextlib.suppress(Exception):
+                self.stub.close()
 
     def arm(self, service: str, point: str) -> None:
         self.stack.command(
@@ -2562,6 +2587,7 @@ class Failpoints(Scenario):
         self.dataset_step()
         self.scheduler_step()
         self.lease_step()
+        self.proxy_step()
         self.shutdown_step()
 
     def deferred_step(self) -> None:
@@ -2721,6 +2747,198 @@ class Failpoints(Scenario):
             job["attempts"] for job in (leased or {}).get("jobs", [])
         ]
 
+    def psql(self, sql: str) -> str:
+        return self.stack.call(
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-U",
+            "orrery",
+            "-d",
+            self.stack.env["ORRERY_TEST_DATABASE"],
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            sql,
+        ).strip()
+
+    def bucket(self, credential: str) -> dict[str, float]:
+        """The stored tokens and capacity of the credential's token bucket."""
+        row = self.psql(
+            "SELECT tokens, capacity FROM rate_limit_buckets "
+            f"WHERE key LIKE '%{credential}%' AND key LIKE '%tokens%' ORDER BY key LIMIT 1"
+        )
+        tokens, capacity = row.split("|") if row else ("nan", "nan")
+        return {"tokens": float(tokens), "capacity": float(capacity)}
+
+    def proxy_step(self) -> None:
+        """The LLM proxy dies after the provider answered, before it settled the call."""
+        point = "proxy.provider_answered_before_settle"
+        probe: dict[str, Any] = {}
+        self.probes[point] = probe
+        status, credential = api(
+            self.ctx,
+            "POST",
+            "/provider-credentials",
+            {
+                "name": "chaos-fp-stub",
+                "base_url": f"https://chaos-provider:{self.stub_port}/v1",
+                "api_key": "sk-chaos-not-a-real-key",
+                "default_model": "chaos-model",
+                "requests_per_minute": 600,
+                "tokens_per_minute": 100_000,
+            },
+        )
+        probe["credential_status"] = status
+        if status != 201:
+            return
+        status, project = api(
+            self.ctx, "POST", "/projects", {"name": f"chaos-fp-llm-{self.ctx.seed}"}
+        )
+        _, judge = api(
+            self.ctx,
+            "POST",
+            "/evaluators",
+            {
+                "name": "chaos-fp-judge",
+                "kind": "llm_judge",
+                "feedback_keys": ["correct"],
+                "config": {
+                    "messages": [{"role": "user", "content": "chaos-fault:ok:{{ inputs.run }}"}],
+                    "output_schema": JUDGE_SCHEMA,
+                    "comment_field": "reasoning",
+                    "model": "chaos-model",
+                    "temperature": 0,
+                    "max_tokens": 50,
+                },
+                "provider_credential_id": credential["id"],
+            },
+        )
+        _, rule = api(
+            self.ctx,
+            "POST",
+            "/evaluator-rules",
+            {
+                "name": "chaos-fp-judge",
+                "evaluator_id": judge["id"],
+                "grace_seconds": 1,
+                "target_kind": "project",
+                "project_id": project["id"],
+            },
+        )
+        now = datetime.now(UTC)
+        run = str(uuid.uuid4())
+        body = json.loads(single_body(run, now, now, 0))
+        body["session_name"] = project["name"]
+        body["inputs"] = {"run": run}
+        probe["run_status"] = request(
+            self.ctx.ports["ORRERY_INGEST_PORT"],
+            "/langsmith/runs",
+            method="POST",
+            body=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            authenticated=True,
+            timeout=30,
+        )[0]
+
+        def jobs() -> list[dict[str, Any]]:
+            status, page = api(self.ctx, "GET", f"/jobs?rule_id={rule['id']}&limit=10")
+            return list(page["items"]) if status == 200 else []
+
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and not jobs():
+            time.sleep(1)
+        token = json.loads(
+            self.stack.call(
+                "run",
+                "--rm",
+                "--no-deps",
+                "api",
+                "admin",
+                "create-worker-token",
+                "--name",
+                "fp-llm",
+            )
+        )["token"]
+        worker_headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+        leased: dict[str, Any] | None = None
+        deadline = time.monotonic() + 60
+        while leased is None and time.monotonic() < deadline:
+            status, _, data = request(
+                self.ctx.ports["ORRERY_HTTP_PORT"],
+                "/api/v1/worker/jobs/lease",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "worker_id": "chaos-fp-llm",
+                        "kinds": ["evaluate_run"],
+                        "max_jobs": 32,
+                        "wait_seconds": 0,
+                        "lease_seconds": 120,
+                    }
+                ).encode(),
+                headers=worker_headers,
+                timeout=30,
+            )
+            if status == 200:
+                for job in json.loads(data)["jobs"]:
+                    if job.get("rule_id") == rule["id"]:
+                        leased = job
+            if leased is None:
+                time.sleep(1)
+        probe["leased"] = leased is not None
+        if leased is None:
+            return
+        probe["bucket_after_lease"] = self.bucket(credential["id"])
+        calls_before = len(self.stub.requests)
+
+        def call() -> dict[str, Any]:
+            status, _, _ = request(
+                self.ctx.ports["ORRERY_HTTP_PORT"],
+                "/api/v1/worker/llm/chat/completions",
+                method="POST",
+                body=json.dumps(
+                    {"messages": [{"role": "user", "content": f"chaos-fault:ok:{run}"}]}
+                ).encode(),
+                headers={"Content-Type": "application/json", "x-api-key": leased["job_key"]},
+                timeout=60,
+            )
+            return {"status": status}
+
+        self.step(point, "api", call)
+        probe["provider_requests"] = len(self.stub.requests) - calls_before
+        _, job = api(self.ctx, "GET", f"/jobs/{leased['id']}")
+        probe["llm_calls_after_crash"] = job["usage"]["llm_calls"]
+        probe["lease_reserved_after_crash"] = self.psql(
+            f"SELECT lease_reserved FROM jobs WHERE id = '{leased['id']}'"
+        )
+        probe["bucket_after_crash"] = self.bucket(credential["id"])
+        # The worker saw the proxy die: orrery could not answer (ADR 0039).
+        status, _, data = request(
+            self.ctx.ports["ORRERY_HTTP_PORT"],
+            f"/api/v1/worker/jobs/{leased['id']}/fail",
+            method="POST",
+            body=json.dumps(
+                {
+                    "worker_id": "chaos-fp-llm",
+                    "attempt": leased["attempts"],
+                    "error": "the LLM proxy is unreachable (RemoteProtocolError)",
+                    "retryable": True,
+                    "cause": "orrery_unavailable",
+                }
+            ).encode(),
+            headers=worker_headers,
+            timeout=30,
+        )
+        ended = json.loads(data) if status == 200 else {}
+        probe["fail_status"] = status
+        probe["job_after_lease"] = {
+            key: ended.get(key) for key in ("status", "attempts", "requeues", "charged_attempts")
+        }
+        probe["bucket_after_lease_end"] = self.bucket(credential["id"])
+
     def shutdown_step(self) -> None:
         point = "shutdown.flushing_buffers"
         row: dict[str, Any] = {"point": point, "service": "ingest"}
@@ -2837,6 +3055,23 @@ class Failpoints(Scenario):
             and probe.get("leased_attempts") == [1],
             **probe,
         )
+        probe = self.probes.get("proxy.provider_answered_before_settle", {})
+        crashed_bucket = probe.get("bucket_after_crash", {})
+        ended_bucket = probe.get("bucket_after_lease_end", {})
+        check(
+            "proxy.provider_answered_before_settle",
+            # The provider answered once; its usage never reached the job (the
+            # correction is lost); the reservation stayed the lease's and its
+            # end returned it to a full bucket; the attempt was not consumed.
+            probe.get("provider_requests") == 1
+            and probe.get("llm_calls_after_crash") == 0
+            and probe.get("lease_reserved_after_crash") == "t"
+            and crashed_bucket.get("tokens", 0) < crashed_bucket.get("capacity", 0)
+            and ended_bucket.get("tokens") == ended_bucket.get("capacity")
+            and probe.get("job_after_lease")
+            == {"status": "queued", "attempts": 1, "requeues": 1, "charged_attempts": 0},
+            **probe,
+        )
         check(
             "shutdown.flushing_buffers",
             True,
@@ -2857,7 +3092,6 @@ class Failpoints(Scenario):
         self.expect(results["replay.mid_workspace"]["crashed"], "replay.mid_workspace:no_crash")
         self.expect(results["replay.mid_workspace"]["outcome_ok"], "replay.mid_workspace:outcome")
         self.report["failpoints"] = results
-        self.report["not_run"] = ["proxy.provider_answered_before_settle (needs a provider)"]
 
 
 class PostgresDiskFull(EvalLane):
@@ -3619,9 +3853,8 @@ class FileRootReadOnly(FileBlobs):
             str(x): self.ready.count(x) for x in set(self.ready)
         }
         self.expect(503 in during, "read_only_blob_root_not_signalled")
-        # RB expects /readyz unavailable here. The contract's readiness check only reads
-        # the store; until the coordinator decides that gap (D18), this check fails
-        # rather than drop RB's expectation.
+        # RB expects /readyz unavailable here; decision K2 makes the writing roles'
+        # readiness probe the blob root with a cached write (architecture 15).
         self.expect(503 in self.ready, "readyz_not_unavailable_on_read_only_root")
 
 

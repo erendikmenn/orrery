@@ -169,9 +169,28 @@ impl BlobStore {
         }
         // Incompressible input grows by a few bytes per 128 KiB block.
         let limit = pointer.size_bytes() + pointer.size_bytes() / 64 + 1024;
-        let compressed = self.get(pointer.key(), limit).await?;
-        let pointer = pointer.clone();
-        blocking(move || decode(&compressed, &pointer)).await
+        let text = match self.get(pointer.key(), limit).await {
+            Ok(compressed) => {
+                let checked = pointer.clone();
+                blocking(move || decode(&compressed, &checked)).await
+            }
+            // This bound comes from an already accepted pointer, not a
+            // request limit: a larger stored object cannot be its payload.
+            Err(BlobError::TooLarge { .. }) => Err(BlobError::Corrupt(
+                "compressed size exceeds the pointer's bound",
+            )),
+            Err(error) => return Err(error),
+        };
+        if let Err(BlobError::Corrupt(check)) = &text {
+            // The pointer, never the bytes (K1).
+            tracing::error!(
+                blob_key = pointer.key(),
+                recorded_bytes = pointer.size_bytes(),
+                check,
+                "an offloaded payload failed its integrity check"
+            );
+        }
+        text
     }
 }
 
@@ -341,6 +360,22 @@ mod tests {
             store.fetch_payload(&scope, &pointer).await,
             Err(BlobError::Corrupt("size differs from the pointer"))
         ));
+        // CWE-393 / K1 / C-S3-04: an impossible stored extent is corruption,
+        // not an oversized request. Keep the pointer's read bound.
+        let oversized = pointer.size_bytes() + pointer.size_bytes() / 64 + 1025;
+        store
+            .put(
+                pointer.key(),
+                Bytes::from(vec![0; usize::try_from(oversized).unwrap()]),
+            )
+            .await
+            .unwrap();
+        let error = store.fetch_payload(&scope, &pointer).await.unwrap_err();
+        assert!(matches!(&error, BlobError::Corrupt(_)), "{error:?}");
+        assert_eq!(
+            orrery_core::error::HasErrorCode::error_code(&error).http_status(),
+            502
+        );
         let missing =
             BlobPointer::new(1, pointer.blake3_hex(), format!("{}x", pointer.key())).unwrap();
         assert!(matches!(

@@ -111,13 +111,6 @@ impl MetaStore {
         TraceDeletions::new(&self.pool)
     }
 
-    /// Deleted traces, on the connections feedback writers hold their
-    /// locks on: a writer holding the only `pool` connection in a
-    /// transaction can still read the fence.
-    pub const fn trace_deletions_for_feedback(&self) -> TraceDeletions<'_> {
-        TraceDeletions::new(self.feedback_lock_pool())
-    }
-
     /// The archive scrub's progress.
     pub const fn archive_scrub(&self) -> crate::deletions::ArchiveScrub<'_> {
         crate::deletions::ArchiveScrub::new(&self.pool)

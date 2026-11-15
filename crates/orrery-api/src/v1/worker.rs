@@ -14,7 +14,7 @@ use axum::response::{IntoResponse as _, Response};
 use orrery_core::error::ValidationError;
 use orrery_core::ids::JobId;
 use orrery_core::job::JobKind;
-use orrery_queue::{Failure, Fence, Holder, LeaseRequest, LeasedJob};
+use orrery_queue::{Failure, Fence, Holder, LeaseRequest, LeasedJob, Requeue};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -184,6 +184,11 @@ pub struct FailBody {
     retryable: bool,
     #[serde(default)]
     retry_after_seconds: Option<u64>,
+    /// `job` (the default): the job's own failure, which consumes its
+    /// attempt; `orrery_unavailable`: orrery could not answer the worker,
+    /// which requeues the job without consuming one (ADR 0039).
+    #[serde(default)]
+    cause: Option<String>,
 }
 
 /// `POST /worker/jobs/{job_id}/fail`: the attempt failed; the job is
@@ -200,6 +205,31 @@ pub async fn fail(
     }
     if body.retry_after_seconds.is_some_and(|s| s > 3_600) {
         return Err(invalid("retry_after_seconds", "must be at most 3600"));
+    }
+    let orrery_side = match body.cause.as_deref() {
+        None | Some("job") => false,
+        Some("orrery_unavailable") => true,
+        Some(_) => return Err(invalid("cause", "must be job or orrery_unavailable")),
+    };
+    if orrery_side {
+        let requeue = Requeue {
+            error: body.error,
+            retry_after: body.retry_after_seconds.map(Duration::from_secs),
+        };
+        let job = state
+            .queue()
+            .requeue(&fence, &requeue)
+            .await
+            .map_err(queue_error)?;
+        tracing::info!(
+            job = %job.id,
+            kind = %job.kind,
+            attempt = job.attempts,
+            requeues = job.requeues,
+            status = job.status.as_str(),
+            "job requeued: orrery could not answer its worker"
+        );
+        return Ok(Json(job_json(&job)).into_response());
     }
     let failure = Failure {
         error: body.error,

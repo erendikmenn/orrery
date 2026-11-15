@@ -99,6 +99,9 @@ pub enum IngestError {
     /// An unexpected failure.
     #[error("ingest failed: {0}")]
     Internal(&'static str),
+    /// A stored blob failed its integrity check (the check that failed).
+    #[error("a stored blob failed its integrity check: {0}")]
+    BlobCorrupt(&'static str),
 }
 
 impl IngestError {
@@ -125,6 +128,7 @@ impl IngestError {
             Self::Unavailable(_) => "unavailable",
             Self::Forbidden(_) => "forbidden",
             Self::Internal(_) => "internal",
+            Self::BlobCorrupt(_) => "blob_corrupt",
         }
     }
 }
@@ -149,6 +153,7 @@ impl HasErrorCode for IngestError {
             Self::Unavailable(_) => ErrorCode::Unavailable,
             Self::Forbidden(_) => ErrorCode::Forbidden,
             Self::Internal(_) => ErrorCode::Internal,
+            Self::BlobCorrupt(_) => ErrorCode::BlobCorrupt,
         }
     }
 }
@@ -179,6 +184,8 @@ impl From<BlobError> for IngestError {
             BlobError::ShuttingDown | BlobError::Unavailable { .. } | BlobError::NotFound => {
                 Self::Unavailable("the blob store")
             }
+            // Never a 500 (K1): the bytes are not what their pointer recorded.
+            BlobError::Corrupt(check) => Self::BlobCorrupt(check),
             other => {
                 tracing::error!(error = %other, "blob store write failed");
                 Self::Internal("the blob store failed")

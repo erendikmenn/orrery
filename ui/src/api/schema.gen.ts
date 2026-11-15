@@ -251,7 +251,9 @@ export interface paths {
         };
         /**
          * Get a full payload value
-         * @description The complete current value of one payload field, fetched from the blob store when offloaded.
+         * @description The complete current value of one payload field, fetched from the
+         *     blob store when offloaded and checked against its pointer's size and
+         *     BLAKE3 hash: a blob that fails the check answers 502 `blob_corrupt`.
          */
         get: operations["getRunPayload"];
         put?: never;
@@ -285,7 +287,11 @@ export interface paths {
          * @description Streams the attachment as a download (`Content-Disposition:
          *     attachment`, `X-Content-Type-Options: nosniff`, a sandboxing
          *     `Content-Security-Policy`, never cached), so an uploaded HTML file
-         *     cannot run on orrery's origin.
+         *     cannot run on orrery's origin. A stored blob of another size than
+         *     the attachment's answers 502 `blob_corrupt`; one of the same size
+         *     whose BLAKE3 hash differs ends the body with an error instead of
+         *     its last chunk (the 200 is sent before the bytes are read), so a
+         *     wrong value is never delivered whole.
          */
         get: operations["getRunAttachment"];
         put?: never;
@@ -741,7 +747,8 @@ export interface paths {
          * @description The attachment of the example as of the requested version (the
          *     latest by default), as a download like run attachments
          *     (`Content-Disposition: attachment`, `nosniff`, a sandboxing
-         *     `Content-Security-Policy`, never cached).
+         *     `Content-Security-Policy`, never cached), checked like them: another
+         *     size answers 502 `blob_corrupt`, another hash ends the body early.
          */
         get: operations["getExampleAttachment"];
         put?: never;
@@ -1737,7 +1744,12 @@ export interface paths {
          *     `retry_after_seconds` when that is later (a provider's
          *     `Retry-After`, at most an hour), while it has attempts left; else,
          *     and for a non-retryable failure, the job ends `failed` with
-         *     `error` as its `last_error`. Fenced like the heartbeat.
+         *     `error` as its `last_error`. Fenced like the heartbeat. With `cause:
+         *     orrery_unavailable` the attempt is not consumed: the job is queued
+         *     again after 1 s doubling per such requeue to at most 60 s (at least
+         *     `retry_after_seconds`, capped at 60 s), unless it is older than the
+         *     queue's age deadline (a day) or a dependency is gone, when it ends
+         *     `failed`.
          */
         post: operations["failJob"];
         delete?: never;
@@ -2818,8 +2830,14 @@ export interface components {
         /**
          * @description Python code, run by the worker in a separate `python -I` process
          *     with an empty environment, a temporary working directory and
-         *     these limits. Not a security boundary: it prevents accidents, not
-         *     attacks (docs/architecture.md section 10).
+         *     these limits. On Linux 6.7 and later it can open no TCP
+         *     connection, listener or Unix socket; a worker whose kernel cannot
+         *     isolate the network refuses code evaluators (error feedback that
+         *     says why) unless `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX` allows the
+         *     weaker sandbox, and each evaluator run's
+         *     `metadata.orrery_code_sandbox` says which (`network-isolated`,
+         *     `weak`, `refused`; ADR 0043). Not a security boundary: it prevents
+         *     accidents, not attacks (docs/architecture.md section 10).
          */
         CodeEvaluatorConfig: {
             /**
@@ -3343,8 +3361,13 @@ export interface components {
             payload: components["schemas"]["JsonObject"];
             status: components["schemas"]["JobStatus"];
             priority: components["schemas"]["JobPriority"];
-            /** @description Leases so far. In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`). */
+            /** @description Leases so far, the lease epoch (it never decreases). In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`). */
             attempts: number;
+            /** @description The attempts the job consumed (`attempts - requeues`), the current lease's included while leased; only these count against `max_attempts` (ADR 0039). */
+            charged_attempts?: number;
+            /** @description Leases that ended because orrery could not answer (a worker's `orrery_unavailable` failure, a lease that expired under a Postgres restart). They consume no attempt. */
+            requeues?: number;
+            /** @description The attempts the job may consume (`charged_attempts`). */
             max_attempts: number;
             run_after: components["schemas"]["Timestamp"];
             locked_until?: components["schemas"]["NullableTimestamp"];
@@ -3438,8 +3461,17 @@ export interface components {
             error: string;
             /** @description Whether another attempt may succeed (a provider 429 or 5xx, a timeout, a shutdown). */
             retryable: boolean;
-            /** @description A provider's `Retry-After`, honored when the job is queued again. */
+            /** @description A provider's `Retry-After` (or orrery's, with `orrery_unavailable`), honored when the job is queued again. */
             retry_after_seconds?: number;
+            /**
+             * @description `job`: the job's own failure, which consumes its attempt.
+             *     `orrery_unavailable`: orrery could not answer the worker (503 or
+             *     429, a timeout, no connection), which requeues the job without
+             *     consuming an attempt and ignores `retryable` (ADR 0039).
+             * @default job
+             * @enum {string}
+             */
+            cause: "job" | "orrery_unavailable";
         };
         /** @description An OpenAI chat completion request; fields other than `model` and `stream` are sent to the provider as they are. */
         ChatCompletionRequest: {
@@ -3512,6 +3544,20 @@ export interface components {
         };
         /** @description The request conflicts with the current state (for example a duplicate name). */
         Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /**
+         * @description A stored blob (an offloaded payload or an attachment) failed its
+         *     integrity check: its size or BLAKE3 hash is not what its pointer
+         *     recorded. Code `blob_corrupt`, no `Retry-After` (a retry reads the
+         *     same bytes). Never a 500.
+         */
+        BlobCorrupt: {
             headers: {
                 [name: string]: unknown;
             };
@@ -4035,6 +4081,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["BlobCorrupt"];
         };
     };
     getRunAttachment: {
@@ -4068,6 +4115,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["BlobCorrupt"];
         };
     };
     queryTraces: {
@@ -4977,6 +5025,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["BlobCorrupt"];
         };
     };
     listExperiments: {

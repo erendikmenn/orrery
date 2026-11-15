@@ -12,8 +12,8 @@ case "$lane" in
   real-llm)
     exec uv run --directory python --locked pytest security/test_real_judge.py --security-real-llm "$@"
     ;;
-  live|limits|timing|zap|nightly) ;;
-  *) echo 'usage: scripts/security.sh [unit|live|limits|timing|zap|nightly|real-llm] [pytest args]' >&2; exit 2 ;;
+  live|limits|timing|zap|nightly|redteam) ;;
+  *) echo 'usage: scripts/security.sh [unit|live|limits|timing|zap|nightly|real-llm|redteam] [args]' >&2; exit 2 ;;
 esac
 
 # CI has no deploy/.env. Install only the documented throwaway settings, with
@@ -88,6 +88,14 @@ case "$lane" in
     ;;
   zap)
     uv run --directory python --locked python -m security.zap
+    ;;
+  redteam)
+    # One red-team round on every attacker surface (python/security/redteam); arguments
+    # go to `python -m security.redteam` (--round N --seed S --out DIR --surface NAME).
+    # No provider or cloud credential reaches the round or the servers it starts.
+    env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u OPENROUTER_API_KEY \
+      -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+      uv run --directory python --locked python -m security.redteam "$@"
     ;;
   nightly)
     uv run --directory python --locked pytest security --security-live --security-heavy --security-real-llm "$@"

@@ -215,7 +215,7 @@ flowchart LR
 | `crates/orrery-core` | Domain types shared by every crate: ids, run events, merge semantics, filter AST, feedback, errors |
 | `crates/orrery-storage` | The `Storage` trait and its ClickHouse implementation; owns all ClickHouse SQL and the schema migrations for ClickHouse |
 | `crates/orrery-meta` | Postgres metadata store (sqlx, migrations) |
-| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs |
+| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs binding original size/hash; legacy URLs use trusted retained attachment metadata |
 | `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, the LLM proxy, UI assets |
 | `crates/orrery-llm` | Outbound LLM calls of the LLM proxy ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)): the egress policy, a connector that resolves, checks every address and connects to a checked one, and a bounded OpenAI-compatible client (hyper, rustls on ring, the system's roots) |
@@ -314,7 +314,7 @@ milestones add.
 | `ORRERY_WRITER_CONCURRENCY` | Inserts (and archive segment writes) running at once ([benchmarks](benchmarks.md)) | `8` |
 | `ORRERY_DATABASE_URL` | Postgres connection URL (a secret: it may hold the password) | `postgres://...@127.0.0.1:15432/orrery` |
 | `ORRERY_DATABASE_MAX_CONNECTIONS` | Postgres pool size | `10` |
-| `ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS` | Postgres connections feedback writers hold their advisory locks on, across trace-store and archive writes: a pool of its own, opened on demand, so a stalled store never takes connections from other routes, worker leases or key lookups. It bounds how many feedback writes run at once; more wait as long as for any Postgres connection, then answer 503 | `16` |
+| `ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS` | Postgres connections feedback writers hold their advisory locks on, across trace-store and archive writes: a pool of its own, opened on demand, so a stalled store never takes connections from other routes, worker leases or key lookups. It bounds how many feedback writes run at once; more wait as long as for any Postgres connection, then answer 503. A write needs exactly one: it reads the deletion fence on the connection that holds its lock (tested: `crates/orrery-api/tests/feedback_lock_pool.rs`) | `16` |
 | `ORRERY_MIGRATE` | Apply pending ClickHouse and Postgres migrations at startup | on in the `all` role, off otherwise |
 | `ORRERY_BLOB_URL` | Blob store root: `file://<path>` (created if missing; every write is fsynced before it returns) or `s3://<bucket>[/<prefix>]`, whose region, endpoint (for S3-compatible services) and credentials come from the standard `AWS_*` variables (`AWS_REGION`, `AWS_ENDPOINT_URL`, `AWS_ALLOW_HTTP`, static keys, web identity, ECS and instance credentials) | `file://./.orrery/blobs` |
 | `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener of the `all` and `ingest` roles | `127.0.0.1:4317` |
@@ -1544,7 +1544,8 @@ allows, [ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)),
 `priority`, `fairness_key` (references `job_groups`), `rate_limit_keys`,
 `estimated_units`, `attempts`, `max_attempts`, `run_after`, `locked_by`,
 `locked_until`, `lease_key_sha256` (the current lease's job key),
-`lease_reserved`, `idempotency_key` (unique per workspace), `last_error`,
+`lease_reserved` and `lease_call_open` (a call of the lease uses its
+reservation), `idempotency_key` (unique per workspace), `last_error`,
 `result`, the usage of its LLM calls (`prompt_tokens`,
 `completion_tokens`, `llm_calls`), `rule_id`, `experiment_id`, timestamps.
 
@@ -1606,6 +1607,18 @@ three more attempts than it has made (attempt numbers never repeat, so
 fencing holds). Users cancel `queued` and `leased` jobs; a cancelled
 lease's key stops working at once.
 
+**Attempts are the job's own** ([ADR 0039](adr/0039-attempts-are-consumed-only-by-a-jobs-own-failures.md)):
+`attempts` is the lease epoch (every lease, never decreasing, the fence);
+`requeues` counts the leases that ended because orrery could not answer,
+and only `attempts - requeues` (`charged_attempts`) counts against
+`max_attempts`. A worker reports such an ending with `cause:
+orrery_unavailable` (orrery answered 503 or 429, timed out or was
+unreachable); the reaper treats an expired lease last renewed before
+Postgres last started the same way. Either requeues the job after 1 s
+doubling to 60 s (equal jitter, at least orrery's `Retry-After`) without
+consuming an attempt, until the job is older than `max_job_age` (a day),
+when it fails with an age-deadline error.
+
 **Rate-limit accounting:** a lease takes one call's worth from each of
 a job's buckets (one request; `estimated_units` tokens) and marks the
 job `lease_reserved`. The job's first call through the LLM proxy uses
@@ -1615,7 +1628,13 @@ buckets are corrected by the reservation minus the provider's reported
 usage (a call that never reached the provider gives everything back),
 and the usage is added to the job. A lease that ends with its
 reservation unused (completion, failure, cancellation, expiry) gives it
-back in the same transaction.
+back in the same transaction. The first call's reservation stays the
+lease's (`lease_reserved`) until that call settles, so a proxy that dies
+between the provider's answer and the settlement (chaos C-OR-02) loses
+only the correction: the lease's end returns the reservation, and a
+settlement that arrives after it debits what the call used. Only one call
+at a time uses it (`lease_call_open`, migration 0040): a call made while
+the first is still open reserves again, as a later call does.
 
 **Waiting:** the lease long-polls (up to 20 s). A trigger on `jobs`
 notifies `orrery_jobs` with the job's kind whenever a job becomes
@@ -1684,11 +1703,30 @@ backed by such measurements.
   runs (soft and hard: CPU seconds, address space, 16 MiB files, 64 open
   files, no core dumps and, on Linux, at most 128 processes and threads
   beyond those its user already has, so a fork bomb stops there (root is
-  exempt; red-team RT-07)), then, on Linux with Landlock (5.13 and later), put
+  exempt; red-team RT-07); inside the empty network namespace below, exactly
+  128, however many of its user's other processes end meanwhile), then,
+  on Linux with Landlock (5.13 and later), put
   in a Landlock domain of its own, so the kernel refuses it the
   environments, memory and descriptors of every process outside it (the
   worker's token and orrery's keys in `/proc/<pid>/environ` among them;
-  red-team RT-06), its session killed after the wall-clock limit
+  red-team RT-06). Where the kernel offers Landlock ABI 4 (Linux 6.7) on
+  x86-64 or arm64, the domain also refuses every TCP `connect` and `bind`,
+  and a seccomp filter refuses what those rules leave open: sockets other
+  than TCP, UDP and netlink (MPTCP, SCTP, SMC, Unix sockets; only connected
+  Unix stream and seqpacket socket pairs stay, with protocol 0 or `PF_UNIX`
+  and normal close-on-exec/nonblocking flags), TCP Fast Open (`MSG_FASTOPEN`),
+  `listen` and io_uring, and,
+  where the host lets an unprivileged process make a user namespace (the
+  worker probes it as it starts and logs whether UDP is closed), the child
+  first enters an empty network namespace, which closes UDP, and drops the
+  capabilities it gave; a child
+  that cannot enter all of it runs no source
+  ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)). Elsewhere
+  the worker refuses code evaluators, as error feedback naming the missing
+  kernel feature, unless `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX=true`
+  accepts the weaker sandbox; it says which as it starts, and each evaluator
+  run carries `extra.metadata.orrery_code_sandbox` (`network-isolated`,
+  `weak` or `refused`). Its session is killed after the wall-clock limit
   plus 2 s, its result at most 1 MiB of JSON on stdout (its prints go to
   stderr). The address-space limit is enforced on Linux (a test runs
   there); macOS accepts it without enforcing it. The dry run (`POST /api/v1/evaluators/test`) runs a
@@ -1698,22 +1736,36 @@ backed by such measurements.
   have written, evaluator errors included; it writes none.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
   (credential leakage through the environment, its own or another
-  process's, runaway loops), not attacks. The red-team campaign measured
-  what an evaluator can still do on Linux with Landlock: open TCP
-  connections (to orrery's own listeners and, on a cloud host, to the
-  instance metadata address, which the campaign did not probe), read and
-  write files its user may (outside its working directory too), and start
-  a process in a session of its own that outlives the job (bounded only
-  by the CPU limit it inherits). As the same user it can also signal the
-  worker and orrery (not probed). Its limits cannot be raised, and the
-  environments, memory and ptrace of processes outside its Landlock
-  domain are refused.
+  process's, runaway loops, TCP connections), not attacks. With the network
+  isolation (Linux 7.0, arm64), an evaluator's TCP `connect` to orrery's
+  listeners, its stores, an outside address and the instance metadata
+  address 169.254.169.254 fails with `EACCES` before a packet leaves, as
+  do `bind`, `listen`, MPTCP, TCP Fast Open and Unix sockets (Docker's
+  among them); tests in `python/worker` and `python/e2e` and every red-team
+  round (`scripts/security.sh redteam`) probe it. In its empty network
+  namespace (Linux 7.0 with `kernel.apparmor_restrict_unprivileged_userns=1`
+  allows it to an unconfined worker) a UDP datagram to any address fails
+  with `ENETUNREACH`, as red-team rounds probe; where the host refuses the
+  namespace, it can send UDP to any address and receive it on a port it
+  binds. What an evaluator can
+  still do, as those rounds measure: use connected Unix stream/seqpacket
+  pairs and netlink (inside
+  the empty namespace, only that namespace's), read and write files
+  its user may (outside its working directory too), signal the worker,
+  orrery and the other processes of its user, and start a process in a
+  session of its own that outlives the job (bounded only by the CPU limit
+  it inherits). Its limits cannot be raised, and the
+  environments, memory and ptrace of processes outside its Landlock domain
+  are refused. With `ORRERY_WORKER_ALLOW_WEAK_CODE_SANDBOX` on a kernel
+  without the isolation, TCP and Unix sockets stay open as well.
   This is acceptable while orrery is private and code evaluators are written by
   workspace members. Before code evaluators are offered to untrusted tenants,
   they need real isolation: Pyodide or Deno isolates locally, Lambda tenant
   isolation or Firecracker in AWS, as the research report recommends.
-  **Open question:** network isolation for the v1 subprocess on Linux
-  (namespaces/seccomp) and the timeline for the stronger sandbox.
+  **Open question:** signals, the file system and, where the host refuses
+  unprivileged user namespaces, UDP for the v1 subprocess (Landlock's
+  signal scope from ABI 6 and filesystem rules are candidates) and the
+  timeline for the stronger sandbox.
 
 Evaluator retries keep attempt errors on separate child runs. The logical
 root's `outputs.outcome` records the latest evaluator outcome together with
@@ -1899,6 +1951,23 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
 | Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
 
+**Rolling upgrades** ([ADR 0038](adr/0038-migrate-then-roll-and-versioned-page-cursors.md)).
+The runbook for moving a deployment from N-1 to N:
+
+1. Run N's `orrery migrate` once. N-1 processes keep working on schema N: every
+   migration keeps the previous release's processes working (drill U-05).
+2. Replace the `ingest` and `worker` processes in any order; N-1 ones may run
+   beside N ones until the roll ends. Roll the `worker`s promptly: an N-1 worker
+   leading the rule scheduler does not advance a backfill whose stored cursor N
+   moved to a newer version.
+3. Replace the `api` processes together, or drain each behind the load balancer
+   before it stops, so one client's page walk is not served by both versions. A
+   page cursor is versioned and never portable to an older API: one a newer
+   process issued answers 400 `cursor_version_unsupported` (`details.field`
+   `cursor`), and the client restarts from the first page.
+4. Never start N-1 against schema N to roll back: it refuses (drill U-06).
+   Rolling back is a restore of the stores.
+
 Trace deletion and redaction ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md))
 reuse a fence and tombstones and remove physical data in a background pass;
 retention stays a separate decision and must reuse this path.
@@ -1976,7 +2045,8 @@ plus blob lifecycle rules).
     requests that returned nothing after waiting),
     `queue_rate_limited_total` (jobs deferred and calls refused by a
     bucket), `queue_job_outcomes_total{kind, outcome}` (`succeeded`,
-    `failed`, `retried`, `expired`, `cancelled`) and
+    `failed`, `retried`, `expired`, `requeued` (a lease that ended because
+    orrery could not answer; ADR 0039), `cancelled`) and
     `queue_jobs{kind, status}` (queued and leased jobs, sampled every
     15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
     this version knows, else `other`; `queue_compaction_backlog` (terminal jobs
@@ -2026,7 +2096,12 @@ plus blob lifecycle rules).
   dependency) and `/readyz` (readiness: checks the trace store, Postgres and
   the blob store concurrently, two seconds each, and answers 200 or 503 with
   `{"status", "checks": {"trace_store", "postgres", "blob_store"}}`, each
-  `ok` or `unavailable`, never an error message).
+  `ok` or `unavailable`, never an error message). The roles that acknowledge
+  writes (`all`, `ingest`) add `blob_store_writable`: a probe write of
+  `health/write-probe`, whose result stands for three seconds, so readiness
+  never writes per request and a blob root that stops taking writes (a
+  read-only file system, a revoked bucket policy) makes the process unready
+  within that time; `api` and `worker` only read the store, as before.
 - **Evaluator cost visibility:** because evaluator executions are traced, the
   cost of evaluation shows up in orrery itself.
 
@@ -2135,8 +2210,10 @@ Collected from the sections above:
 10. UI authentication outside local mode ([section 7](#7-tenancy-and-auth)).
 11. Resolved: an orrery-side LLM proxy keeps keys in Rust
     ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
-12. Network isolation and the stronger code sandbox
-    ([section 10](#10-evaluators)).
+12. The stronger code sandbox; its TCP and Unix sockets are closed, and
+    UDP where the host allows an empty network namespace
+    ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)); signals,
+    files and UDP elsewhere remain ([section 10](#10-evaluators)).
 13. Resolved: newer LangSmith SDK paths and the run filter DSL subset are
     specified in [langsmith-compat.md](contracts/langsmith-compat.md)
     ([section 11.2](#112-langsmith-compatible-api)).
@@ -2158,7 +2235,7 @@ Collected from the sections above:
 | SQLite metastore and queue in local mode | Postgres in docker compose | One database dialect to build and test; SQLite local mode is deferred |
 | Built-in judges in Rust workers, Python only for ecosystem evaluators | All evaluators in Python workers | One evaluator runtime in v1; Rust keeps queue semantics ([ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md)) |
 | any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)) |
-| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
+| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox, without TCP or Unix sockets on Linux 6.7 and later, and without UDP where the host allows an empty network namespace ([ADR 0043](adr/0043-network-isolation-for-code-evaluators.md)) | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
 | Tantivy per segment, later a custom index | ClickHouse text index on preview columns | Comes with the chosen engine |
 | Arrow IPC for large UI payloads, SSE for live traces | JSON and polling | Simpler first; both remain open |
 | `IngestLog` with a local WAL, S3 segment flush, optional Kafka | Group commit to ClickHouse plus an append-only archive in the blob store | Same durability idea without a separate log in v1 |

@@ -8,7 +8,9 @@ use std::time::Duration;
 use orrery_core::ids::{CredentialId, WorkspaceScope};
 use orrery_core::job::{JobKind, JobStatus, RateLimit};
 use orrery_meta::testing::TestDatabase;
-use orrery_queue::{Fence, Holder, JobQueue, LeaseRequest, NewJob, QueueConfig, QueueError};
+use orrery_queue::{
+    CallUsage, Fence, Holder, JobQueue, LeaseRequest, NewJob, QueueConfig, QueueError,
+};
 use serde_json::{Value, json};
 
 async fn setup() -> (TestDatabase, JobQueue, WorkspaceScope) {
@@ -102,9 +104,19 @@ async fn a_lease_that_spent_its_reservation_gives_nothing_back() {
         .await
         .unwrap()
         .unwrap();
-    q.begin_call(&access).await.unwrap();
-    // The call took the reservation: ending the lease must not refund it
-    // (10 tokens a second refill; 300 would come back with a refund).
+    let call = q.begin_call(&access).await.unwrap();
+    q.finish_call(
+        &call,
+        CallUsage::Reported {
+            prompt_tokens: 150,
+            completion_tokens: 150,
+        },
+    )
+    .await
+    .unwrap();
+    // The settled call took the reservation: ending the lease must not
+    // refund it (10 tokens a second refill; 300 would come back with a
+    // refund).
     q.set_bucket(&limit.key, 100.0).await;
     q.complete(&fence(&leased.job), &json!({})).await.unwrap();
     let level = q.bucket_level(&limit.key).await.unwrap();

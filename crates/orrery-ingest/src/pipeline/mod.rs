@@ -60,7 +60,7 @@ use self::drops::DropSummary;
 pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
 use self::replay::ReplayState;
-pub use self::replay::{ReplayMode, ReplayReport, Replayed};
+pub use self::replay::{CORRUPT_SEGMENT, ReplayMode, ReplayReport, Replayed};
 pub use self::scrub::{ScrubError, Scrubbed, Scrubber};
 pub use self::scrub_langsmith::Tombstoned;
 use crate::body::{self, BodyLimits, ContentEncoding};

@@ -559,6 +559,19 @@ impl Storage for ClickHouseStorage {
             .await
     }
 
+    async fn attachment_by_blob_key(
+        &self,
+        scope: &WorkspaceScope,
+        run_id: RunId,
+        key: &str,
+    ) -> Result<Option<orrery_core::run::Attachment>, StorageError> {
+        self.bounded(
+            "attachment_by_blob_key",
+            self.read_attachment_by_blob_key(scope, run_id, key),
+        )
+        .await
+    }
+
     async fn get_runs(
         &self,
         scope: &WorkspaceScope,

@@ -38,7 +38,8 @@ only to `soak` and `proxy-cut`, not named catalog entries.
 C-OR-02 builds the orrery image with `--features failpoints`
 (`orrery_core::failpoint`), arms one point at a time in a container's
 `/tmp/orrery-failpoints`, pauses the load generator while it is armed, and checks
-each point's own outcome after the restart; the provider point is not run.
+each point's own outcome after the restart; the provider point calls the D10 stub
+through the LLM proxy with a leased judge job's key.
 
 C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 20-second pause was a different smoke. C-CH-02 pauses it for 45 seconds. The
@@ -212,7 +213,7 @@ cursor's token version). Store rows are compared on the columns both sides have.
 | U-02 | as U-01, then N writes more, and a replay of both archive generations into fresh tables equals live |
 | U-03 | as U-01 with ClickHouse merges stopped: old parts stay unmerged and read like a fresh rebuild |
 | U-04 | N rebuilds the trace store from the archive N-1 wrote; reads equal N-1's live reads |
-| U-05 | schema N, then N-1 ingest with N api and worker, and N ingest with an N-1 api, under load for `--rolling-seconds`; page cursors cross versions |
+| U-05 | schema N, then N-1 ingest with N api and worker, and N ingest with an N-1 api, under load for `--rolling-seconds`; page cursors per ADR 0038: N continues an N-1 cursor's walk, an N-1 api refuses N's cursor with 400 (or reads it, when the format did not change), and N answers a cursor of a later version than its own 400 `cursor_version_unsupported` |
 | U-06 | N-1's migrate and default start refuse schema N; nothing changes |
 | U-07 | N's migrate killed inside each pending Postgres migration (held at its recording step), and at random instants; the rerun completes to the fresh schema |
 | U-08 | Postgres 18.4 to 18.6, ClickHouse 26.8 to 26.9, SeaweedFS 4.48 to 4.53 with data in place (`--integration` adds the ignored Rust suite on them) |

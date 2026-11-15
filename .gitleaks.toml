@@ -12,3 +12,11 @@ regexes = ['''^orrery-dev$''']
 description = "The name of a mock twin next to a layer path such as L0.tokens.prompt, in a test"
 regexTarget = "secret"
 regexes = ['''^e2e-langsmith$''']
+
+[[allowlists]]
+description = "The deliberately invalid mock API-key display response, at its UI fixture path only"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^orr_abcdefghijkl_S3cretPart$''']
+paths = ['''(?:^|/)ui/src/features/settings/api-keys\.test\.tsx$''']

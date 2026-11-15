@@ -104,7 +104,7 @@ impl JobQueue {
     ) -> Result<u64, QueueError> {
         let changed = sqlx::query(
             "UPDATE jobs SET status = 'queued', run_after = now(), \
-                 max_attempts = attempts + $5, result = NULL, finished_at = NULL, updated_at = now() \
+                 max_attempts = attempts - requeues + $5, result = NULL, finished_at = NULL, updated_at = now() \
              WHERE id IN (SELECT id FROM jobs WHERE workspace_id = $1 AND experiment_id = $2 \
                  AND runner_owned AND kind = 'run_experiment_target' AND status = 'failed' \
                  AND finished_at <= $3 ORDER BY finished_at, id LIMIT $4 FOR UPDATE)",
@@ -129,7 +129,7 @@ impl JobQueue {
     ) -> Result<u64, QueueError> {
         let changed = sqlx::query(
             "UPDATE jobs SET status = 'queued', run_after = now(), \
-                 max_attempts = attempts + $3, result = NULL, finished_at = NULL, updated_at = now() \
+                 max_attempts = attempts - requeues + $3, result = NULL, finished_at = NULL, updated_at = now() \
              WHERE workspace_id = $1 AND experiment_id = $2 AND runner_owned \
                  AND kind = 'evaluate_run' AND status = 'failed'",
         )

@@ -108,6 +108,7 @@ CREDENTIAL = "/api/v1/provider-credentials"
 JOB_KEY = "needs a leased job key"
 NO_MASTER_KEY = "needs a process without a master key"
 TAKEN = "needs a taken name"
+CORRUPT = "needs a stored blob that fails its integrity check"
 RESIDUAL = {
     ("DELETE /api/v1/api-keys/{api_key_id}", "403"): "needs an admin key: key_roles.rs",
     ("DELETE /api/v1/feedback/{feedback_id}", "403"): JOB_KEY + ": worker.rs",
@@ -142,6 +143,12 @@ RESIDUAL = {
     (PROXY, "503"): JOB_KEY,
     (PROXY, "504"): JOB_KEY + ": test_limit_proxy.py",
     ("POST /api/v1/workspaces", "403"): "needs an API key outside local mode",
+    ("GET /api/v1/runs/{run_id}/payloads/{field}", "502"): CORRUPT + ": blob_corrupt.rs",
+    ("GET /api/v1/runs/{run_id}/attachments/{name}", "502"): CORRUPT + ": blob_corrupt.rs",
+    (
+        "GET /api/v1/datasets/{dataset_id}/examples/{example_id}/attachments/{name}",
+        "502",
+    ): CORRUPT,
     ("PUT /api/v1/annotation-queues/{queue_id}", "409"): TAKEN,
     ("PUT /api/v1/evaluators/{evaluator_id}", "409"): TAKEN,
 }

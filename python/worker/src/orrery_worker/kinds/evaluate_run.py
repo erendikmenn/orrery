@@ -21,6 +21,8 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+from asyncio import CancelledError, sleep
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -32,9 +34,15 @@ from orrery_worker.evaluators.results import (
     from_code,
     previews,
 )
-from orrery_worker.evaluators.sandbox import run_code
+from orrery_worker.evaluators.sandbox import current_policy, run_code
 from orrery_worker.job_api import JobApi
-from orrery_worker.jobs import FatalError, JobError, RetryableError
+from orrery_worker.jobs import (
+    FatalError,
+    JobError,
+    OrreryUnavailableError,
+    PersistenceError,
+    RetryableError,
+)
 from orrery_worker.llm import CredentialUnusableError, LeaseEndedError, ProviderRefusedError
 from orrery_worker.tracing import EvaluatorTrace, TracingLLM, now
 
@@ -170,6 +178,29 @@ async def evaluate_run(ctx: JobContext) -> dict[str, Any]:
         raise FatalError(f"evaluator error: {error.public}") from None
 
 
+async def _persist[T](
+    call: Callable[[], Awaitable[T]], primary: JobError | None, operation: str
+) -> T:
+    """Retry a failed evaluation's deterministic writes under its live lease.
+    The runtime heartbeat cancels this task when the lease ends. Successful
+    evaluations retain the normal job retry path for unavailable writes."""
+    for attempt in range(3):
+        try:
+            return await call()
+        except LeaseEndedError:
+            raise
+        except (EvaluatorError, JobError) as failure:
+            if primary is None:
+                raise
+            if isinstance(primary, LeaseEndedError):
+                raise primary from None
+            if not isinstance(failure, RetryableError) or attempt == 2:
+                raise PersistenceError.for_primary(primary, operation, failure) from None
+            delay = min(10.0, max(0.5 * 2**attempt, failure.retry_after or 0.0))
+            await sleep(delay)
+    raise AssertionError("persistence retry loop exhausted without an outcome")
+
+
 async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
     job = ctx.job
     payload = job.payload
@@ -200,6 +231,9 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         inputs={"run_id": target["id"], "trace_id": target["trace_id"]},
         model=evaluator.config.get("model") if evaluator.kind == "llm_judge" else None,
     )
+    if evaluator.kind == "code":
+        # How this worker runs code: network-isolated, weak or refused (ADR 0043).
+        trace.metadata["orrery_code_sandbox"] = current_policy().state
     example_ref = payload.get("example")
     if isinstance(example_ref, dict):
         trace.inputs["example_id"] = example_ref["id"]
@@ -222,7 +256,13 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         # Data model 12.1 row 12: the run keeps a record of why it has no score.
         error = EvaluatorError("the provider credential is unusable", str(failure))
     except RetryableError as failure:
-        if job.attempt < job.max_attempts or dry_run:
+        # orrery's own unavailability consumes no attempt (ADR 0039): never
+        # the last one, so it never turns into error feedback.
+        if (
+            isinstance(failure, OrreryUnavailableError)
+            or job.consumed < job.max_attempts
+            or dry_run
+        ):
             transient = failure
         else:
             # The last attempt: the run gets error feedback after all.
@@ -231,6 +271,15 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
 
     if error is not None:
         results = errors_for(evaluator.feedback_keys, error)
+
+    # K3: persisting a failed evaluation must not change whether its
+    # failure consumed an attempt. A successful evaluation still requires
+    # every write before it can complete.
+    primary_failure: JobError | None = (
+        FatalError(f"evaluator error: {error.public}")
+        if error is not None and not dry_run
+        else transient
+    )
 
     async def write_results() -> list[str]:
         return [
@@ -241,36 +290,54 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         ]
 
     ids: list[str] = []
+    cancelled = False
     try:
         if not dry_run and (transient is None or error is not None):
             try:
-                ids = await write_results()
+                ids = await _persist(write_results, primary_failure, "evaluator feedback")
             except (EvaluatorError, FatalError) as rejection:
-                if isinstance(rejection, LeaseEndedError):
+                if isinstance(rejection, (LeaseEndedError, PersistenceError)):
                     raise
                 error = (
                     rejection
                     if isinstance(rejection, EvaluatorError)
                     else EvaluatorError("orrery refused the evaluator's feedback", str(rejection))
                 )
+                if primary_failure is None:
+                    primary_failure = FatalError(f"evaluator error: {error.public}")
                 # A rejected result invalidates the whole evaluation. These
                 # deterministic entries also replace any earlier successes.
                 results = errors_for(evaluator.feedback_keys, error)
-                ids = await write_results()
+                ids = await _persist(write_results, primary_failure, "evaluator feedback")
             if error is None:
                 returned = {result.key for result in results}
                 for key in evaluator.feedback_keys:
                     if key not in returned:
                         await api.remove_feedback(job.idempotency_key, key)
+    except CancelledError:
+        cancelled = True
+        raise
+    except LeaseEndedError as failure:
+        transient = primary_failure = failure
+        raise
     except JobError as failure:
-        transient = failure
+        transient = primary_failure = failure
         raise
     finally:
         # Trace the outcome after feedback validation, once per attempt.
-        outputs = {"results": previews(results)} if results else None
-        trace_error = error.detail if error is not None else (str(transient) if transient else None)
-        posts, patches = trace.batch(outputs, trace_error)
-        await api.ingest(posts, patches)
+        if not cancelled:
+            outputs = {"results": previews(results)} if results else None
+            trace_error = (
+                error.detail if error is not None else (str(transient) if transient else None)
+            )
+            if isinstance(transient, PersistenceError):
+                trace_error = str(transient)
+            posts, patches = trace.batch(outputs, trace_error)
+
+            async def write_trace() -> None:
+                await api.ingest(posts, patches)
+
+            await _persist(write_trace, primary_failure, "evaluator trace")
     if transient is not None and error is None:
         raise transient
 

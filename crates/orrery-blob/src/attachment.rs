@@ -249,6 +249,114 @@ impl BlobStore {
         let (size, stream) = self.get_stream(key).await?;
         Ok(BlobStream { size, stream })
     }
+
+    /// Streams the attachment `attachment` of the workspace of `scope`,
+    /// checked against what its writer recorded (K1): a blob whose size
+    /// differs fails at once with [`BlobError::Corrupt`], and one whose
+    /// bytes hash differently ends its stream with that error instead of
+    /// its last chunk, so a reader never receives the whole of a wrong
+    /// value. Both are logged with the key, never the bytes.
+    pub async fn open_attachment_checked(
+        &self,
+        scope: &WorkspaceScope,
+        attachment: &Attachment,
+    ) -> Result<BlobStream, BlobError> {
+        self.open_attachment_verified(
+            scope,
+            &attachment.blob_key,
+            attachment.size_bytes,
+            &attachment.blake3,
+        )
+        .await
+    }
+
+    /// Streams an attachment checked against trusted original size/hash
+    /// metadata, including the claims of an authenticated signed URL.
+    pub async fn open_attachment_verified(
+        &self,
+        scope: &WorkspaceScope,
+        key: &str,
+        size_bytes: u64,
+        blake3: &str,
+    ) -> Result<BlobStream, BlobError> {
+        let key = key.to_owned();
+        let blob = self.open_attachment(scope, &key).await?;
+        if blob.size != size_bytes {
+            tracing::error!(
+                blob_key = %key,
+                stored_bytes = blob.size,
+                recorded_bytes = size_bytes,
+                "an attachment failed its integrity check: its size differs"
+            );
+            return Err(BlobError::Corrupt("size differs from the attachment"));
+        }
+        Ok(BlobStream {
+            size: blob.size,
+            stream: verified(blob.stream, key, blake3.to_owned()),
+        })
+    }
+}
+
+/// `stream`, holding back its last chunk until the BLAKE3 hash of all of it
+/// is known: the last chunk follows when the hash is `blake3_hex`, else
+/// [`BlobError::Corrupt`] does.
+fn verified(
+    stream: BoxStream<'static, Result<Bytes, BlobError>>,
+    key: String,
+    blake3_hex: String,
+) -> BoxStream<'static, Result<Bytes, BlobError>> {
+    struct State {
+        inner: BoxStream<'static, Result<Bytes, BlobError>>,
+        held: Option<Bytes>,
+        hasher: blake3::Hasher,
+        key: String,
+        expected: String,
+        done: bool,
+    }
+    let state = State {
+        inner: stream,
+        held: None,
+        hasher: blake3::Hasher::new(),
+        key,
+        expected: blake3_hex,
+        done: false,
+    };
+    futures_util::stream::unfold(state, |mut state| async move {
+        if state.done {
+            return None;
+        }
+        loop {
+            match state.inner.next().await {
+                Some(Ok(chunk)) if chunk.is_empty() => {}
+                Some(Ok(chunk)) => {
+                    state.hasher.update(&chunk);
+                    if let Some(previous) = state.held.replace(chunk) {
+                        return Some((Ok(previous), state));
+                    }
+                }
+                Some(Err(err)) => {
+                    state.done = true;
+                    return Some((Err(err), state));
+                }
+                None => {
+                    state.done = true;
+                    let hash = state.hasher.finalize().to_hex();
+                    if hash.as_str() == state.expected {
+                        return state.held.take().map(|last| (Ok(last), state));
+                    }
+                    tracing::error!(
+                        blob_key = %state.key,
+                        "an attachment failed its integrity check: its hash differs"
+                    );
+                    return Some((
+                        Err(BlobError::Corrupt("hash differs from the attachment")),
+                        state,
+                    ));
+                }
+            }
+        }
+    })
+    .boxed()
 }
 
 /// Collects a stream (tests and small blobs).
@@ -349,6 +457,104 @@ mod tests {
         let bytes = collect(read).await.unwrap();
         assert_eq!(bytes.len(), 20 * 1_048_576);
         assert_eq!(blake3::hash(&bytes).to_hex().as_str(), attachment.blake3);
+    }
+
+    #[tokio::test]
+    async fn a_checked_read_refuses_another_size_and_never_ends_a_wrong_value() {
+        let (dir, store) = local_store().await;
+        let workspace = WorkspaceId::new_v7();
+        let scope = WorkspaceScope::new(workspace);
+        let mut writer = store
+            .run_attachment_writer(&identity(workspace), EventId::new_v7(), 0, u64::MAX)
+            .unwrap();
+        let chunk = Bytes::from(vec![7_u8; 3 * 1_048_576]);
+        writer.write(chunk.clone()).await.unwrap();
+        let attachment = writer
+            .finish("data", "application/octet-stream")
+            .await
+            .unwrap();
+        let read = store
+            .open_attachment_checked(&scope, &attachment)
+            .await
+            .unwrap();
+        assert_eq!(collect(read).await.unwrap(), chunk);
+
+        // The same size, one bit flipped: every chunk but the last arrives,
+        // then the integrity error instead of it.
+        let file = dir.path().join(&attachment.blob_key);
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[1_048_576] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        let read = store
+            .open_attachment_checked(&scope, &attachment)
+            .await
+            .unwrap();
+        let mut received = 0;
+        let mut chunks = read.stream;
+        let mut failed = None;
+        while let Some(chunk) = chunks.next().await {
+            match chunk {
+                Ok(chunk) => received += chunk.len(),
+                Err(err) => failed = Some(err),
+            }
+        }
+        assert!(matches!(failed, Some(BlobError::Corrupt(_))), "{failed:?}");
+        assert!(received < bytes.len());
+
+        // Another size: refused before any byte.
+        std::fs::write(&file, &bytes[..10]).unwrap();
+        assert!(matches!(
+            store.open_attachment_checked(&scope, &attachment).await,
+            Err(BlobError::Corrupt(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn empty_chunks_never_release_the_last_corrupt_bytes() {
+        // CWE-354 / K1 / C-S3-04: an empty frame is not a withheld chunk.
+        let expected = blake3::hash(b"right").to_hex().to_string();
+        for chunks in [
+            vec![Bytes::from_static(b"wrong"), Bytes::new()],
+            vec![
+                Bytes::new(),
+                Bytes::from_static(b"wrong"),
+                Bytes::new(),
+                Bytes::new(),
+            ],
+            vec![
+                Bytes::from_static(b"wr"),
+                Bytes::from_static(b"ong"),
+                Bytes::new(),
+            ],
+        ] {
+            let input = futures_util::stream::iter(chunks.into_iter().map(Ok)).boxed();
+            let mut stream = verified(input, "synthetic-attachment".to_owned(), expected.clone());
+            let mut received = 0;
+            let mut corrupt = false;
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(chunk) => received += chunk.len(),
+                    Err(error) => {
+                        assert!(matches!(error, BlobError::Corrupt(_)));
+                        corrupt = true;
+                    }
+                }
+            }
+            assert!(corrupt);
+            assert!(
+                received < 5,
+                "all corrupt bytes were released before the hash error"
+            );
+        }
+        let input = futures_util::stream::iter([
+            Ok(Bytes::new()),
+            Ok(Bytes::from_static(b"right")),
+            Ok(Bytes::new()),
+        ])
+        .boxed();
+        let stream = verified(input, "synthetic-attachment".to_owned(), expected);
+        let valid = collect(BlobStream { size: 5, stream }).await.unwrap();
+        assert_eq!(valid, Bytes::from_static(b"right"));
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ id = "C-S3-08"
 description = "blob root made read-only mid-run"
 expected_behavior = "503, `/readyz` unavailable"
 topology = "split roles, one ingest, Postgres and ClickHouse proxies; file:// blob root on a named volume (overlay blob-file-volume.yml)"
-coverage = "single-create durability and archive audit read from the file root; the root made unwritable (chmod by its owner, not a read-only remount) for 30 s: writes answer 503 and recover, and ingest /readyz must answer 503 as RB expects. The contract's readiness check only reads the store and orrery keeps /readyz at 200, so this row fails until the coordinator decides that gap (D18)"
+coverage = "single-create durability and archive audit read from the file root; the root made unwritable (chmod by its owner, not a read-only remount) for 30 s: writes answer 503 and recover, and ingest /readyz must answer 503 as RB expects (decision K2: the writing roles' readiness probes the blob root with a write cached for three seconds)"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
 # Those use a provisional 30 s harness bound, not a new product contract.

@@ -271,3 +271,39 @@ async fn a_fresh_replay_writes_payloads_beside_the_live_ones() {
     fresh.drop().await;
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_corrupt_segment_is_counted_and_the_others_replay() {
+    let h = Harness::new().await;
+    let first = send_span(&h, &[("gen_ai.system", json!("x"))]).await;
+    let second = send_span(&h, &[("gen_ai.system", json!("y"))]).await;
+    let mut segments = h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap();
+    assert_eq!(segments.len(), 2, "{segments:?}");
+    segments.sort();
+    // The first span's segment, one bit flipped in its middle.
+    let corrupt = h.dir.path().join(&segments[0]);
+    let mut bytes = std::fs::read(&corrupt).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x01;
+    std::fs::write(&corrupt, bytes).unwrap();
+    let report = h
+        .ingest
+        .replay_workspace(h.scope.workspace_id(), ReplayMode::InPlace)
+        .await
+        .unwrap();
+    assert_eq!(report.segments, 2, "{report:?}");
+    assert_eq!(
+        report.failed.get(orrery_ingest::CORRUPT_SEGMENT),
+        Some(&1),
+        "{report:?}"
+    );
+    assert_eq!(report.written, 1, "{report:?}");
+    assert!(h.run(first).await.is_some());
+    assert!(h.run(second).await.is_some());
+    h.drop().await;
+}

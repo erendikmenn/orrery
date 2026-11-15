@@ -22,6 +22,9 @@ use crate::http::HyperConnector;
 /// The key of the object that readiness checks read (and write when it is
 /// missing).
 const PROBE_KEY: &str = "health/probe";
+/// What the roles that acknowledge writes overwrite to check that they may
+/// write (K2).
+const WRITE_PROBE_KEY: &str = "health/write-probe";
 
 /// Retries of one S3 request: transient failures (connection errors,
 /// throttling, 5xx) are retried with exponential backoff for at most this
@@ -154,6 +157,21 @@ impl BlobStore {
         }
     }
 
+    /// Checks that orrery may write to the store: overwrites the write
+    /// probe object with a few bytes. `/readyz` of the roles that
+    /// acknowledge writes calls it, at most every few seconds (K2).
+    pub async fn probe_write(&self) -> Result<(), BlobError> {
+        self.put(WRITE_PROBE_KEY, Bytes::from_static(b"orrery"))
+            .await
+            .map_err(|err| match err {
+                BlobError::NotFound => BlobError::Unavailable {
+                    summary: "probe_write",
+                    diagnostic: "probe write failed".to_owned(),
+                },
+                err => err,
+            })
+    }
+
     /// Writes `bytes` at `key`, replacing what is there. Durable when it
     /// returns.
     pub(crate) async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BlobError> {
@@ -276,6 +294,35 @@ pub(crate) fn path(key: &str) -> Result<Path, BlobError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_write_probe_fails_on_a_root_that_takes_no_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("blobs");
+        let store = BlobStore::open(&Url::from_directory_path(&root).unwrap())
+            .await
+            .unwrap();
+        store.check().await.unwrap();
+        store.probe_write().await.unwrap();
+        assert!(root.join(WRITE_PROBE_KEY).is_file());
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(root.join("health"), read_only.clone()).unwrap();
+        std::fs::set_permissions(&root, read_only).unwrap();
+        let refused = store.probe_write().await;
+        // Reads still pass: only the probe write tells.
+        store.check().await.unwrap();
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&root, writable.clone()).unwrap();
+        std::fs::set_permissions(root.join("health"), writable).unwrap();
+        assert!(
+            matches!(refused, Err(BlobError::Unavailable { .. })),
+            "{refused:?}"
+        );
+        store.probe_write().await.unwrap();
+    }
 
     #[tokio::test]
     async fn local_stores_are_created_and_checked() {

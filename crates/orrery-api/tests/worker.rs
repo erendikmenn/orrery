@@ -700,3 +700,49 @@ async fn natural_expiry_rejects_reports_without_reviving_the_job_key() {
         "expired reports must have no persisted effect"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_failure_orrery_caused_requeues_without_consuming_an_attempt() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let mut job = NewJob::new(JobKind::new("credential_check").unwrap(), "unanswered");
+    job.max_attempts = 1;
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let created = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let token = created.token.expose().clone();
+    let leased = lease(&router, &token, "w1", 1).await;
+    let id = leased.body["jobs"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(leased.body["jobs"][0]["charged_attempts"], 1);
+    let fail = format!("/api/v1/worker/jobs/{id}/fail");
+    let body = |cause: &str| {
+        json!({"worker_id": "w1", "attempt": 1, "error": "orrery answered 503",
+               "retryable": true, "cause": cause})
+    };
+    let answer = send(
+        &router,
+        request(Method::POST, &fail, Some(&token), Some(&body("elsewhere"))),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert_eq!(answer.body["error"]["details"]["field"], "cause");
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            &fail,
+            Some(&token),
+            Some(&body("orrery_unavailable")),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    // Its only attempt was not consumed: queued again, not failed.
+    assert_eq!(answer.body["status"], "queued");
+    assert_eq!(answer.body["attempts"], 1);
+    assert_eq!(answer.body["requeues"], 1);
+    assert_eq!(answer.body["charged_attempts"], 0);
+    assert_eq!(answer.body["last_error"], "orrery answered 503");
+    f.drop().await;
+}

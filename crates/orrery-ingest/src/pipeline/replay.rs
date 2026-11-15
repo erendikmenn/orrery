@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::JoinHandle;
 
-use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
+use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord, BlobError};
 use orrery_core::ids::{RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::redaction::KeySet;
 use orrery_core::seq::SeqBlock;
@@ -91,7 +91,8 @@ pub struct ReplayReport {
     pub duplicates: usize,
     /// Records not replayed, by reason.
     pub skipped: BTreeMap<&'static str, usize>,
-    /// Records that failed, by error kind.
+    /// Records that failed, by error kind, and segments that failed their
+    /// integrity check ([`CORRUPT_SEGMENT`]).
     pub failed: BTreeMap<&'static str, usize>,
 }
 
@@ -101,6 +102,8 @@ const PROJECT_DELETED_REASON: &str = "project deleted since";
 const TRACE_DELETED: Replayed = Replayed::Skipped("trace deleted since");
 /// A single operation whose project is gone, like a feedback change's.
 const PROJECT_DELETED: Replayed = Replayed::Skipped(PROJECT_DELETED_REASON);
+/// What a segment that fails its integrity check counts as, among failures.
+pub const CORRUPT_SEGMENT: &str = "corrupt_segment";
 /// Why updates that could not be written are counted as failed.
 const UNWRITTEN_REASON: &str = "deferred_update";
 /// The microseconds of an archive segment's receive hour.
@@ -556,8 +559,8 @@ impl Ingest {
     /// Replays every archive segment of `workspace`, in key order. Updates
     /// waiting for their run's project are released once the archive has
     /// passed the receive hour their window ends in, and the rest at the
-    /// end. A record that fails is counted and the replay goes on; a segment
-    /// that cannot be read fails the replay.
+    /// end. A failed record or a corrupt segment is counted and the replay
+    /// goes on; another error reading a segment fails the replay.
     ///
     /// In [`ReplayMode::Fresh`] the workspace's redaction policy is read
     /// once, and a replay fails when it cannot be.
@@ -614,10 +617,34 @@ impl Ingest {
                 let blob = blob.clone();
                 tokio::spawn(async move { blob.read_archive_segment(&key).await })
             });
-            let records = reading
-                .await
-                .map_err(|_| IngestError::Internal("an archive read task failed"))??;
+            let Ok(records) = reading.await else {
+                if let Some(reading) = next.take() {
+                    reading.abort();
+                }
+                return Err(IngestError::Internal("an archive read task failed"));
+            };
             report.segments += 1;
+            let records = match records {
+                Ok(records) => records,
+                Err(BlobError::Corrupt(check)) => {
+                    // The key, never the bytes (K1); the other segments
+                    // still replay, and the report counts this one.
+                    tracing::error!(
+                        segment = %key,
+                        check,
+                        "an archive segment failed its integrity check; replaying the others"
+                    );
+                    *report.failed.entry(CORRUPT_SEGMENT).or_default() += 1;
+                    continue;
+                }
+                Err(err) => {
+                    if let Some(reading) = next.take() {
+                        reading.abort();
+                    }
+                    tracing::error!(error = %err, segment = %key, "an archive segment could not be read");
+                    return Err(err.into());
+                }
+            };
             for record in records {
                 report.records += 1;
                 let hour = receive_hour(record.envelope.received_at);

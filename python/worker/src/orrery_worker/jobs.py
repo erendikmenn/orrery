@@ -13,6 +13,7 @@ class JobError(Exception):
 
     retryable: bool = False
     retry_after: float | None = None
+    cause: str = "job"
 
 
 class RetryableError(JobError):
@@ -25,10 +26,53 @@ class RetryableError(JobError):
         self.retry_after = retry_after
 
 
+class OrreryUnavailableError(RetryableError):
+    """orrery itself could not answer the job's call: it answered 503 or 429,
+    timed out or was unreachable. The worker reports the lease's end as
+    ``orrery_unavailable``, which requeues the job without consuming an
+    attempt (ADR 0039)."""
+
+    cause = "orrery_unavailable"
+
+
 class FatalError(JobError):
     """Another attempt will not help (an invalid request, a refused key)."""
 
     retryable = False
+
+
+class PersistenceError(JobError):
+    """A failed job could not persist its feedback or trace. Keep the
+    primary failure's attempt charge and retry policy, and report the
+    incomplete write explicitly without exposing response bodies."""
+
+    def __init__(self, primary: JobError, operation: str, failure: Exception) -> None:
+        super().__init__(f"{primary}; could not persist {operation} ({type(failure).__name__})")
+        self.primary = primary
+        self.retryable = primary.retryable
+        self.retry_after = primary.retry_after
+        self.cause = primary.cause
+
+    @classmethod
+    def for_primary(cls, primary: JobError, operation: str, failure: Exception) -> PersistenceError:
+        """Keep the existing exception-family contract as well as its policy."""
+        if primary.cause == "orrery_unavailable":
+            return UnavailablePersistenceError(primary, operation, failure)
+        if primary.retryable:
+            return RetryablePersistenceError(primary, operation, failure)
+        return FatalPersistenceError(primary, operation, failure)
+
+
+class FatalPersistenceError(PersistenceError, FatalError):
+    """An incomplete write after a terminal evaluation failure."""
+
+
+class RetryablePersistenceError(PersistenceError, RetryableError):
+    """An incomplete write after a charged, retryable evaluation failure."""
+
+
+class UnavailablePersistenceError(PersistenceError, OrreryUnavailableError):
+    """An incomplete write after an uncharged orrery availability failure."""
 
 
 @dataclass(frozen=True)
@@ -40,17 +84,27 @@ class LeasedJob:
     kind: str
     payload: dict[str, Any]
     attempt: int
-    """The lease's attempt number (fences heartbeats and completions)."""
+    """The lease's number, its epoch (fences heartbeats and completions)."""
     idempotency_key: str
     locked_until: datetime.datetime | None
     job_key: str = field(repr=False)
     """The job key: a bearer secret for this lease. Never log it."""
     max_attempts: int = 1
-    """The leases the job may have: the lease is its last when ``attempt``
-    reaches it."""
+    """The attempts the job may consume: the lease is its last when
+    :attr:`consumed` reaches it."""
+    charged_attempts: int | None = None
+    """The attempts the job consumed, this lease's included (ADR 0039):
+    ``attempt`` less the leases that ended because orrery could not answer.
+    An older server sends none; see :attr:`consumed`."""
     first_leased_at: datetime.datetime | None = None
     """When the job was first leased (every attempt's evaluator run starts
     then)."""
+
+    @property
+    def consumed(self) -> int:
+        """The attempts the job consumed, this lease's included: what the
+        server says, else (an older server) the lease's number."""
+        return self.attempt if self.charged_attempts is None else self.charged_attempts
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> LeasedJob:
@@ -67,5 +121,8 @@ class LeasedJob:
             locked_until=datetime.datetime.fromisoformat(locked) if locked else None,
             job_key=str(data["job_key"]),
             max_attempts=int(data.get("max_attempts") or 1),
+            charged_attempts=(
+                int(data["charged_attempts"]) if data.get("charged_attempts") is not None else None
+            ),
             first_leased_at=datetime.datetime.fromisoformat(first) if first else None,
         )

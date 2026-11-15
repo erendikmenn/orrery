@@ -12,7 +12,7 @@ import pytest
 from orrery_worker import job_api
 from orrery_worker.evaluators.results import EvaluatorError
 from orrery_worker.job_api import MAX_PAYLOAD_BYTES, JobApi, _code, _retry_after, check, decode
-from orrery_worker.jobs import FatalError, RetryableError
+from orrery_worker.jobs import FatalError, OrreryUnavailableError, RetryableError
 from orrery_worker.llm import LeaseEndedError
 
 pytestmark = pytest.mark.anyio
@@ -85,9 +85,9 @@ def test_success_is_silent(status: int) -> None:
         (400, FatalError),
         (403, FatalError),
         (401, LeaseEndedError),
-        (429, RetryableError),
+        (429, OrreryUnavailableError),
         (500, RetryableError),
-        (503, RetryableError),
+        (503, OrreryUnavailableError),
     ],
 )
 def test_statuses_map_to_their_job_errors(status: int, error: type[Exception]) -> None:

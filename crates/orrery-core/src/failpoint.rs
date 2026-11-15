@@ -31,10 +31,28 @@ pub const DATASETS_BLOBS_WRITTEN_BEFORE_COMMIT: &str = "datasets.blobs_written_b
 pub const SCHEDULER_PAGE_READ_BEFORE_ENQUEUE: &str = "scheduler.page_read_before_enqueue";
 /// A lease transaction marked its jobs, before it commits.
 pub const QUEUE_LEASE_LOCKED_BEFORE_COMMIT: &str = "queue.lease_locked_before_commit";
+/// The LLM proxy has the provider's answer, the call's rate limits and
+/// usage are not settled, nothing is answered.
+pub const PROXY_PROVIDER_ANSWERED_BEFORE_SETTLE: &str = "proxy.provider_answered_before_settle";
 /// Shutdown is storing the writer's queued writes.
 pub const SHUTDOWN_FLUSHING_BUFFERS: &str = "shutdown.flushing_buffers";
 /// A replay stored part of a workspace.
 pub const REPLAY_MID_WORKSPACE: &str = "replay.mid_workspace";
+
+/// Every point, the eleven of RB H5 that C-OR-02 crashes at.
+pub const ALL: [&str; 11] = [
+    ARCHIVE_DONE_INSERT_PENDING,
+    INSERT_DONE_ARCHIVE_PENDING,
+    BOTH_DONE_BEFORE_RESPONSE,
+    DEFERRED_QUEUE_NONEMPTY,
+    FEEDBACK_ARCHIVED_BEFORE_INSERT,
+    DATASETS_BLOBS_WRITTEN_BEFORE_COMMIT,
+    SCHEDULER_PAGE_READ_BEFORE_ENQUEUE,
+    QUEUE_LEASE_LOCKED_BEFORE_COMMIT,
+    PROXY_PROVIDER_ANSWERED_BEFORE_SETTLE,
+    SHUTDOWN_FLUSHING_BUFFERS,
+    REPLAY_MID_WORKSPACE,
+];
 
 /// Whether `name` is listed in `list` (comma or newline separated).
 pub fn listed(list: &str, name: &str) -> bool {
@@ -104,10 +122,23 @@ pub fn crash(name: &str) {
 
 /// Never finishes if the failpoint `name` is armed: keeps one half of a
 /// two-part write from starting, so the crash at the other half lands
-/// between the two.
-pub async fn hold(name: &str) {
-    if armed(name) {
-        std::future::pending::<()>().await;
+/// between the two. Without the feature it is a ready future that keeps
+/// nothing of `name`, so a default build holds no point's name.
+#[inline]
+pub fn hold(name: &str) -> impl Future<Output = ()> + Send + 'static {
+    #[cfg(feature = "failpoints")]
+    {
+        let armed = armed(name);
+        async move {
+            if armed {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    #[cfg(not(feature = "failpoints"))]
+    {
+        let _ = name;
+        std::future::ready(())
     }
 }
 
@@ -126,6 +157,17 @@ mod tests {
         assert!(!listed("a.bc", "a.b"));
         assert!(!listed("", "a.b"));
         assert!(!listed(",,", ""));
+    }
+
+    #[test]
+    fn the_eleven_points_of_rb_h5_have_distinct_names() {
+        let names: std::collections::HashSet<_> = ALL.into_iter().collect();
+        assert_eq!(names.len(), 11);
+        assert!(names.contains("proxy.provider_answered_before_settle"));
+        for name in ALL {
+            assert!(!listed("", name));
+            assert!(listed(name, name), "{name}");
+        }
     }
 
     #[test]
