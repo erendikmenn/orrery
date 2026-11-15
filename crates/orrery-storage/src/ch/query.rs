@@ -18,7 +18,7 @@ use super::cursor::{IdOrder, RunCursors};
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
 use super::rollup::{rolled_cte, roots_cte};
 use super::sql::{Params, RUN_ID_KEY, SearchScope, Value, compile_filter, search_runs};
-use super::traces::{parent_missing_sql, rootless_in_range};
+use super::traces::{parent_missing_sql, parented_traces_in_range};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::{RunLocation, SettledOrphan};
@@ -356,7 +356,11 @@ impl ClickHouseStorage {
     fn roots_condition(&self, params: &mut Params, range: &[String]) -> String {
         let settle = i64::try_from(self.config.reads.parent_settle.as_micros()).unwrap_or(i64::MAX);
         let settled = params.time(Timestamp::now().saturating_add_micros(-settle));
-        let missing = parent_missing_sql(&rootless_in_range(&range.join(" AND ")), &settled, None);
+        let missing = parent_missing_sql(
+            &parented_traces_in_range(&range.join(" AND ")),
+            &settled,
+            None,
+        );
         format!(
             "(is_root = 1 OR (project_id, start_time, trace_id, run_id) IN \
                (SELECT project_id, start_time, trace_id, run_id FROM ({missing})))"

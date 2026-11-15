@@ -1808,13 +1808,16 @@ reads retain their complete payloads.
   fresh target, and a per-workspace record of the rules applied, which every
   later replay of that workspace honors; without that record a later replay
   would restore the old mapping under the same merge keys.
-- A read that looks for rootless traces ([5.7](#57-traces-without-a-root): a
-  `root_state` filter without `present`, the rootless counts, threads) skips a
-  trace with a root row in its projects and range. A losing identity
+- Trace `root_state` filters without `present`, rootless counts and threads
+  ([5.7](#57-traces-without-a-root)) skip a trace with a root row in their
+  projects and range. A losing identity
   ([3.1](#31-run-identity)) with no parent is such a row. That is seen when both
   identities of the run are in scope. When the selected one is outside it, the
   trace stays out of those reads, though a read with no `root_state` filter
   lists it. Telling the two apart takes a read of every trace with a root.
+  Missing-parent root-only run listings (ADR 0041) instead keep a conservative
+  parented-trace candidate set and check selected identities over each whole
+  trace, so losing local roots do not suppress those listings.
 - A deleted project's runs stay in the trace store
   ([12.1](#121-deletion-fences-and-retained-history)), and whole-trace reads
   count them. `POST /traces/query` and `POST /runs/query` do not check that a

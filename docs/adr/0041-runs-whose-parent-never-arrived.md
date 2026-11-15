@@ -82,9 +82,11 @@ missing parent as final at once.
   arrives. The marker says only that no parent was received, as `absent` does.
 - A trace can list several runs in a root-only page, one per run whose parent
   is missing. Counting traces is `POST /traces/query`'s job.
-- A `root_only` read pays for finding these runs: two scans of the range's raw
-  rows (`has_parent` per run), and a whole-trace read of the rootless traces
-  among them only. A project without rootless traces pays the scans.
+- A `root_only` read scans the range's parented raw rows for candidate traces,
+  then reads each candidate's whole trace under the selected-identity rule.
+  A local root can lose to an identity outside the range, so it cannot exclude
+  the trace early. Rooted traces containing children may pay this whole-trace
+  check too; the existing heavy-read queue and deadline bound the work.
 - A rule's settle pass reads the rootless traces received in its window once per
   page: a bounded, workspace-wide scan by receive time.
 - This preserves future continuation; it does not rewind a cursor already

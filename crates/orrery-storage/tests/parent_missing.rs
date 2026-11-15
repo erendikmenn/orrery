@@ -315,3 +315,88 @@ async fn a_root_page_keeps_full_identity_through_both_materialization_paths() {
     );
     db.drop().await;
 }
+
+// K6 / ADR0041: candidate discovery must not let a losing root hide a
+// selected missing-parent sibling when the winning identity is out of scope.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_losing_root_never_hides_a_selected_missing_parent_in_the_range() {
+    let mut violations = Vec::new();
+    for winner_in_other_project in [false, true] {
+        let db = TestDb::new().await;
+        let scope = scope();
+        let trace = TraceId::new_v7();
+        let conflicted = RunId::new_v7();
+        let surviving = RunId::new_v7();
+        let mut events = run(scope, trace, conflicted, None, at(10), at(0));
+        let mut winner = run(
+            scope,
+            trace,
+            conflicted,
+            Some(RunId::new_v7()),
+            at(200),
+            at(1),
+        );
+        if winner_in_other_project {
+            for event in &mut winner {
+                event.identity.project_id = ProjectId::from_uuid(Uuid::from_u128(u128::MAX));
+            }
+        }
+        events.extend(winner);
+        events.extend(run(
+            scope,
+            trace,
+            surviving,
+            Some(RunId::new_v7()),
+            at(20),
+            at(0),
+        ));
+        db.storage
+            .write(WriteBatch::of_events(scope, events))
+            .await
+            .unwrap();
+        let mut narrow = RunQuery::new(
+            vec![project()],
+            TimeRange {
+                from: at(15),
+                to: at(25),
+            },
+        );
+        narrow.root_only = true;
+        let control = db.storage.query_runs(&scope, &narrow).await.unwrap();
+        assert_eq!(control.items.len(), 1);
+        assert_eq!(control.items[0].id, surviving);
+        assert!(control.items[0].parent_missing && !control.items[0].is_root);
+        let mut broad = narrow;
+        broad.time_range = TimeRange {
+            from: at(0),
+            to: at(100),
+        };
+        broad.root_only = false;
+        let ordinary = db.storage.query_runs(&scope, &broad).await.unwrap();
+        assert_eq!(ordinary.items.len(), 2);
+        assert!(
+            ordinary
+                .items
+                .iter()
+                .any(|row| row.id == conflicted && row.is_root)
+        );
+        broad.root_only = true;
+        let roots = db.storage.query_runs(&scope, &broad).await.unwrap();
+        if !roots
+            .items
+            .iter()
+            .any(|row| row.id == surviving && row.parent_missing && !row.is_root)
+        {
+            violations.push((
+                winner_in_other_project,
+                roots.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+            ));
+        }
+        db.drop().await;
+    }
+    assert!(
+        violations.is_empty(),
+        "a losing root suppressed selected missing-parent listings: {violations:?}"
+    );
+}

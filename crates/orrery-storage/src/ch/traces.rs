@@ -140,15 +140,13 @@ pub(super) fn parent_missing_sql(
     )
 }
 
-/// The traces with a run in `range` (conditions on the raw rows of `runs`)
-/// none of whose runs in it is a root: the candidates of
-/// [`parent_missing_sql`] for a root-only listing of that range.
-pub(super) fn rootless_in_range(range: &str) -> String {
+/// A conservative set of traces with a parented row in `range` (raw `runs`
+/// conditions). A local root may lose to an identity outside the range, so
+/// only [`parent_missing_sql`] decides rootlessness over selected identities.
+pub(super) fn parented_traces_in_range(range: &str) -> String {
     format!(
-        "(SELECT trace_id FROM ( \
-           SELECT trace_id, run_id, max(has_parent) AS parented FROM runs \
-           WHERE workspace_id = {{ws:UUID}} AND {range} GROUP BY trace_id, run_id) \
-         GROUP BY trace_id HAVING min(parented) = 1)"
+        "(SELECT DISTINCT trace_id FROM runs \
+         WHERE workspace_id = {{ws:UUID}} AND {range} AND has_parent = 1)"
     )
 }
 
