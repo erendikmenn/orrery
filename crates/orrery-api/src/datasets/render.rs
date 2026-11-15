@@ -149,13 +149,7 @@ pub fn attachment_urls(
     let mut urls = Map::new();
     if let Some(base) = state.public_url().or(base) {
         for attachment in &example.attachments {
-            if let Some(url) = signed_attachment_url(
-                state,
-                base,
-                scope,
-                &attachment.blob_key,
-                &attachment.content_type,
-            ) {
+            if let Some(url) = signed_attachment_url(state, base, scope, attachment) {
                 urls.insert(
                     format!("attachment.{}", attachment.name),
                     json!({"presigned_url": url, "mime_type": attachment.content_type}),

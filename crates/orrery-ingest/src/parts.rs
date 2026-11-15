@@ -310,7 +310,7 @@ mod tests {
     use orrery_core::ids::{
         DatasetId, EventId, ExampleId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope,
     };
-    use orrery_core::run::RunIdentity;
+    use orrery_core::run::{Attachment, RunIdentity};
     use orrery_core::secret::SecretBytes;
     use orrery_core::time::Timestamp;
 
@@ -350,11 +350,22 @@ mod tests {
                 u32::MAX,
             ),
         ] {
-            let token = signer.sign(&scope, &key, &content_type, i64::MAX);
-            assert!(token.len() <= MAX_TOKEN_LEN, "{}", token.len());
-            let authorized = signer.verify(&token, 0).unwrap();
-            assert_eq!(authorized.key, key);
-            assert_eq!(authorized.content_type, content_type);
+            let attachment = Attachment {
+                name: "n".repeat(orrery_core::dataset::MAX_ATTACHMENT_NAME_BYTES),
+                content_type: content_type.clone(),
+                size_bytes: u64::MAX,
+                blake3: "0".repeat(64),
+                blob_key: key.clone(),
+            };
+            for token in [
+                signer.sign(&scope, &key, &content_type, i64::MAX),
+                signer.sign_attachment(&scope, &attachment, i64::MAX),
+            ] {
+                assert!(token.len() <= MAX_TOKEN_LEN, "{}", token.len());
+                let authorized = signer.verify(&token, 0).unwrap();
+                assert_eq!(authorized.key, key);
+                assert_eq!(authorized.content_type, content_type);
+            }
         }
     }
 

@@ -215,7 +215,7 @@ flowchart LR
 | `crates/orrery-core` | Domain types shared by every crate: ids, run events, merge semantics, filter AST, feedback, errors |
 | `crates/orrery-storage` | The `Storage` trait and its ClickHouse implementation; owns all ClickHouse SQL and the schema migrations for ClickHouse |
 | `crates/orrery-meta` | Postgres metadata store (sqlx, migrations) |
-| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs |
+| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs binding original size/hash; legacy URLs use trusted retained attachment metadata |
 | `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, the LLM proxy, UI assets |
 | `crates/orrery-llm` | Outbound LLM calls of the LLM proxy ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)): the egress policy, a connector that resolves, checks every address and connects to a checked one, and a bounded OpenAI-compatible client (hyper, rustls on ring, the system's roots) |

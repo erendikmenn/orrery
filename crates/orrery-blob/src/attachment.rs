@@ -261,20 +261,38 @@ impl BlobStore {
         scope: &WorkspaceScope,
         attachment: &Attachment,
     ) -> Result<BlobStream, BlobError> {
-        let key = attachment.blob_key.clone();
+        self.open_attachment_verified(
+            scope,
+            &attachment.blob_key,
+            attachment.size_bytes,
+            &attachment.blake3,
+        )
+        .await
+    }
+
+    /// Streams an attachment checked against trusted original size/hash
+    /// metadata, including the claims of an authenticated signed URL.
+    pub async fn open_attachment_verified(
+        &self,
+        scope: &WorkspaceScope,
+        key: &str,
+        size_bytes: u64,
+        blake3: &str,
+    ) -> Result<BlobStream, BlobError> {
+        let key = key.to_owned();
         let blob = self.open_attachment(scope, &key).await?;
-        if blob.size != attachment.size_bytes {
+        if blob.size != size_bytes {
             tracing::error!(
                 blob_key = %key,
                 stored_bytes = blob.size,
-                recorded_bytes = attachment.size_bytes,
+                recorded_bytes = size_bytes,
                 "an attachment failed its integrity check: its size differs"
             );
             return Err(BlobError::Corrupt("size differs from the attachment"));
         }
         Ok(BlobStream {
             size: blob.size,
-            stream: verified(blob.stream, key, attachment.blake3.clone()),
+            stream: verified(blob.stream, key, blake3.to_owned()),
         })
     }
 }
@@ -309,6 +327,7 @@ fn verified(
         }
         loop {
             match state.inner.next().await {
+                Some(Ok(chunk)) if chunk.is_empty() => {}
                 Some(Ok(chunk)) => {
                     state.hasher.update(&chunk);
                     if let Some(previous) = state.held.replace(chunk) {
@@ -488,6 +507,54 @@ mod tests {
             store.open_attachment_checked(&scope, &attachment).await,
             Err(BlobError::Corrupt(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn empty_chunks_never_release_the_last_corrupt_bytes() {
+        // CWE-354 / K1 / C-S3-04: an empty frame is not a withheld chunk.
+        let expected = blake3::hash(b"right").to_hex().to_string();
+        for chunks in [
+            vec![Bytes::from_static(b"wrong"), Bytes::new()],
+            vec![
+                Bytes::new(),
+                Bytes::from_static(b"wrong"),
+                Bytes::new(),
+                Bytes::new(),
+            ],
+            vec![
+                Bytes::from_static(b"wr"),
+                Bytes::from_static(b"ong"),
+                Bytes::new(),
+            ],
+        ] {
+            let input = futures_util::stream::iter(chunks.into_iter().map(Ok)).boxed();
+            let mut stream = verified(input, "synthetic-attachment".to_owned(), expected.clone());
+            let mut received = 0;
+            let mut corrupt = false;
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(chunk) => received += chunk.len(),
+                    Err(error) => {
+                        assert!(matches!(error, BlobError::Corrupt(_)));
+                        corrupt = true;
+                    }
+                }
+            }
+            assert!(corrupt);
+            assert!(
+                received < 5,
+                "all corrupt bytes were released before the hash error"
+            );
+        }
+        let input = futures_util::stream::iter([
+            Ok(Bytes::new()),
+            Ok(Bytes::from_static(b"right")),
+            Ok(Bytes::new()),
+        ])
+        .boxed();
+        let stream = verified(input, "synthetic-attachment".to_owned(), expected);
+        let valid = collect(BlobStream { size: 5, stream }).await.unwrap();
+        assert_eq!(valid, Bytes::from_static(b"right"));
     }
 
     #[tokio::test]

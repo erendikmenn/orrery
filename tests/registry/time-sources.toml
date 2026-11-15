@@ -13,8 +13,8 @@ controls = "Mint one-hour signed attachment expiry; verify at request time and c
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Unit signer verification accepts explicit Unix seconds; HTTP tests can re-sign an expired token with their own test signing key."
 sites = [
   { function = "signed_attachment_url", line = 47, code = "let expires_at = unix_seconds(Timestamp::now()) + SIGNED_URL_TTL_SECONDS;" },
-  { function = "download", line = 63, code = "let now = unix_seconds(Timestamp::now());" },
-  { function = "download", line = 83, code = "let remaining = (authorized.expires_at - now).max(0);" },
+  { function = "download", line = 98, code = "let now = unix_seconds(Timestamp::now());" },
+  { function = "download", line = 141, code = "let remaining = (authorized.expires_at - now).max(0);" },
 ]
 
 [[source]]
@@ -327,8 +327,8 @@ criterion_ids = ["OFF-032"]
 controls = "One-hour expiry constant; verify rejects expires_at <= now after HMAC."
 test_control = "sign accepts expires_at and verify accepts explicit Unix seconds; no waiting needed for boundary tests."
 sites = [
-  { function = "<module>", line = 30, code = "pub const SIGNED_URL_TTL_SECONDS: i64 = 3_600;" },
-  { function = "verify", line = 176, code = "if claims.e <= now {" },
+  { function = "<module>", line = 36, code = "pub const SIGNED_URL_TTL_SECONDS: i64 = 3_600;" },
+  { function = "verify", line = 223, code = "if claims.e <= now {" },
 ]
 
 [[source]]
@@ -1332,21 +1332,21 @@ sites = [
   { function = "heavy", line = 275, code = "answered = tokio::time::timeout(left, read) => answered.ok()," },
   { function = "heavy", line = 280, code = "tokio::time::sleep(CANCELLATION_GRACE).await;" },
   { function = "timed", line = 358, code = "let result = tokio::time::timeout(limit, read)" },
-  { function = "<module>", line = 830, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 833, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 841, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
-  { function = "watch_liveness", line = 865, code = "tokio::time::sleep(period).await;" },
-  { function = "watch_liveness", line = 868, code = "tokio::time::sleep(retry).await;" },
-  { function = "watch_liveness", line = 871, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
-  { function = "execution_limit", line = 910, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 916, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 941, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 951, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 958, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 959, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 963, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 974, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 975, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 843, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 846, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 854, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
+  { function = "watch_liveness", line = 878, code = "tokio::time::sleep(period).await;" },
+  { function = "watch_liveness", line = 881, code = "tokio::time::sleep(retry).await;" },
+  { function = "watch_liveness", line = 884, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
+  { function = "execution_limit", line = 923, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 929, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 954, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 964, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 971, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 972, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 976, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 987, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 988, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

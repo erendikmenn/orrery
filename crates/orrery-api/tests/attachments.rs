@@ -118,7 +118,7 @@ async fn signed_urls_download_their_attachment_as_a_file() {
     let state = state(&db, &blob, Some(signer()), None);
     let base = Url::parse("http://orrery.test").unwrap();
 
-    let url = signed_attachment_url(&state, &base, &scope, &stored.blob_key, "text/html").unwrap();
+    let url = signed_attachment_url(&state, &base, &scope, &stored).unwrap();
     assert!(
         url.starts_with("http://orrery.test/langsmith/attachments/"),
         "{url}"
@@ -170,7 +170,9 @@ async fn signed_urls_download_their_attachment_as_a_file() {
     );
 
     // A content type that is not a valid header value is served as bytes.
-    let odd = signer().sign(&scope, &stored.blob_key, "text/\nhtml", i64::MAX);
+    let mut odd_attachment = stored.clone();
+    odd_attachment.content_type = "text/\nhtml".to_owned();
+    let odd = signer().sign_attachment(&scope, &odd_attachment, i64::MAX);
     let (status, headers, _) = get(&state, &format!("/langsmith/attachments/{odd}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");
@@ -199,8 +201,7 @@ async fn the_public_url_is_the_base_and_unsigned_processes_serve_nothing() {
         &state_with_public,
         &Url::parse("http://internal:8484").unwrap(),
         &scope,
-        &stored.blob_key,
-        "image/png",
+        &stored,
     )
     .unwrap();
     assert!(
@@ -217,8 +218,7 @@ async fn the_public_url_is_the_base_and_unsigned_processes_serve_nothing() {
             &unsigned,
             &Url::parse("http://orrery.test").unwrap(),
             &scope,
-            &stored.blob_key,
-            "image/png"
+            &stored
         ),
         None
     );

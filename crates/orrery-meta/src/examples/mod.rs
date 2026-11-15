@@ -627,6 +627,31 @@ impl<'a> Examples<'a> {
             .collect())
     }
 
+    /// An attachment's original metadata in any retained revision of an
+    /// example. Legacy signed URLs name the immutable blob key rather
+    /// than a version or a mutable attachment name.
+    pub async fn attachment_by_blob_key(
+        &self,
+        scope: &WorkspaceScope,
+        dataset_id: DatasetId,
+        id: ExampleId,
+        key: &str,
+    ) -> Result<Option<Attachment>, MetaError> {
+        let row: Option<(String, Json<StoredAttachment>)> = sqlx::query_as(
+            "SELECT a.key, a.value FROM example_revisions r \
+             CROSS JOIN LATERAL jsonb_each(r.attachments) a \
+             WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.example_id = $3 \
+               AND a.value->>'blob_key' = $4 LIMIT 1",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(dataset_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(key)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(row.map(|(name, Json(stored))| stored.named(name)))
+    }
+
     /// Example `id` of dataset `dataset_id` as of `version` (resolved by
     /// [`crate::Datasets::resolve`]; `latest` when it is the newest).
     pub async fn get(
