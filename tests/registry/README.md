@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,945** runner-discovered cases in
-the root test suites: 1,685 Rust, 5,225 pytest (including 2,563 in
+[existing-tests/](existing-tests/) records **8,946** runner-discovered cases in
+the root test suites: 1,686 Rust, 5,225 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1925 UI tests. The
-body review maps 3,912 tests and retains 5,033 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 5,034 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -624,3 +624,5 @@ One unmapped real-ClickHouse/Postgres regression checks repeated workspace selec
 Two unmapped real-store regressions pause aggregate merges and split a parented start from a sparse end across receive windows, including scheduler cursor advancement and restart. Original assertions/mappings remain unchanged.
 
 One unmapped real-store regression covers deferred replay cache dependencies at the exact named project/start. A separate positive control verifies stored-create precedence for initial historical feedback filing, with both identity premises checked. All prior assertions/mappings remain unchanged.
+
+One new unmapped real-store regression verifies aggregate decoded-memory accounting and backpressure for compressed parallel replay behind a full writer; all existing test bodies and assertion mappings remain unchanged.

@@ -203,6 +203,13 @@ impl std::fmt::Debug for ClickHouseStorage {
 }
 
 impl ClickHouseStorage {
+    #[cfg(feature = "testing")]
+    pub(crate) async fn hold_writer_budget(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, StorageError> {
+        self.writer.hold_budget().await
+    }
+
     /// A storage handle for `config`, with its writer running on the
     /// current Tokio runtime. Connections are opened lazily (and pooled),
     /// so this does not contact the server; see

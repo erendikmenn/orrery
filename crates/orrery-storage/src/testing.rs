@@ -56,6 +56,15 @@ pub struct TestClickHouse {
 }
 
 impl TestClickHouse {
+    /// Holds every writer-buffer permit until the returned guard is dropped.
+    /// Writes still use the real writer and database, but wait before admission.
+    pub async fn hold_writer_budget(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.storage
+            .hold_writer_budget()
+            .await
+            .expect("the test writer budget is open")
+    }
+
     /// Creates and migrates a fresh database.
     pub async fn create() -> Self {
         Self::with_writer(config("unused").writer).await

@@ -497,7 +497,7 @@ impl Inner {
     /// pipeline); any other replayed record waits for those first.
     async fn store(
         &self,
-        request: &InFlight,
+        request: InFlight,
         replay: Option<&ReplayState>,
         record: Option<ArchiveRecord>,
         mut batch: WriteBatch,
@@ -509,20 +509,22 @@ impl Inner {
         {
             batch.urgent = false;
             let events = batch.events.len();
+            let workspace = request.scope.workspace_id();
+            let bytes = request.raw.len();
+            let reservation = request.reservation;
             let storage = Arc::clone(&self.stores.storage);
             let write = tokio::spawn(async move {
-                if batch.is_empty() {
-                    return Ok(());
-                }
-                storage.write(batch).await.map_err(IngestError::from)
+                let result = if batch.is_empty() {
+                    Ok(())
+                } else {
+                    storage.write(batch).await.map_err(IngestError::from)
+                };
+                // The writer can wait for its own budget before admission.
+                // Keep the decoded batch charged throughout that wait.
+                drop(reservation);
+                result
             });
-            state.submit(
-                write,
-                request.scope.workspace_id(),
-                cached,
-                events,
-                request.raw.len(),
-            );
+            state.submit(write, workspace, cached, events, bytes);
             return Ok(());
         }
         if let Some(state) = replay {
@@ -616,17 +618,16 @@ impl Inner {
         if let Some(state) = &replay_state {
             state.wrote(cached.iter().map(|(run_id, _)| *run_id));
         }
-        self.store(
-            &request,
+        Box::pin(self.store(
+            request,
             replay_state.as_deref(),
             record,
             batch,
             feedback,
             cached,
-        )
+        ))
         .await?;
         failpoint::crash(failpoint::BOTH_DONE_BEFORE_RESPONSE);
-        drop(request);
 
         record_operations(protocol, &outcome);
         self.counters.request();

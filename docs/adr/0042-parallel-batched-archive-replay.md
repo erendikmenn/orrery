@@ -31,6 +31,10 @@ so digests equal the live store's.
    its identities in archive order; a failed write publishes none, so a later
    archived retry can restore it. Writes are batched by the group commit
    (an insert per 250 ms or per 100,000 rows, not one per record).
+   Each pending write keeps its decoded-memory reservation until the write
+   completes, including any wait for admission to the storage writer's budget.
+   The shared ingest budget backpressures further decoding across workspaces;
+   the archive-byte window below is not a bound on expanded payload memory.
 2. **Reads wait for the writes in flight.** Before any read of the trace
    store (an identity lookup, a deferred update's resolution, feedback), before
    using an identity affected by pending writes (including duplicate detection),
