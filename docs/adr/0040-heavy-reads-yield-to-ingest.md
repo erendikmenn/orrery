@@ -48,6 +48,8 @@ which do not wait for `Retry-After`, open some 1,000 connections a second:
    in use to return, before retiring them and publishing the cached thread
    count. Cancelling a pending sizing attempt releases its reservations and
    leaves the cache uninitialized, so a retry cannot retire turns twice.
+   A queued read selects the published thread share after acquiring its turn,
+   so it uses sizing that completed while it waited.
 2. **Heavy reads yield to everything else.** With
    `ORRERY_CLICKHOUSE_HEAVY_READ_PRIORITY` above 1 (default 8), every query of
    the process, inserts included, carries ClickHouse `priority = 1`, and a

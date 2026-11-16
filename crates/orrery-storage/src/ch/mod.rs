@@ -306,7 +306,6 @@ impl ClickHouseStorage {
         .min(execution_limit(&self.config));
         let started = std::time::Instant::now();
         let result = async {
-            let threads = self.heavy_threads();
             let turn = match Arc::clone(&self.heavy).try_acquire_owned() {
                 Ok(turn) => turn,
                 Err(tokio::sync::TryAcquireError::Closed) => {
@@ -324,6 +323,8 @@ impl ClickHouseStorage {
                         .map_err(|_| StorageError::ShuttingDown)?
                 }
             };
+            // Sizing may publish a new share while this read waits for a turn.
+            let threads = self.heavy_threads();
             let left = limit.saturating_sub(started.elapsed());
             let mut store = self.limited(server_limit(left, self.config.query_timeout));
             if threads > 0 {
@@ -1274,6 +1275,72 @@ fn exception_code(message: &str) -> (Option<u32>, Option<&str>) {
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt as _;
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn queued_heavy_read_uses_the_share_published_before_admission() {
+        use std::future::Future as _;
+
+        let db = crate::testing::TestClickHouse::create().await;
+        let mut storage = db.storage.clone();
+        // A known server default makes omitting the sized setting observable
+        // regardless of the real ClickHouse container's available cores.
+        storage.client = storage.client.with_setting("max_threads", "7");
+        let default_threads: u64 = storage
+            .client
+            .query("SELECT toUInt64(getSetting('max_threads'))")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(default_threads, 7);
+        let first = storage.hold_heavy_turn().await.unwrap();
+        let second = storage.hold_heavy_turn().await.unwrap();
+        let third = storage.hold_heavy_turn().await.unwrap();
+        let last = storage.hold_heavy_turn().await.unwrap();
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut sizing = Box::pin(
+            storage
+                .heavy_sized
+                .get_or_try_init(|| storage.finish_heavy_sizing(2)),
+        );
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        let mut read =
+            Box::pin(
+                storage.heavy("queued_sizing_test", HeavyRead::Page, |store| async move {
+                    store
+                        .client
+                        .query("SELECT toUInt64(getSetting('max_threads'))")
+                        .fetch_one::<u64>()
+                        .await
+                        .map_err(|error| classify(&error))
+                }),
+            );
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        assert_eq!(
+            storage
+                .heavy_waiting
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert!(storage.heavy_sized.get().is_none());
+        drop(first);
+        drop(second);
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        drop(third);
+        let std::task::Poll::Ready(result) = sizing.as_mut().poll(&mut context) else {
+            panic!("returned excess permits must complete sizing before admission");
+        };
+        assert_eq!(*result.unwrap(), 1);
+        drop(sizing);
+        assert_eq!(storage.heavy_sized.get(), Some(&1));
+        assert_eq!(storage.heavy.available_permits(), 0);
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        drop(last);
+        let observed = read.await;
+        drop(storage);
+        db.drop().await;
+        assert_eq!(observed.unwrap(), 1);
+    }
 
     #[tokio::test]
     async fn heavy_sizing_waits_for_every_excess_held_turn_before_publishing() {
