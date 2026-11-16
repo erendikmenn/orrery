@@ -236,7 +236,8 @@ pub(super) const USE_ROLLUPS_SETTINGS: [(&str, &str); 2] = [
 /// The `WITH` clause and the `SELECT` of the runs of `range` (conditions
 /// on `runs` and the merged view alike) with their usage columns replaced
 /// by their rollups. Root runs only: their trace's totals, one
-/// aggregation; else the subtree of every run.
+/// aggregation; else each listed root uses trace totals and the other rows
+/// use their selected run's rollup.
 pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
     let traces =
         format!("(SELECT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} AND {range})");
@@ -252,11 +253,22 @@ pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
         )
     };
     let roots = if roots_only { " AND m.is_root = 1" } else { "" };
+    let usage = USAGE_COLUMNS
+        .split(", ")
+        .map(|column| {
+            let value = if roots_only {
+                format!("r.{column}")
+            } else {
+                // The selected identity can have a parent even when the
+                // identity listed in this range is a root (and vice versa).
+                format!("if(m.is_root = 1, r.trace_{column}, r.{column})")
+            };
+            format!("{value} AS {column}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let select = format!(
-        "SELECT m.* EXCEPT ({USAGE_COLUMNS}), r.prompt_tokens AS prompt_tokens, \
-           r.completion_tokens AS completion_tokens, r.total_tokens AS total_tokens, \
-           r.prompt_cost AS prompt_cost, r.completion_cost AS completion_cost, \
-           r.total_cost AS total_cost \
+        "SELECT m.* EXCEPT ({USAGE_COLUMNS}), {usage} \
          FROM runs_merged(workspace_id = {{ws:UUID}}) AS m {join} \
          WHERE {range}{roots}"
     );

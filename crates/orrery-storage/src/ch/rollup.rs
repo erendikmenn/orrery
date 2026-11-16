@@ -120,6 +120,9 @@ pub(crate) fn rolled_cte(traces: &str) -> String {
            SELECT u.trace_id AS trace_id, {SUMS} FROM own AS u WHERE u.model GROUP BY u.trace_id), \
          rolled AS ( \
            SELECT o.trace_id AS trace_id, o.run_id AS run_id, \
+             t.prompt_tokens AS trace_prompt_tokens, t.completion_tokens AS trace_completion_tokens, \
+             t.total_tokens AS trace_total_tokens, t.prompt_cost AS trace_prompt_cost, \
+             t.completion_cost AS trace_completion_cost, t.total_cost AS trace_total_cost, \
              if(isNull(o.parent_run_id), t.prompt_tokens, s.prompt_tokens) AS prompt_tokens, \
              if(isNull(o.parent_run_id), t.completion_tokens, s.completion_tokens) AS completion_tokens, \
              if(isNull(o.parent_run_id), t.total_tokens, s.total_tokens) AS total_tokens, \

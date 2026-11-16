@@ -45,6 +45,10 @@ missing parent as final at once.
    run of the trace whose parent is not stored (a run under one of them is not
    listed). The usage they show is their own subtree's rollup, never the
    trace's totals, so no token is counted twice.
+   Usage filters, sorting and page cursors make the same per-row choice:
+   a listed row with `is_root` uses trace totals, and a missing-parent row
+   uses its selected run's subtree rollup, even when another identity with
+   a different start time has a different parent.
 4. A rule with the default filter reaches them: the scan pass that stays the
    settle horizon behind (the settle pass, or the fresh pass when the grace is
    at least the horizon) adds, for each window its cursor moves over, the ended

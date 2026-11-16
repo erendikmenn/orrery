@@ -487,3 +487,245 @@ async fn a_sparse_end_discovers_its_trace_after_the_parented_start_window() {
         .unwrap();
     db.drop().await;
 }
+// Root-only pages mix actual roots and missing-parent rows. The listed
+// identity, rather than another start's selected parent flag, chooses usage.
+struct RootUsageFixture {
+    db: TestDb,
+    scope: WorkspaceScope,
+    query: RunQuery,
+    root: RunId,
+    other: RunId,
+    orphan: RunId,
+    trace: TraceId,
+    missing: RunId,
+}
+
+async fn root_usage_fixture() -> RootUsageFixture {
+    use orrery_core::run::RunType;
+    use orrery_core::usage::Usd;
+
+    let db = TestDb::new().await;
+    let scope = scope();
+    let (trace, other_trace, orphan_trace) =
+        (TraceId::new_v7(), TraceId::new_v7(), TraceId::new_v7());
+    let (root, other, orphan, missing) = (
+        RunId::new_v7(),
+        RunId::new_v7(),
+        RunId::new_v7(),
+        RunId::new_v7(),
+    );
+    let node = |trace, id, parent, start, received, total: Option<u64>| {
+        let mut rows = run(scope, trace, id, parent, at(start), at(received));
+        for row in &mut rows {
+            row.fields.run_type = Some(RunType::new(if total.is_some() { "llm" } else { "chain" }));
+            if let Some(total) = total {
+                row.fields.tokens.prompt_tokens = Some(total * 6 / 10);
+                row.fields.tokens.completion_tokens = Some(total * 4 / 10);
+                row.fields.tokens.total_tokens = Some(total);
+                let units = i64::try_from(total).unwrap();
+                row.fields.cost.prompt_cost = Some(Usd::from_nanos(units * 600));
+                row.fields.cost.completion_cost = Some(Usd::from_nanos(units * 400));
+                row.fields.cost.total_cost = Some(Usd::from_nanos(units * 1_000));
+            }
+        }
+        rows
+    };
+    let events = [
+        node(trace, root, None, 10, 0, None),
+        // A distinct start is a separate physical identity. Its later receive
+        // time selects this parented identity for usage, outside the page.
+        node(trace, root, Some(missing), 200, 1, None),
+        node(trace, RunId::new_v7(), Some(root), 20, 0, Some(10)),
+        node(
+            trace,
+            RunId::new_v7(),
+            Some(RunId::new_v7()),
+            210,
+            0,
+            Some(90),
+        ),
+        node(other_trace, other, None, 30, 0, None),
+        node(other_trace, RunId::new_v7(), Some(other), 40, 0, Some(50)),
+        node(orphan_trace, orphan, Some(RunId::new_v7()), 50, 0, None),
+        node(orphan_trace, RunId::new_v7(), Some(orphan), 60, 0, Some(30)),
+        node(
+            orphan_trace,
+            RunId::new_v7(),
+            Some(RunId::new_v7()),
+            210,
+            0,
+            Some(70),
+        ),
+    ]
+    .concat();
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let mut query = RunQuery::new(
+        vec![project()],
+        TimeRange {
+            from: at(0),
+            to: at(100),
+        },
+    );
+    query.root_only = true;
+    RootUsageFixture {
+        db,
+        scope,
+        query,
+        root,
+        other,
+        orphan,
+        trace,
+        missing,
+    }
+}
+
+async fn check_root_usage_premises(fixture: &RootUsageFixture) {
+    use orrery_core::usage::Usd;
+
+    let selected = fixture
+        .db
+        .storage
+        .get_run(&fixture.scope, fixture.root, Some(fixture.trace))
+        .await
+        .unwrap()
+        .unwrap()
+        .summary;
+    assert_eq!(selected.start_time, at(200));
+    assert_eq!(selected.parent_run_id, Some(fixture.missing));
+    assert!(!selected.is_root);
+    assert_eq!(selected.tokens.total_tokens, Some(10));
+    let page = fixture
+        .db
+        .storage
+        .query_runs(&fixture.scope, &fixture.query)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 3);
+    for (id, total, is_root) in [
+        (fixture.root, 100_u64, true),
+        (fixture.other, 50, true),
+        (fixture.orphan, 30, false),
+    ] {
+        let listed = page.items.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(listed.is_root, is_root);
+        assert_eq!(listed.parent_missing, !is_root);
+        assert_eq!(listed.tokens.total_tokens, Some(total));
+        assert_eq!(
+            listed.cost.total_cost,
+            Some(Usd::from_nanos(i64::try_from(total).unwrap() * 1_000))
+        );
+    }
+    let listed_root = page
+        .items
+        .iter()
+        .find(|row| row.id == fixture.root)
+        .unwrap();
+    assert_eq!(listed_root.start_time, at(10));
+    assert!(listed_root.parent_run_id.is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn root_usage_filters_follow_listed_identity_rollups() {
+    use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
+
+    let fixture = root_usage_fixture().await;
+    check_root_usage_premises(&fixture).await;
+    let mut violations = Vec::new();
+    for (field, high, low) in [
+        (RunField::PromptTokens, 45.0, 24.0),
+        (RunField::CompletionTokens, 30.0, 16.0),
+        (RunField::TotalTokens, 75.0, 40.0),
+        (RunField::PromptCost, 0.000_045, 0.000_024),
+        (RunField::CompletionCost, 0.000_030, 0.000_016),
+        (RunField::TotalCost, 0.000_075, 0.000_040),
+    ] {
+        for (op, bound, wanted) in [
+            (CompareOp::Gt, high, fixture.root),
+            (CompareOp::Lt, low, fixture.orphan),
+        ] {
+            let mut query = fixture.query.clone();
+            query.filter = Some(RunFilter::Compare {
+                op,
+                field,
+                value: FilterValue::Number(bound),
+            });
+            let page = fixture
+                .db
+                .storage
+                .query_runs(&fixture.scope, &query)
+                .await
+                .unwrap();
+            let ids: Vec<_> = page.items.iter().map(|row| row.id).collect();
+            if ids != vec![wanted] {
+                violations.push(format!("{field:?}/{op:?}: {ids:?}"));
+            }
+        }
+    }
+    fixture.db.drop().await;
+    assert!(
+        violations.is_empty(),
+        "listed-root usage filtering diverged: {violations:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn root_usage_pagination_matches_returned_values() {
+    use orrery_core::query::{SortDirection, SortField};
+
+    let fixture = root_usage_fixture().await;
+    check_root_usage_premises(&fixture).await;
+    let mut violations = Vec::new();
+    for field in [SortField::TotalTokens, SortField::TotalCost] {
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let mut query = fixture.query.clone();
+            query.sort.field = field;
+            query.sort.direction = direction;
+            query.limit = 1;
+            let mut seen = Vec::new();
+            let mut values = Vec::new();
+            for _ in 0..4 {
+                let page = fixture
+                    .db
+                    .storage
+                    .query_runs(&fixture.scope, &query)
+                    .await
+                    .unwrap();
+                seen.extend(page.items.iter().map(|row| row.id));
+                values.extend(page.items.iter().map(|row| {
+                    (
+                        row.tokens.total_tokens,
+                        row.cost.total_cost.map(orrery_core::usage::Usd::as_nanos),
+                    )
+                }));
+                if let Some(cursor) = page.next_cursor {
+                    query.cursor = Some(cursor);
+                } else {
+                    break;
+                }
+            }
+            let mut expected = vec![fixture.orphan, fixture.other, fixture.root];
+            let mut expected_values = vec![
+                (Some(30), Some(30_000)),
+                (Some(50), Some(50_000)),
+                (Some(100), Some(100_000)),
+            ];
+            if direction == SortDirection::Desc {
+                expected.reverse();
+                expected_values.reverse();
+            }
+            if seen != expected || values != expected_values {
+                violations.push(format!("{field:?}/{direction:?}: {seen:?}/{values:?}"));
+            }
+        }
+    }
+    fixture.db.drop().await;
+    assert!(
+        violations.is_empty(),
+        "listed-root usage pagination diverged: {violations:?}"
+    );
+}
