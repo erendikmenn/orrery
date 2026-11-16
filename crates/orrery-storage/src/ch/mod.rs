@@ -57,7 +57,8 @@ pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
 use crate::storage::{
-    FeedbackWrite, MAX_RUN_LOOKUP, RunKey, RunLocation, Storage, StoredIdentity, WriteBatch,
+    FeedbackWrite, MAX_RUN_LOOKUP, RunKey, RunLocation, SettledOrphan, Storage, StoredIdentity,
+    WriteBatch,
 };
 
 /// How to reach ClickHouse.
@@ -109,6 +110,25 @@ pub struct ReadLimits {
     /// every read that merges or scans a time range rather than a few
     /// runs by id.
     pub heavy_concurrency: usize,
+    /// Heavy reads that may wait for a turn; one more is refused at once
+    /// as unavailable (503 with `Retry-After`) instead of queueing behind
+    /// work it cannot overtake (ADR 0040).
+    pub heavy_queue: usize,
+    /// ClickHouse threads one heavy read may use (`max_threads`), so the
+    /// heavy reads of a process leave the server's cores to inserts and
+    /// small reads (ADR 0040). 0 sizes them from the server: the heavy
+    /// reads of a process take at most half its cores together, which may
+    /// leave fewer turns than `heavy_concurrency` (one on two cores).
+    pub heavy_threads: u64,
+    /// The ClickHouse `priority` of heavy reads (a larger number is a
+    /// lower priority) when above 1: every other query of the process,
+    /// inserts included, then runs at priority 1, and ClickHouse pauses a
+    /// heavy read while one of them runs (ADR 0040). 0 or 1 sets none.
+    pub heavy_priority: u64,
+    /// How long a rootless trace must have received nothing before a
+    /// root-only listing lists its runs whose parent is not stored, marked
+    /// `parent_missing` (ADR 0041).
+    pub parent_settle: Duration,
     /// The most stored rows of runs that an experiment read merges with
     /// `FINAL`, which is two to three times faster than grouping but
     /// holds every finalized state of the range at once (about 2.5 KiB a
@@ -124,6 +144,10 @@ impl Default for ReadLimits {
             aggregate_deadline: Duration::from_secs(36),
             max_query_memory: 4 * 1024 * 1024 * 1024,
             heavy_concurrency: 4,
+            heavy_queue: 64,
+            heavy_threads: 0,
+            heavy_priority: 8,
+            parent_settle: orrery_core::rule::SETTLE_HORIZON,
             final_merge_rows: 300_000,
         }
     }
@@ -162,6 +186,11 @@ pub struct ClickHouseStorage {
     seq: Arc<SeqClock>,
     /// Turns of heavy reads ([`ReadLimits::heavy_concurrency`]).
     heavy: Arc<tokio::sync::Semaphore>,
+    /// Heavy reads waiting for a turn ([`ReadLimits::heavy_queue`]).
+    heavy_waiting: Arc<std::sync::atomic::AtomicUsize>,
+    /// The `max_threads` of a heavy read, once sized
+    /// ([`ReadLimits::heavy_threads`]).
+    heavy_sized: Arc<tokio::sync::OnceCell<u64>>,
 }
 
 impl std::fmt::Debug for ClickHouseStorage {
@@ -174,6 +203,13 @@ impl std::fmt::Debug for ClickHouseStorage {
 }
 
 impl ClickHouseStorage {
+    #[cfg(feature = "testing")]
+    pub(crate) async fn hold_writer_budget(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, StorageError> {
+        self.writer.hold_budget().await
+    }
+
     /// A storage handle for `config`, with its writer running on the
     /// current Tokio runtime. Connections are opened lazily (and pooled),
     /// so this does not contact the server; see
@@ -194,7 +230,10 @@ impl ClickHouseStorage {
                 ),
             ));
         }
-        let inserts = base_client(&config).with_database(config.database.clone());
+        let mut inserts = base_client(&config).with_database(config.database.clone());
+        if config.reads.heavy_priority > 1 {
+            inserts = inserts.with_setting("priority", "1");
+        }
         let writer = EventWriter::start(inserts.clone(), config.writer.clone());
         let client = inserts
             .clone()
@@ -213,6 +252,8 @@ impl ClickHouseStorage {
             heavy: Arc::new(tokio::sync::Semaphore::new(
                 config.reads.heavy_concurrency.max(1),
             )),
+            heavy_waiting: Arc::default(),
+            heavy_sized: Arc::default(),
             config: Arc::new(config),
             writer: Arc::new(writer),
             seq: Arc::new(SeqClock::new()),
@@ -265,12 +306,38 @@ impl ClickHouseStorage {
         .min(execution_limit(&self.config));
         let started = std::time::Instant::now();
         let result = async {
-            let turn = tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())
-                .await
-                .map_err(|_| no_answer(limit))?
-                .map_err(|_| StorageError::ShuttingDown)?;
+            let turn = match Arc::clone(&self.heavy).try_acquire_owned() {
+                Ok(turn) => turn,
+                Err(tokio::sync::TryAcquireError::Closed) => {
+                    return Err(StorageError::ShuttingDown);
+                }
+                Err(tokio::sync::TryAcquireError::NoPermits) => {
+                    let Some(_queued) =
+                        Queued::enter(&self.heavy_waiting, self.config.reads.heavy_queue)
+                    else {
+                        return Err(heavy_reads_busy());
+                    };
+                    tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())
+                        .await
+                        .map_err(|_| no_answer(limit))?
+                        .map_err(|_| StorageError::ShuttingDown)?
+                }
+            };
+            // Sizing may publish a new share while this read waits for a turn.
+            let threads = self.heavy_threads();
             let left = limit.saturating_sub(started.elapsed());
-            let read = read(self.limited(server_limit(left, self.config.query_timeout)));
+            let mut store = self.limited(server_limit(left, self.config.query_timeout));
+            if threads > 0 {
+                store.client = store
+                    .client
+                    .with_setting("max_threads", threads.to_string());
+            }
+            if self.config.reads.heavy_priority > 1 {
+                store.client = store
+                    .client
+                    .with_setting("priority", self.config.reads.heavy_priority.to_string());
+            }
+            let read = read(store);
             let answered = tokio::select! {
                 answered = tokio::time::timeout(left, read) => answered.ok(),
                 () = self.stalled(class) => None,
@@ -286,6 +353,71 @@ impl ClickHouseStorage {
         .await;
         record(operation, &result, started);
         result
+    }
+
+    /// The `max_threads` of a heavy read: the configured one, else the
+    /// share [`ClickHouseStorage::size_heavy_reads`] found, else 0 (the
+    /// server's default) until it ran.
+    fn heavy_threads(&self) -> u64 {
+        match self.config.reads.heavy_threads {
+            0 => self.heavy_sized.get().copied().unwrap_or(0),
+            configured => configured,
+        }
+    }
+
+    /// Sizes heavy reads to the server once, unless a thread count is
+    /// configured ([`ReadLimits::heavy_threads`]): half its cores (its
+    /// `max_threads` default, cgroup limits included) across the heavy
+    /// reads of this process, giving up the turns the half cannot cover and
+    /// keeping at least one. Returns the threads of a heavy read. The
+    /// server calls it as it starts, again until it succeeds. It waits for
+    /// excess turns already in use before publishing its result; reads use
+    /// their ordinary permit queue and deadline without awaiting sizing.
+    pub async fn size_heavy_reads(&self) -> Result<u64, StorageError> {
+        if self.config.reads.heavy_threads > 0 {
+            return Ok(self.config.reads.heavy_threads);
+        }
+        let sized = self
+            .heavy_sized
+            .get_or_try_init(|| async {
+                let cores: u64 = self
+                    .client
+                    .query("SELECT toUInt64(getSetting('max_threads'))")
+                    .fetch_one()
+                    .await
+                    .map_err(|e| classify(&e))?;
+                self.finish_heavy_sizing(cores).await
+            })
+            .await?;
+        Ok(*sized)
+    }
+
+    /// Completes sizing before the cached thread count is published.
+    async fn finish_heavy_sizing(&self, cores: u64) -> Result<u64, StorageError> {
+        let wanted = self.config.reads.heavy_concurrency.max(1);
+        let (turns, threads) = heavy_share(cores, wanted);
+        let excess = u32::try_from(wanted - turns).map_err(|_| {
+            StorageError::Invalid(orrery_core::error::ValidationError::new(
+                "heavy_concurrency",
+                "too many excess turns to retire",
+            ))
+        })?;
+        if excess > 0 {
+            // Reserve the entire reduction, including turns still in use.
+            // Cancellation while waiting returns every reserved permit.
+            Arc::clone(&self.heavy)
+                .acquire_many_owned(excess)
+                .await
+                .map_err(|_| StorageError::ShuttingDown)?
+                .forget();
+        }
+        tracing::info!(
+            cores,
+            turns,
+            threads,
+            "heavy reads sized to the ClickHouse server"
+        );
+        Ok(threads)
     }
 
     /// Ends when the store stops answering during an aggregate: its deadline
@@ -475,6 +607,19 @@ impl Storage for ClickHouseStorage {
         self.heavy("changed_runs", HeavyRead::Aggregate, |store| async move {
             store.query_changed_runs(scope, query).await
         })
+        .await
+    }
+
+    async fn settled_orphans(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<SettledOrphan>, StorageError> {
+        self.heavy(
+            "settled_orphans",
+            HeavyRead::Aggregate,
+            |store| async move { store.query_settled_orphans(scope, query).await },
+        )
         .await
     }
 
@@ -934,6 +1079,47 @@ fn seconds(limit: Duration) -> String {
     format!("{:.3}", limit.as_secs_f64().max(0.001))
 }
 
+/// The turns and threads of heavy reads on a server of `cores` cores, for
+/// at most `turns` turns: together they take half the cores, at least one
+/// thread of one turn, so inserts and small reads keep the rest.
+pub(crate) fn heavy_share(cores: u64, turns: usize) -> (usize, u64) {
+    let budget = (cores / 2).max(1);
+    let turns = turns.clamp(1, usize::try_from(budget).unwrap_or(usize::MAX));
+    let threads = (budget / u64::try_from(turns).unwrap_or(1)).max(1);
+    (turns, threads)
+}
+
+/// A place in the queue of heavy reads waiting for a turn, left when
+/// dropped.
+struct Queued(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Queued {
+    /// Takes a place when fewer than `capacity` reads wait.
+    fn enter(waiting: &Arc<std::sync::atomic::AtomicUsize>, capacity: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        waiting
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < capacity).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(waiting)))
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// A heavy read refused because every turn is taken and the queue is full.
+fn heavy_reads_busy() -> StorageError {
+    StorageError::Unavailable {
+        summary: "too many heavy reads at once".to_owned(),
+        diagnostic: "every heavy-read turn is taken and the queue is full".to_owned(),
+    }
+}
+
 fn no_answer(limit: Duration) -> StorageError {
     StorageError::Unavailable {
         summary: "ClickHouse did not answer in time".to_owned(),
@@ -1089,6 +1275,162 @@ fn exception_code(message: &str) -> (Option<u32>, Option<&str>) {
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt as _;
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn queued_heavy_read_uses_the_share_published_before_admission() {
+        use std::future::Future as _;
+
+        let db = crate::testing::TestClickHouse::create().await;
+        let mut storage = db.storage.clone();
+        // A known server default makes omitting the sized setting observable
+        // regardless of the real ClickHouse container's available cores.
+        storage.client = storage.client.with_setting("max_threads", "7");
+        let default_threads: u64 = storage
+            .client
+            .query("SELECT toUInt64(getSetting('max_threads'))")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(default_threads, 7);
+        let first = storage.hold_heavy_turn().await.unwrap();
+        let second = storage.hold_heavy_turn().await.unwrap();
+        let third = storage.hold_heavy_turn().await.unwrap();
+        let last = storage.hold_heavy_turn().await.unwrap();
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut sizing = Box::pin(
+            storage
+                .heavy_sized
+                .get_or_try_init(|| storage.finish_heavy_sizing(2)),
+        );
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        let mut read =
+            Box::pin(
+                storage.heavy("queued_sizing_test", HeavyRead::Page, |store| async move {
+                    store
+                        .client
+                        .query("SELECT toUInt64(getSetting('max_threads'))")
+                        .fetch_one::<u64>()
+                        .await
+                        .map_err(|error| classify(&error))
+                }),
+            );
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        assert_eq!(
+            storage
+                .heavy_waiting
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert!(storage.heavy_sized.get().is_none());
+        drop(first);
+        drop(second);
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        drop(third);
+        let std::task::Poll::Ready(result) = sizing.as_mut().poll(&mut context) else {
+            panic!("returned excess permits must complete sizing before admission");
+        };
+        assert_eq!(*result.unwrap(), 1);
+        drop(sizing);
+        assert_eq!(storage.heavy_sized.get(), Some(&1));
+        assert_eq!(storage.heavy.available_permits(), 0);
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        drop(last);
+        let observed = read.await;
+        drop(storage);
+        db.drop().await;
+        assert_eq!(observed.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn heavy_sizing_waits_for_every_excess_held_turn_before_publishing() {
+        use std::future::Future as _;
+
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+
+        let storage = ClickHouseStorage::new(ClickHouseConfig::local()).unwrap();
+        let first = storage.hold_heavy_turn().await.unwrap();
+        let second = storage.hold_heavy_turn().await.unwrap();
+        let third = storage.hold_heavy_turn().await.unwrap();
+        let last = storage.hold_heavy_turn().await.unwrap();
+        let mut sizing = Box::pin(
+            storage
+                .heavy_sized
+                .get_or_try_init(|| storage.finish_heavy_sizing(2)),
+        );
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        assert!(storage.heavy_sized.get().is_none());
+        drop(first);
+        drop(second);
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        assert!(storage.heavy_sized.get().is_none());
+        drop(third);
+        let std::task::Poll::Ready(result) = sizing.as_mut().poll(&mut context) else {
+            panic!("returned excess permits must complete sizing");
+        };
+        assert_eq!(*result.unwrap(), 1);
+        drop(sizing);
+        assert_eq!(storage.heavy_sized.get(), Some(&1));
+        assert_eq!(storage.heavy.available_permits(), 0);
+        drop(last);
+        assert_eq!(storage.heavy.available_permits(), 1);
+        let cached = storage
+            .heavy_sized
+            .get_or_try_init(|| async { Err::<u64, StorageError>(StorageError::ShuttingDown) })
+            .await
+            .unwrap();
+        assert_eq!(*cached, 1);
+        assert_eq!(storage.heavy.available_permits(), 1);
+        storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_heavy_sizing_restores_reservations_and_can_retry() {
+        use std::future::Future as _;
+
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+
+        let storage = ClickHouseStorage::new(ClickHouseConfig::local()).unwrap();
+        let first = storage.hold_heavy_turn().await.unwrap();
+        let second = storage.hold_heavy_turn().await.unwrap();
+        let third = storage.hold_heavy_turn().await.unwrap();
+        let mut sizing = Box::pin(
+            storage
+                .heavy_sized
+                .get_or_try_init(|| storage.finish_heavy_sizing(4)),
+        );
+        assert!(sizing.as_mut().poll(&mut context).is_pending());
+        assert_eq!(storage.heavy.available_permits(), 0);
+        drop(sizing);
+        assert_eq!(storage.heavy.available_permits(), 1);
+        assert!(storage.heavy_sized.get().is_none());
+        drop(first);
+        drop(second);
+        drop(third);
+        assert_eq!(storage.heavy.available_permits(), 4);
+        let threads = storage
+            .heavy_sized
+            .get_or_try_init(|| storage.finish_heavy_sizing(4))
+            .await
+            .unwrap();
+        assert_eq!(*threads, 1);
+        assert_eq!(storage.heavy.available_permits(), 2);
+        assert_eq!(storage.size_heavy_reads().await.unwrap(), 1);
+        assert_eq!(storage.heavy.available_permits(), 2);
+        storage.shutdown().await;
+    }
+
+    #[test]
+    fn heavy_reads_take_half_the_servers_cores() {
+        // C-CH-06's ClickHouse has two cores: one read at a time, one thread.
+        assert_eq!(heavy_share(2, 4), (1, 1));
+        assert_eq!(heavy_share(1, 4), (1, 1));
+        assert_eq!(heavy_share(4, 4), (2, 1));
+        assert_eq!(heavy_share(8, 4), (4, 1));
+        assert_eq!(heavy_share(32, 4), (4, 4));
+        assert_eq!(heavy_share(32, 1), (1, 16));
+        assert_eq!(heavy_share(0, 0), (1, 1));
+    }
 
     #[test]
     fn exception_codes_are_extracted_without_the_message() {

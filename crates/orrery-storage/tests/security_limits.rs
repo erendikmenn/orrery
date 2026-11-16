@@ -177,6 +177,9 @@ fn lim023_048_default_writer_and_read_budgets() {
     assert_eq!(config.write_deadline, Duration::from_secs(30));
     let reads = orrery_storage::ReadLimits::default();
     assert_eq!(reads.heavy_concurrency, 4);
+    assert_eq!(reads.heavy_queue, 64);
+    assert_eq!(reads.heavy_threads, 0);
+    assert_eq!(reads.heavy_priority, 8);
     assert_eq!(reads.max_query_memory, 4 << 30);
 }
 

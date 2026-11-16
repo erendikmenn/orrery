@@ -168,6 +168,14 @@ impl EventWriter {
             .ok_or(StorageError::ShuttingDown)
     }
 
+    #[cfg(feature = "testing")]
+    pub(super) async fn hold_budget(&self) -> Result<OwnedSemaphorePermit, StorageError> {
+        Arc::clone(&self.budget)
+            .acquire_many_owned(self.budget_permits)
+            .await
+            .map_err(|_| StorageError::ShuttingDown)
+    }
+
     /// Stores `batch`, waiting for buffer space if needed.
     pub(crate) async fn write(&self, batch: WriteBatch) -> Result<(), StorageError> {
         if batch.is_empty() {

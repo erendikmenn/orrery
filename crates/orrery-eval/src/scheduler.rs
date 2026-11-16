@@ -21,12 +21,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
-use orrery_core::filter::RunFilter;
+use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
 use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
 use orrery_core::job::Priority;
 use orrery_core::metrics::{OutcomeLabels, PassLabels, metrics};
 use orrery_core::query::{
-    ChangedRunsQuery, RunQuery, RunSort, SortDirection, SortField, TimeRange,
+    ChangedRunsCursor, ChangedRunsQuery, RunQuery, RunSort, SortDirection, SortField, TimeRange,
 };
 use orrery_core::rule::{
     MAX_DATASET_EXPERIMENTS, RuleCursor, RuleTarget, idempotency_key, sampled, scan_filter,
@@ -36,12 +36,105 @@ use orrery_core::time::Timestamp;
 use orrery_meta::{
     BackfillStatus, EvaluatorRules, LeaderLock, MetaStore, RULE_SCHEDULER_LOCK, Rule, ScanPass,
 };
-use orrery_queue::{JobQueue, NewJob, enqueue_with};
-use orrery_storage::Storage;
+use orrery_queue::{JobQueue, MAX_ENQUEUE, NewJob, enqueue_with};
+use orrery_storage::{SettledOrphan, Storage};
 use tokio::sync::watch;
 
 use crate::error::EvalError;
 use crate::jobs::{EvaluatorSpec, JobOrigin, TargetRun, evaluate_run};
+
+/// The earlier completed prefix of two scan streams. At the same receive
+/// time, `at(time)` follows every concrete last-run position.
+fn earlier_cursor(left: RuleCursor, right: RuleCursor) -> RuleCursor {
+    match left.received_at.cmp(&right.received_at) {
+        std::cmp::Ordering::Less => left,
+        std::cmp::Ordering::Greater => right,
+        std::cmp::Ordering::Equal => match (left.last, right.last) {
+            (None, _) => right,
+            (_, None) => left,
+            (Some(a), Some(b)) => {
+                if a <= b {
+                    left
+                } else {
+                    right
+                }
+            }
+        },
+    }
+}
+
+fn orphan_cursor(position: ChangedRunsCursor) -> RuleCursor {
+    RuleCursor {
+        received_at: position.last_received_at,
+        last: Some((position.start_time, position.run_id)),
+    }
+}
+
+/// Only the prefix observed in both bounded streams may move the shared
+/// cursor. A fetched row beyond that prefix is read again on the next page.
+struct ScanPage {
+    runs: Vec<RunSummary>,
+    next: RuleCursor,
+}
+
+impl ScanPage {
+    fn from_streams(
+        roots: Vec<RunSummary>,
+        orphans: Vec<SettledOrphan>,
+        limit: u32,
+        until: Timestamp,
+    ) -> Result<Self, EvalError> {
+        let root_end = if u32::try_from(roots.len()).unwrap_or(u32::MAX) >= limit {
+            roots
+                .last()
+                .and_then(RuleCursor::after_run)
+                .ok_or(EvalError::Invalid("a root page without a receive position"))?
+        } else {
+            RuleCursor::at(until)
+        };
+        let orphan_end = if u32::try_from(orphans.len()).unwrap_or(u32::MAX) >= limit {
+            orphans
+                .last()
+                .map(|run| orphan_cursor(run.position))
+                .ok_or(EvalError::Invalid(
+                    "an orphan page without a receive position",
+                ))?
+        } else {
+            RuleCursor::at(until)
+        };
+        let mut next = earlier_cursor(root_end, orphan_end);
+        let mut runs = Vec::with_capacity(roots.len() + orphans.len());
+        for run in roots {
+            let position = RuleCursor::after_run(&run)
+                .ok_or(EvalError::Invalid("a run without a receive time"))?;
+            if earlier_cursor(position, next) == position {
+                runs.push((position, run));
+            }
+        }
+        for orphan in orphans {
+            let position = orphan_cursor(orphan.position);
+            if earlier_cursor(position, next) == position {
+                runs.push((position, orphan.run));
+            }
+        }
+        if runs.len() > MAX_ENQUEUE {
+            // Both reads may contribute to one transaction. Keep a complete
+            // bounded prefix so the queue limit cannot strand either tail.
+            runs.sort_by_key(|(position, _)| (position.received_at, position.last));
+            runs.truncate(MAX_ENQUEUE);
+            next = runs
+                .last()
+                .map(|(position, _)| *position)
+                .ok_or(EvalError::Invalid(
+                    "an enqueue page without a receive position",
+                ))?;
+        }
+        Ok(Self {
+            runs: runs.into_iter().map(|(_, run)| run).collect(),
+            next,
+        })
+    }
+}
 
 /// Independent clock domains used by scheduler eligibility and work budgets.
 /// This Rust boundary is injectable; it never changes Postgres lease time.
@@ -388,15 +481,33 @@ impl Scheduler {
         let mut report = RuleReport::default();
         let grace = Duration::from_secs(u64::from(rule.grace_seconds));
         let fresh_until = now.saturating_add_micros(-micros(grace));
+        // The pass that stays the settle horizon behind also reaches the
+        // runs of settled rootless traces whose parent never arrived, for a
+        // rule with the default filter (ADR 0041).
+        let settled = grace >= self.config.settle_horizon;
         let (scanned, enqueued) = self
-            .scan(rule, &context, ScanPass::Fresh, rule.fresh, fresh_until)
+            .scan(
+                rule,
+                &context,
+                ScanPass::Fresh,
+                rule.fresh,
+                fresh_until,
+                settled,
+            )
             .await?;
         report.scanned += scanned;
         report.enqueued += enqueued;
-        if grace < self.config.settle_horizon {
+        if !settled {
             let settle_until = now.saturating_add_micros(-micros(self.config.settle_horizon));
             let (scanned, enqueued) = self
-                .scan(rule, &context, ScanPass::Settle, rule.settle, settle_until)
+                .scan(
+                    rule,
+                    &context,
+                    ScanPass::Settle,
+                    rule.settle,
+                    settle_until,
+                    true,
+                )
                 .await?;
             report.scanned += scanned;
             report.enqueued += enqueued;
@@ -477,9 +588,54 @@ impl Scheduler {
         Ok(Some(created))
     }
 
-    /// One pass over the runs received after `cursor` and at or before
-    /// `until`, at most [`SchedulerConfig::max_pages`] pages; the runs
-    /// read and the jobs created.
+    /// One bounded page from each enabled stream, using the same seek and
+    /// upper bound. SQL eligibility precedes the orphan limit; its scan
+    /// position is the trace's latest receive time, not the run's own time.
+    async fn read_scan_page(
+        &self,
+        rule: &Rule,
+        context: &Context,
+        cursor: RuleCursor,
+        until: Timestamp,
+        settled: bool,
+    ) -> Result<ScanPage, EvalError> {
+        if context.projects.is_empty() {
+            return Ok(ScanPage {
+                runs: Vec::new(),
+                next: RuleCursor::at(until),
+            });
+        }
+        let mut query = ChangedRunsQuery {
+            project_ids: context.projects.clone(),
+            since: cursor.since(),
+            until: Some(until),
+            filter: Some(context.filter.clone()),
+            after: cursor.after(),
+            limit: self.config.page_size,
+        };
+        let scope = rule.scope();
+        let roots = self.storage.changed_runs(&scope, &query).await?;
+        let orphans = if settled && rule.filter.is_none() {
+            let parented = RunFilter::Compare {
+                op: CompareOp::Eq,
+                field: RunField::IsRoot,
+                value: FilterValue::Bool(false),
+            };
+            query.filter = Some(scan_filter(Some(&parented)));
+            self.storage.settled_orphans(&scope, &query).await?
+        } else {
+            Vec::new()
+        };
+        if !roots.is_empty() || !orphans.is_empty() {
+            orrery_core::failpoint::crash(
+                orrery_core::failpoint::SCHEDULER_PAGE_READ_BEFORE_ENQUEUE,
+            );
+        }
+        ScanPage::from_streams(roots, orphans, self.config.page_size, until)
+    }
+
+    /// One pass over the shared root/orphan scan order, at most
+    /// `max_pages` paired pages. Only their common frontier is committed.
     async fn scan(
         &self,
         rule: &Rule,
@@ -487,41 +643,20 @@ impl Scheduler {
         pass: ScanPass,
         mut cursor: RuleCursor,
         until: Timestamp,
+        settled: bool,
     ) -> Result<(u64, u64), EvalError> {
-        let scope = rule.scope();
         let mut totals = (0_u64, 0_u64);
         let labels = PassLabels {
             pass: pass.as_str(),
         };
         for _ in 0..self.config.max_pages {
-            if until <= cursor.received_at {
+            if until < cursor.received_at || (until == cursor.received_at && cursor.last.is_none())
+            {
                 break;
             }
-            let (runs, next) = if context.projects.is_empty() {
-                (Vec::new(), RuleCursor::at(until))
-            } else {
-                let query = ChangedRunsQuery {
-                    project_ids: context.projects.clone(),
-                    since: cursor.since(),
-                    until: Some(until),
-                    filter: Some(context.filter.clone()),
-                    after: cursor.after(),
-                    limit: self.config.page_size,
-                };
-                let runs = self.storage.changed_runs(&scope, &query).await?;
-                if !runs.is_empty() {
-                    orrery_core::failpoint::crash(
-                        orrery_core::failpoint::SCHEDULER_PAGE_READ_BEFORE_ENQUEUE,
-                    );
-                }
-                let full = u32::try_from(runs.len()).unwrap_or(u32::MAX) >= self.config.page_size;
-                let next = match runs.last() {
-                    Some(last) if full => RuleCursor::after_run(last)
-                        .ok_or(EvalError::Invalid("a run without a receive time"))?,
-                    _ => RuleCursor::at(until),
-                };
-                (runs, next)
-            };
+            let ScanPage { runs, next } = self
+                .read_scan_page(rule, context, cursor, until, settled)
+                .await?;
             let mut jobs = Vec::new();
             for run in &runs {
                 if let Some(job) = Self::job_for(

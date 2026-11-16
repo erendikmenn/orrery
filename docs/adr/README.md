@@ -45,7 +45,7 @@ current design as a whole is described in
 | [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
 | [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
 | [0030](0030-gate-every-lockfile-and-accept-test-only-advisories.md) | Gate every lockfile and accept test-only advisories narrowly | Accepted |
-| [0031](0031-traces-without-a-root.md) | Traces without a root | Accepted |
+| [0031](0031-traces-without-a-root.md) | Traces without a root | Accepted; points 2 and 6 superseded by [0041](0041-runs-whose-parent-never-arrived.md) |
 | [0032](0032-inter-and-jetbrains-mono-under-the-ofl.md) | Inter and JetBrains Mono under the SIL Open Font License | Accepted; amends [0009](0009-dependency-license-policy-and-private-first-repo.md) |
 | [0033](0033-compact-terminal-jobs-by-default.md) | Compact terminal jobs by default | Accepted; partially supersedes 0023 |
 | [0034](0034-personal-data-redaction-and-erasure.md) | Personal data, attribute redaction and trace erasure | Accepted; amends 0006 |
@@ -54,6 +54,9 @@ current design as a whole is described in
 | [0037](0037-producer-profiles-for-model-calls.md) | Recognize model calls by producer profile, never by evidence | Accepted |
 | [0038](0038-migrate-then-roll-and-versioned-page-cursors.md) | Migrate, then roll; page cursors are versioned and never portable to an older API | Accepted |
 | [0039](0039-attempts-are-consumed-only-by-a-jobs-own-failures.md) | Attempts are consumed only by a job's own failures | Accepted |
+| [0040](0040-heavy-reads-yield-to-ingest.md) | Heavy reads yield to ingest | Accepted |
+| [0041](0041-runs-whose-parent-never-arrived.md) | Runs whose parent never arrived | Accepted; supersedes points 2 and 6 of 0031 |
+| [0042](0042-parallel-batched-archive-replay.md) | Parallel, batched archive replay | Accepted |
 | [0043](0043-network-isolation-for-code-evaluators.md) | Network isolation for code evaluators | Accepted |
 
 ## Writing a new ADR

@@ -56,6 +56,15 @@ pub struct TestClickHouse {
 }
 
 impl TestClickHouse {
+    /// Holds every writer-buffer permit until the returned guard is dropped.
+    /// Writes still use the real writer and database, but wait before admission.
+    pub async fn hold_writer_budget(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.storage
+            .hold_writer_budget()
+            .await
+            .expect("the test writer budget is open")
+    }
+
     /// Creates and migrates a fresh database.
     pub async fn create() -> Self {
         Self::with_writer(config("unused").writer).await
@@ -145,6 +154,78 @@ impl TestClickHouse {
             }
         }
         found
+    }
+
+    /// How many finished queries of `kind` (`Select`, `Insert`) ran on this
+    /// database, from the server's query log; with `table`, only those
+    /// that touched it.
+    pub async fn logged_queries(&self, kind: &str, table: Option<&str>) -> u64 {
+        let client = crate::ch::admin_client(self.storage.config());
+        client
+            .query("SYSTEM FLUSH LOGS")
+            .execute()
+            .await
+            .expect("SYSTEM FLUSH LOGS");
+        client
+            .query(
+                "SELECT count() FROM system.query_log \
+                 WHERE current_database = ? AND query_kind = ? AND type = 'QueryFinish' \
+                   AND (? = '' OR has(tables, concat(current_database, '.', ?)))",
+            )
+            .bind(&self.name)
+            .bind(kind)
+            .bind(table.unwrap_or(""))
+            .bind(table.unwrap_or(""))
+            .fetch_one::<u64>()
+            .await
+            .expect("the query log")
+    }
+
+    /// Pauses or resumes background merges of this database's run aggregates.
+    pub async fn set_aggregate_merges(&self, enabled: bool) {
+        let action = if enabled { "START" } else { "STOP" };
+        crate::ch::admin_client(self.storage.config())
+            .with_database(&self.name)
+            .query(&format!("SYSTEM {action} MERGES runs"))
+            .execute()
+            .await
+            .expect("control test aggregate merges");
+    }
+
+    /// Makes run-event inserts fail against this test database, or restores
+    /// the same table with its materialized-view dependencies intact.
+    pub async fn set_run_events_available(&self, available: bool) {
+        let (from, to) = if available {
+            ("run_events_unavailable", "run_events")
+        } else {
+            ("run_events", "run_events_unavailable")
+        };
+        crate::ch::admin_client(self.storage.config())
+            .with_database(&self.name)
+            .query(&format!("RENAME TABLE {from} TO {to}"))
+            .execute()
+            .await
+            .expect("rename the test run-events table");
+    }
+
+    /// Failed write/schema lookup error codes in this database, without payloads.
+    pub async fn failed_write_exceptions(&self) -> Vec<u32> {
+        let client = crate::ch::admin_client(self.storage.config());
+        client
+            .query("SYSTEM FLUSH LOGS")
+            .execute()
+            .await
+            .expect("flush query log");
+        client
+            .query(
+                "SELECT toUInt32(exception_code) FROM system.query_log \
+                 WHERE current_database = ? AND query_kind IN ('Insert', 'Describe') \
+                   AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')",
+            )
+            .bind(&self.name)
+            .fetch_all::<u32>()
+            .await
+            .expect("failed insert codes")
     }
 
     /// Flushes the storage and drops the database.

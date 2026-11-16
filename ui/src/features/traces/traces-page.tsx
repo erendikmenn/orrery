@@ -87,6 +87,17 @@ function columnsFor(
               </span>
             </>
           )}
+          {row.parentMissing ? (
+            <>
+              {" "}
+              <span
+                title="Its parent was never received; listed as a root since its trace went quiet"
+                className="relative z-1 block truncate text-label text-muted"
+              >
+                parent missing
+              </span>
+            </>
+          ) : null}
         </>
       ),
     },

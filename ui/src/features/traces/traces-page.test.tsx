@@ -154,6 +154,24 @@ describe("the query", () => {
     expect(screen.queryByText(/not in this sort/)).toBeNull();
   });
 
+  it("marks a run a root-only list holds because its parent never arrived", async () => {
+    const { api } = renderApp(
+      `${TRACES}?sort=latency_ms`,
+      routes(() =>
+        page([
+          run({ is_root: false, parent_missing: true, name: "orphan-tool" }),
+          run({ id: "00000000-0000-4000-8000-0000000000ff", name: "rooted" }),
+        ]),
+      ),
+    );
+    await table();
+    expect(queries(api).at(-1)?.root_only).toBe(true);
+    const marked = screen.getByRole("link", { name: "orphan-tool" }).closest("[role=row], tr");
+    expect(marked?.textContent).toContain("parent missing");
+    const rooted = screen.getByRole("link", { name: "rooted" }).closest("[role=row], tr");
+    expect(rooted?.textContent).not.toContain("parent missing");
+  });
+
   it("asks queryRuns in the runs view at the default sort too", async () => {
     const { api } = renderApp(
       `${TRACES}?view=runs`,

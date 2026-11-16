@@ -189,11 +189,11 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,916** runner-discovered cases in
-the root test suites: 1,659 Rust, 5,225 pytest (including 2,563 in
-`python/security` and 877 in `python/reality`), 109 Node e2e and 1923 UI tests. The
-body review maps 3,912 tests and retains 5,004 with empty mappings. The UI's browser
-tests add 89 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
+[existing-tests/](existing-tests/) records **8,949** runner-discovered cases in
+the root test suites: 1,689 Rust, 5,225 pytest (including 2,563 in
+`python/security` and 877 in `python/reality`), 110 Node e2e and 1925 UI tests. The
+body review maps 3,912 tests and retains 5,037 with empty mappings. The UI's browser
+tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -506,6 +506,22 @@ with two controlled EINVAL/EPERM cases and adds a real-kernel refusal check,
 a net two unmapped cases. The real child still must fail closed before its
 source runs and report the refusal observed in a fresh interpreter.
 Existing criterion mappings retain their scope.
+The store lane's K7 (ADR 0042, parallel and batched archive replay) adds two unmapped
+Rust integration cases: a replay into an empty database batches its writes, looks up
+no run it did not write and stores what a replay one record at a time stores, and an
+in-place replay still finds a stored run's create. One `orrery-server` unit case gains
+the `--parallel` flag; the other changed files' records take their new lines and hash
+with their assertions unchanged.
+The store lane's K4 (ADR 0040, heavy reads yield to ingest) adds two unmapped Rust cases:
+the share of a server's cores heavy reads take, and a heavy read past the queue refused
+at once. The default-budget case also pins the queue, threads and priority defaults.
+The store lane's K6 (ADR 0041, runs whose parent never arrived) adds five unmapped
+cases: a root-only listing of settled orphans until their parent arrives and a default
+rule reaching a killed agent's run once its trace settles (Rust, real stores), the
+runs-table marker and the trace-tree note (UI unit), and both in a browser (Node). Two
+existing integration cases follow the decision: the rootless trace's child is now
+listed by `root_only` with `parent_missing` until its root lands, and the scheduler's
+case that leaves a child out gives that child a stored parent.
 The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record
@@ -573,3 +589,44 @@ or infer an assertion from an endpoint merely used in setup. The standard
 checks exercise the CLI against this committed data and its existing tooling
 suite. Additional validator mutation checks for this change were run from
 ignored `target/` to honor the no-test-file-edit constraint.
+
+The Store identity review adds one unmapped real-ClickHouse regression: a missing-parent
+marker and rule eligibility cannot transfer from the selected identity to a losing
+project/start row whose parent is stored. Positive selected-identity controls keep
+the two refusal assertions from passing vacuously.
+
+The Store pagination review adds eight unmapped real-ClickHouse/Postgres regressions:
+501 rows at the upper timestamp across restart; mixed-stream common frontiers;
+pre-limit eligibility; whole-trace receive positions; sampled-out continuation;
+equal logical positions; cancelled and competing cursor commits; and the queue
+limit with two streams at the largest valid page size. Existing mappings stay
+unchanged; these cases do not imply general identity-conflict correctness.
+
+The Store sizing review adds two unmapped unit regressions using the actual
+semaphore and sizing cache: publishing waits for every held excess turn, and
+cancelling a pending reservation restores capacity before a retry. They use
+manual future polling without clocks, network calls or database mocks.
+
+The second Store review adds one unmapped real-ClickHouse regression for
+full-identity materialization across projects with equal start/run/trace keys,
+including ordinary/name and token/cost sorted root-only pages. Its positive
+single-project control also checks the selected subtree usage.
+
+The second Store review adds one unmapped real-ClickHouse regression with
+two out-of-scope winner variants. A losing root in the query range cannot
+hide a selected missing-parent sibling. Narrow-range positive controls and
+ordinary losing-root rows establish that the broad root-only omission is real.
+
+Two unmapped real-ClickHouse/Postgres cases cover failed pipelined writes followed by recovery and archived retries, for single and batched creates. Existing assertions and mappings are retained.
+
+One unmapped real-ClickHouse/Postgres regression checks repeated workspace selectors through server replay, including raw physical event counts and the summary count. All prior assertions and mappings remain unchanged.
+
+Two unmapped real-store regressions pause aggregate merges and split a parented start from a sparse end across receive windows, including scheduler cursor advancement and restart. Original assertions/mappings remain unchanged.
+
+One unmapped real-store regression covers deferred replay cache dependencies at the exact named project/start. A separate positive control verifies stored-create precedence for initial historical feedback filing, with both identity premises checked. All prior assertions/mappings remain unchanged.
+
+One new unmapped real-store regression verifies aggregate decoded-memory accounting and backpressure for compressed parallel replay behind a full writer; all existing test bodies and assertion mappings remain unchanged.
+
+One unmapped real-ClickHouse regression verifies the effective thread setting of a heavy read queued across sizing publication. Existing test bodies and assertion mappings are unchanged.
+
+Two unmapped real-ClickHouse regressions check root-only usage filtering and token/cost pagination against returned values when listed and selected identities have different parents. Missing-parent subtree controls and all old test bodies/assertion mappings remain unchanged.

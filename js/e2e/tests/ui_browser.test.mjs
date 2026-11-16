@@ -1747,6 +1747,56 @@ test("a trace opens from the list with its tree, its detail and a worker", { ski
   await closePage(page);
 });
 
+test("a run whose parent never arrived is a marked root in the list and the tree", { skip }, async () => {
+  // A killed agent (ADR 0041): its root never leaves the process, its finished tool did.
+  const project = `ui-orphan-${suffix}`;
+  const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+  const startedAt = Date.now() - 5000;
+  const lost = new RunTree({
+    name: "lost-root",
+    run_type: "chain",
+    project_name: project,
+    client,
+    tracingEnabled: true,
+    start_time: startedAt,
+  });
+  const tool = lost.createChild({
+    name: "surviving-tool",
+    run_type: "tool",
+    inputs: { q: 1 },
+    start_time: startedAt + 1,
+  });
+  await tool.postRun();
+  await tool.end({ ok: true }, undefined, startedAt + 2);
+  await tool.patchRun();
+  await client.awaitPendingTraceBatches();
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const found = await until(
+    () => projectByName(endpoint, first.id, project),
+    "the orphan's project is created",
+  );
+  // The stack's settle window is two seconds (scripts/ui-e2e.sh).
+  await until(
+    async () => (await runsIn(endpoint, first.id, found.id)) === 1,
+    "the root-only list holds the orphan",
+  );
+
+  const page = await openPage(endpoint);
+  // A sort other than time reads root runs from queryRuns, which marks the orphan.
+  await page.goto(`${endpoint}/w/${first.id}/p/${found.id}/traces?sort=latency_ms`);
+  const row = rowNamed(page, "surviving-tool");
+  await row.waitFor();
+  assert.match(await row.textContent(), /parent missing/);
+  await openTraceRow(page, "surviving-tool");
+  await until(
+    async () => /Parent missing/.test(await stepNamed(page, "surviving-tool").textContent()),
+    "the tree marks the run under the placeholder",
+  );
+  await stepsGrid(page).getByText("not received").waitFor();
+  await shot(page, "trace-parent-missing-paper");
+  await closePage(page);
+});
+
 test("a failed trace says what failed and where", { skip }, async () => {
   const page = await openMain();
   await openTraceRow(page, "failing-0");

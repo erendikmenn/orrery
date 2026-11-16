@@ -9,6 +9,7 @@
 //! client's retry is merged idempotently.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use crate::feedback::writer::FeedbackWriter;
 use futures_util::StreamExt as _;
@@ -25,6 +26,7 @@ use orrery_storage::{FeedbackWrite, WriteBatch};
 use super::decode::Dropped;
 use super::drops::DropSummary;
 use super::place::Placed;
+use super::replay::ReplayState;
 use super::{InFlight, IngestOutcome, Inner};
 use crate::error::{IngestError, RejectReason};
 use crate::feedback::{self, StartWindow};
@@ -271,7 +273,10 @@ impl Inner {
                 unknown.push(run);
             }
         }
-        for (run, stored) in self.stored_identities(&scope, unknown).await? {
+        for (run, stored) in self
+            .stored_identities(&scope, unknown, request.replay())
+            .await?
+        {
             run_traces.insert(run, stored.identity.trace_id);
         }
         let of = |entry: &NewFeedback| {
@@ -487,6 +492,62 @@ impl Inner {
         IngestError::Conflict
     }
 
+    /// Archives and writes `request`. A replayed record without feedback
+    /// joins the group commit and is not waited for ([`ReplayState`]'s
+    /// pipeline); any other replayed record waits for those first.
+    async fn store(
+        &self,
+        request: InFlight,
+        replay: Option<&ReplayState>,
+        record: Option<ArchiveRecord>,
+        mut batch: WriteBatch,
+        feedback: Vec<NewFeedback>,
+        cached: Vec<(RunId, CachedIdentity)>,
+    ) -> Result<(), IngestError> {
+        if let Some(state) =
+            replay.filter(|state| state.pipelined() && feedback.is_empty() && record.is_none())
+        {
+            batch.urgent = false;
+            let events = batch.events.len();
+            let workspace = request.scope.workspace_id();
+            let bytes = request.raw.len();
+            let reservation = request.reservation;
+            let storage = Arc::clone(&self.stores.storage);
+            let write = tokio::spawn(async move {
+                let result = if batch.is_empty() {
+                    Ok(())
+                } else {
+                    storage.write(batch).await.map_err(IngestError::from)
+                };
+                // The writer can wait for its own budget before admission.
+                // Keep the decoded batch charged throughout that wait.
+                drop(reservation);
+                result
+            });
+            state.submit(write, workspace, cached, events, bytes);
+            return Ok(());
+        }
+        if let Some(state) = replay {
+            state.flush(&self.identities).await;
+        }
+        // Dropping the wait leaves the group commits running, as a client
+        // that disconnects does; the answer says nothing was acknowledged.
+        // No client waits for a replay.
+        let deadline = (!request.replay).then_some(self.config.commit_deadline);
+        let write = Box::pin(self.write(record, batch, feedback));
+        match deadline {
+            Some(deadline) => tokio::time::timeout(deadline, write)
+                .await
+                .map_err(|_| IngestError::Unavailable("a store"))?,
+            None => write.await,
+        }?;
+        for (run, identity) in cached {
+            self.identities
+                .insert(request.scope.workspace_id(), run, identity);
+        }
+        Ok(())
+    }
+
     /// Offloads, archives and writes a request, then records what it
     /// stored and queues its deferred updates.
     pub(super) async fn commit(
@@ -497,7 +558,6 @@ impl Inner {
         feedback: Vec<NewFeedback>,
         mut drops: DropSummary,
     ) -> Result<IngestOutcome, IngestError> {
-        let scope = request.scope;
         let protocol = request.protocol;
         let replay_state = request.replay_state.clone();
         let mut outcome = IngestOutcome::default();
@@ -511,7 +571,7 @@ impl Inner {
                 entry.legacy_filing = true;
             }
         }
-        let mut batch = WriteBatch::new(scope);
+        let mut batch = WriteBatch::new(request.scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
         for placed in placed {
@@ -555,23 +615,20 @@ impl Inner {
         outcome.deferred = deferred.len();
         outcome.feedback = feedback.len();
 
-        // Dropping the wait leaves the group commits running, as a client
-        // that disconnects does; the answer says nothing was acknowledged.
-        // No client waits for a replay.
-        let deadline = (!request.replay).then_some(self.config.commit_deadline);
-        let write = Box::pin(self.write(record, batch, feedback));
-        match deadline {
-            Some(deadline) => tokio::time::timeout(deadline, write)
-                .await
-                .map_err(|_| IngestError::Unavailable("a store"))??,
-            None => write.await?,
+        if let Some(state) = &replay_state {
+            state.wrote(cached.iter().map(|(run_id, _)| *run_id));
         }
+        Box::pin(self.store(
+            request,
+            replay_state.as_deref(),
+            record,
+            batch,
+            feedback,
+            cached,
+        ))
+        .await?;
         failpoint::crash(failpoint::BOTH_DONE_BEFORE_RESPONSE);
-        drop(request);
 
-        for (run_id, entry) in cached {
-            self.identities.insert(scope.workspace_id(), run_id, entry);
-        }
         record_operations(protocol, &outcome);
         self.counters.request();
         drops.count_into(&self.counters);

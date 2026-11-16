@@ -110,6 +110,46 @@ pub(super) fn shapes_sql(traces: &str, having: &str) -> String {
     )
 }
 
+/// The full selected identity `(project_id, start_time, trace_id, run_id)`
+/// plus its trace's latest selected receive time, of every run whose
+/// parent is not stored, in traces `traces` names (a
+/// SQL set) that have no root and are settled: no
+/// run of the trace was received after `settled` (ADR 0041). With
+/// `received_from`, only traces whose latest receive time is at or after
+/// it. Read over each whole trace, as a trace's shape is.
+pub(super) fn parent_missing_sql(
+    traces: &str,
+    settled: &str,
+    received_from: Option<&str>,
+) -> String {
+    let selected = selected_runs(traces);
+    let from = received_from
+        .map(|from| format!(" AND max(last_received_at) >= {from}"))
+        .unwrap_or_default();
+    format!(
+        "SELECT project_id, start_time, trace_id, run_id, trace_latest_received FROM ( \
+           WITH sel AS ({selected}), \
+             quiet AS (SELECT trace_id, max(last_received_at) AS trace_latest_received \
+               FROM sel GROUP BY trace_id \
+               HAVING countIf(isNull(parent_run_id)) = 0 \
+                 AND max(last_received_at) <= {settled}{from}) \
+           SELECT sel.project_id, sel.start_time, sel.trace_id, sel.run_id, \
+             quiet.trace_latest_received FROM sel INNER JOIN quiet USING (trace_id) \
+           WHERE isNotNull(parent_run_id) \
+             AND (trace_id, assumeNotNull(parent_run_id)) NOT IN (SELECT trace_id, run_id FROM sel))"
+    )
+}
+
+/// A conservative set of traces with a parented row in `range` (raw `runs`
+/// conditions). A local root may lose to an identity outside the range, so
+/// only [`parent_missing_sql`] decides rootlessness over selected identities.
+pub(super) fn parented_traces_in_range(range: &str) -> String {
+    format!(
+        "(SELECT DISTINCT trace_id FROM runs \
+         WHERE workspace_id = {{ws:UUID}} AND {range} AND has_parent = 1)"
+    )
+}
+
 /// One trace, read whole.
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct ShapeRow {

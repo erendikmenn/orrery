@@ -119,6 +119,10 @@ pub enum Command {
         /// workspace (each replayed event is then stored twice).
         #[arg(long)]
         allow_existing: bool,
+        /// Workspaces replayed at once.
+        #[arg(long, default_value_t = replay::DEFAULT_PARALLEL_WORKSPACES,
+              value_parser = clap::value_parser!(u16).range(1..=64))]
+        parallel: u16,
     },
 }
 
@@ -134,12 +138,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Replay {
             workspaces,
             allow_existing,
+            parallel,
         }) => {
             let summary = replay::replay(
                 &config,
                 &replay::ReplayOptions {
                     workspaces,
                     allow_existing,
+                    parallel: usize::from(parallel),
                 },
             )
             .await?;
@@ -670,9 +676,16 @@ mod tests {
             Some(Command::Replay {
                 workspaces: Vec::new(),
                 allow_existing: true,
+                parallel: replay::DEFAULT_PARALLEL_WORKSPACES,
             })
         );
         assert!(Cli::try_parse_from(["orrery", "replay", "--workspace", "x"]).is_err());
+        let cli = Cli::try_parse_from(["orrery", "replay", "--parallel", "8"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Replay { parallel: 8, .. })
+        ));
+        assert!(Cli::try_parse_from(["orrery", "replay", "--parallel", "0"]).is_err());
     }
 
     #[test]

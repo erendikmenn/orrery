@@ -307,6 +307,8 @@ milestones add.
 | `ORRERY_TRACE_READ_TIMEOUT_MS` | Monotonic deadline for each trace-store read of a few runs or a page (run and trace reads, run and trace queries, threads), including waiting for a heavy-read slot and all its backend requests; 1–300,000 ms. The effective deadline is the smaller of this setting and 120 % of the query timeout. Expiry is 503 with `Retry-After: 1` on both API surfaces. Ingest's own identity lookups are not user reads: they wait as long as a write. Feedback mutations, including the reads that prepare them, have 120 % of the query timeout | `3000` |
 | `ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS` | The same deadline for aggregates over a range (project statistics, totals and feedback statistics, experiment aggregates and comparisons, rule scans), whose cost grows with the range and which a retry only repeats; 1–300,000 ms, capped the same way. A store that says nothing at all still fails them with 503 sooner, through a liveness check: after the read deadline and then 27 s of silence, or twice the read deadline if that is longer, so about 30 s by default. A slow answer or a refusal from ClickHouse is not silence | `36000` |
 | `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES`, `ORRERY_CLICKHOUSE_HEAVY_READS` | The most memory one query may use (`max_memory_usage`; grouping spills to disk past half of it), so one tenant's heavy reads fail with 503 instead of exhausting the server for everyone; and how many heavy reads one process runs at once (more wait for a turn within their read deadline; the server stops a read before its client gives up on it, and a read abandoned anyway keeps its turn for a second while ClickHouse cancels it on the closed connection, so a turn covers the query's whole life): every read that scans or merges a time range rather than a few runs by id, namely run queries (the runs table, full-text search, LangSmith's `/runs/query`), trace queries, changed runs (rule ticks), project statistics, totals and feedback statistics, threads, and experiment aggregates and comparisons | 4 GiB, `4` |
+| `ORRERY_CLICKHOUSE_HEAVY_READ_THREADS`, `ORRERY_CLICKHOUSE_HEAVY_READ_PRIORITY`, `ORRERY_CLICKHOUSE_HEAVY_READ_QUEUE` | How heavy reads yield to ingest ([ADR 0040](adr/0040-heavy-reads-yield-to-ingest.md)): the `max_threads` of one heavy read (0 sizes them from the server, half its cores across a process's heavy reads, with fewer turns where half cannot cover them: one read of one thread on two cores, publishing the result only after every excess turn has returned and been retired; cancellation restores pending reservations); the ClickHouse `priority` of heavy reads, above 1 making every other query of the process priority 1 so the server pauses a heavy read while one runs (0 or 1: none); and how many heavy reads may wait for a turn, past which one is answered 503 with `Retry-After` at once | `0`, `8`, `64` |
+| `ORRERY_PARENT_SETTLE_SECONDS` | How long a rootless trace must receive nothing before `root_only` run listings list its runs whose parent never arrived, marked `parent_missing` ([ADR 0041](adr/0041-runs-whose-parent-never-arrived.md)); 0–86,400 | `120` |
 | `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write. The archive's group commit uses the same bytes and interval, so a request waits about as long for both | `100000`, 8 MiB, `250` |
 | `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503); the trace writer and the archive writer each have a budget of this size | 256 MiB |
 | `ORRERY_WRITER_CONCURRENCY` | Inserts (and archive segment writes) running at once ([benchmarks](benchmarks.md)) | `8` |
@@ -737,6 +739,16 @@ sequenceDiagram
   experiment's dataset version) is the judge's `reference_outputs`.
   Project rules' jobs are interactive, dataset and experiment rules'
   experiment priority, backfills backfill priority.
+- For the default filter, settled missing-parent runs form a second bounded
+  stream ([ADR 0041](adr/0041-runs-whose-parent-never-arrived.md)). Its position
+  is the whole trace's latest selected receive time, the child's start time
+  and run id; the summary keeps the child's receive time. Both streams apply
+  eligibility before their limit and share a cursor only through their common
+  completed prefix, capped at the queue's 10,000-job transaction limit. A
+  concrete position at the upper receive bound resumes within that timestamp;
+  the end-of-window position follows all its concrete positions. The existing
+  page budget and atomic enqueue/cursor transaction also cover these pages.
+  The job key still evaluates one logical run id, not every conflicting identity.
 - Grace is an exact eligibility boundary (`last_received_at <= now - grace`).
   The default 2 s tick is a cadence after a completed pass, not a per-run
   latency bound under backlog. The monotonic work budget is checked between
@@ -918,6 +930,7 @@ some SDK paths send a partial `extra` that replaces the stored one
 | `status` | `error` if `error` is set; `success` if `end_time` is set; else `pending`. Later: `zombie` for heartbeat-enabled runs whose heartbeat is older than the project TTL |
 | `latency_ms` | `end_time - start_time` in milliseconds, at least 0 |
 | `is_root`, depth | `parent_run_id` is null; depth from `dotted_order` or the parent chain |
+| `parent_missing` | Read time only, in `root_only` run listings: the run's parent is not stored, its trace has no root and received nothing for the settle window (2 minutes), so the listing, rules with the default filter and threads reach a killed agent's runs; the parent's arrival ends it ([ADR 0041](adr/0041-runs-whose-parent-never-arrived.md), [data model 5.7](contracts/data-model.md#runs-whose-parent-never-arrived)) |
 | `thread_id` | First present of metadata `thread_id`, `session_id`, `conversation_id` (LangSmith's thread keys), OTel `session.id`, `gen_ai.conversation.id`, `langfuse.session.id` |
 | Tokens | LangSmith `usage_metadata` / `extra` token fields, OTel `gen_ai.usage.*`, OpenInference `llm.token_count.*` |
 | Cost | The cost the producer reported if any; else, for `llm` and `embedding` events with a model and token counts, computed at ingest from `model_prices` as of the event's receive time: the workspace's own rows win over global rows (built-in seed rows and `orrery admin sync-prices` imports from OpenRouter's public models API), cached in memory per process ([data model 9](contracts/data-model.md#9-tokens-and-cost)) |
@@ -1071,7 +1084,7 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   assigned to the request) followed by the raw body bytes as received.
   Credentials (`x-api-key`, `Authorization`) are never archived.
 - `orrery replay` reads a workspace's segments in key order (receive hour,
-  node, time) and runs each record, one at a time, through the same
+  node, time) and places each record, one at a time, through the same
   decoding, placement, pricing, offload and writes, with the request id,
   receive time and `seq` block of its envelope, and without archiving it
   again; a create answered 409 when received is dropped again, and
@@ -1092,9 +1105,14 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   place (`--allow-existing`: each record removes exactly its recorded
   `redacted_keys`, so rows do not change) or into fresh tables (the default:
   each record also loses the current effective redaction set, and payloads
-  go under `replays/{replay_id}/`). Replay runs sequentially (about 70
-  records a second on the dev archive, each record its own insert);
-  parallel replay per workspace is a later optimization.
+  go under `replays/{replay_id}/`). A record's writes join the group commit
+  without being waited for; every read of the trace store and every record
+  with feedback waits for the writes in flight, so it sees the records before
+  it. Into a database that held none of the workspace's events, a run the
+  replay never wrote is not looked up. Workspaces replay `--parallel` at a time
+  (default 4), each in archive order
+  ([ADR 0042](adr/0042-parallel-batched-archive-replay.md)): B-03 replayed
+  1,053.8 records a second at 20,000 events, 24.0 before.
 - Retried requests are archived again under a new `request_id`; their events
   duplicate field values that merge idempotently.
 

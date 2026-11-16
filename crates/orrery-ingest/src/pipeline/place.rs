@@ -29,6 +29,7 @@ use orrery_meta::DEFAULT_PROJECT_NAME;
 use orrery_storage::StoredIdentity;
 
 use super::decode::{Candidate, Dropped};
+use super::replay::ReplayState;
 use super::{InFlight, Inner};
 use crate::deferred::DeferredEvent;
 use crate::error::{IngestError, RejectReason};
@@ -267,14 +268,19 @@ impl Inner {
         Ok(deleted_at.is_some_and(|deleted| start.is_none_or(|start| start < deleted)))
     }
 
-    /// Resolves the projects the candidates name, each distinct name or
-    /// id once. A patch that must wait for its run's identity stays
+    /// Settles pending identities before placement can use its cache, then
+    /// resolves the projects the candidates name, each distinct name or id once. A patch that must wait for its run's identity stays
     /// unresolved, and is returned as a gate.
     async fn resolve_projects(
         &self,
         request: &InFlight,
         candidates: &[Candidate],
     ) -> Result<(Vec<ResolvedProject>, Vec<NameGate>), IngestError> {
+        if let Some(state) = &request.replay_state
+            && state.has_pending(candidates.iter().map(|candidate| candidate.head.id))
+        {
+            state.flush(&self.identities).await;
+        }
         let scope = &request.scope;
         let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
         let mut by_name: HashMap<String, Result<ProjectId, RejectReason>> = HashMap::new();
@@ -334,14 +340,20 @@ impl Inner {
     }
 
     /// The stored identities of `run_ids`, one per run: a stored create
-    /// wins over a run stored only through updates.
+    /// wins over a run stored only through updates. In a replay, once the
+    /// replay's writes in flight are stored, and none of the runs it knows
+    /// are not ([`ReplayState::before_lookup`]).
     pub(super) async fn stored_identities(
         &self,
         scope: &WorkspaceScope,
         mut run_ids: Vec<RunId>,
+        replay: Option<&ReplayState>,
     ) -> Result<HashMap<RunId, StoredIdentity>, IngestError> {
         run_ids.sort_unstable();
         run_ids.dedup();
+        if let Some(state) = replay {
+            state.before_lookup(&mut run_ids, &self.identities).await;
+        }
         let mut found: HashMap<RunId, StoredIdentity> = HashMap::new();
         for chunk in run_ids.chunks(LOOKUP_CHUNK) {
             for stored in self.stores.storage.ingest_identities(scope, chunk).await? {
@@ -355,6 +367,16 @@ impl Inner {
             }
         }
         Ok(found)
+    }
+
+    /// [`Inner::stored_identities`] of `run_ids` for `request`.
+    async fn stored_for(
+        &self,
+        request: &InFlight,
+        run_ids: Vec<RunId>,
+    ) -> Result<HashMap<RunId, StoredIdentity>, IngestError> {
+        self.stored_identities(&request.scope, run_ids, request.replay())
+            .await
     }
 
     /// Turns candidates into events (or deferred events, duplicates and
@@ -400,7 +422,7 @@ impl Inner {
                 }
             })
             .collect();
-        let stored = self.stored_identities(&scope, wanted).await?;
+        let stored = self.stored_for(request, wanted).await?;
         for gate in gates {
             let Some(candidate) = candidates.get(gate.position) else {
                 continue;

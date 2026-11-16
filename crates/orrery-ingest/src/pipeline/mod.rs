@@ -238,6 +238,14 @@ struct InFlight {
     scrubbed_ops: Vec<u32>,
 }
 
+impl InFlight {
+    /// What the replay of this request's workspace keeps, for a replayed
+    /// request.
+    fn replay(&self) -> Option<&ReplayState> {
+        self.replay_state.as_deref()
+    }
+}
+
 /// Trace ingest of every protocol. Cheap to clone; clones share the
 /// memory budget, caches, counters and the deferred queue.
 #[derive(Clone)]
@@ -599,15 +607,26 @@ impl Inner {
         run_id: RunId,
     ) -> Result<(), IngestError> {
         let scope = &request.scope;
+        if let Some(state) = &request.replay_state
+            && state.has_pending([run_id])
+        {
+            state.flush(&self.identities).await;
+        }
         let cached = self.identities.get(scope.workspace_id(), run_id);
-        let created = cached.is_some_and(|c| c.has_start)
-            || self
-                .stores
-                .storage
-                .ingest_identities(scope, &[run_id])
-                .await?
-                .iter()
-                .any(|s| s.has_start);
+        let created = cached.is_some_and(|c| c.has_start) || {
+            let mut lookup = vec![run_id];
+            if let Some(state) = &request.replay_state {
+                state.before_lookup(&mut lookup, &self.identities).await;
+            }
+            !lookup.is_empty()
+                && self
+                    .stores
+                    .storage
+                    .ingest_identities(scope, &lookup)
+                    .await?
+                    .iter()
+                    .any(|s| s.has_start)
+        };
         if created {
             return Err(self
                 .archive_conflict(request, self.seq_for(request, 1)?)

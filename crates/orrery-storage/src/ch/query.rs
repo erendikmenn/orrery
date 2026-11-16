@@ -2,9 +2,12 @@
 //! the changed-runs query, over the merged state (`runs_merged`,
 //! `runs_changed_in`).
 
+use orrery_core::error::ValidationError;
 use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
 use orrery_core::ids::WorkspaceScope;
-use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField};
+use orrery_core::query::{
+    ChangedRunsCursor, ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField,
+};
 use orrery_core::run::RunSummary;
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
@@ -15,9 +18,10 @@ use super::cursor::{IdOrder, RunCursors};
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
 use super::rollup::{rolled_cte, roots_cte};
 use super::sql::{Params, RUN_ID_KEY, SearchScope, Value, compile_filter, search_runs};
+use super::traces::{parent_missing_sql, parented_traces_in_range};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
-use crate::storage::RunLocation;
+use crate::storage::{RunLocation, SettledOrphan};
 
 const CURSORS: RunCursors = RunCursors {
     bytes: "runs2",
@@ -232,7 +236,8 @@ pub(super) const USE_ROLLUPS_SETTINGS: [(&str, &str); 2] = [
 /// The `WITH` clause and the `SELECT` of the runs of `range` (conditions
 /// on `runs` and the merged view alike) with their usage columns replaced
 /// by their rollups. Root runs only: their trace's totals, one
-/// aggregation; else the subtree of every run.
+/// aggregation; else each listed root uses trace totals and the other rows
+/// use their selected run's rollup.
 pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
     let traces =
         format!("(SELECT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} AND {range})");
@@ -248,11 +253,22 @@ pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
         )
     };
     let roots = if roots_only { " AND m.is_root = 1" } else { "" };
+    let usage = USAGE_COLUMNS
+        .split(", ")
+        .map(|column| {
+            let value = if roots_only {
+                format!("r.{column}")
+            } else {
+                // The selected identity can have a parent even when the
+                // identity listed in this range is a root (and vice versa).
+                format!("if(m.is_root = 1, r.trace_{column}, r.{column})")
+            };
+            format!("{value} AS {column}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let select = format!(
-        "SELECT m.* EXCEPT ({USAGE_COLUMNS}), r.prompt_tokens AS prompt_tokens, \
-           r.completion_tokens AS completion_tokens, r.total_tokens AS total_tokens, \
-           r.prompt_cost AS prompt_cost, r.completion_cost AS completion_cost, \
-           r.total_cost AS total_cost \
+        "SELECT m.* EXCEPT ({USAGE_COLUMNS}), {usage} \
          FROM runs_merged(workspace_id = {{ws:UUID}}) AS m {join} \
          WHERE {range}{roots}"
     );
@@ -261,7 +277,11 @@ pub(super) fn rolled_select(range: &str, roots_only: bool) -> (String, String) {
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct KeyRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    project_id: Uuid,
     start_micros: i64,
+    #[serde(with = "clickhouse::serde::uuid")]
+    trace_id: Uuid,
     #[serde(with = "clickhouse::serde::uuid")]
     run_id: Uuid,
 }
@@ -286,7 +306,7 @@ impl ClickHouseStorage {
         let range = range.join(" AND ");
         let (cte, select) = rolled_select(&range, roots_only);
         let sql = format!(
-            "{cte} SELECT toUnixTimestamp64Micro(start_time) AS start_micros, run_id FROM ( \
+            "{cte} SELECT project_id, toUnixTimestamp64Micro(start_time) AS start_micros, trace_id, run_id FROM ( \
                {select}) \
              WHERE {conditions} ORDER BY {order} LIMIT {limit}",
             conditions = conditions.join(" AND "),
@@ -316,23 +336,47 @@ impl ClickHouseStorage {
             .fetch_all::<SummaryRow>()
             .await
             .map_err(|e| classify(&e))?;
-        let mut by_key: std::collections::HashMap<(i64, Uuid), RunSummary> = rows
+        let mut by_key: std::collections::HashMap<(Uuid, i64, Uuid, Uuid), RunSummary> = rows
             .into_iter()
             .map(|row| {
                 let summary = row.into_summary()?;
                 Ok((
-                    (summary.start_time.as_micros(), summary.id.as_uuid()),
+                    (
+                        summary.project_id.as_uuid(),
+                        summary.start_time.as_micros(),
+                        summary.trace_id.as_uuid(),
+                        summary.id.as_uuid(),
+                    ),
                     summary,
                 ))
             })
             .collect::<Result<_, StorageError>>()?;
         let mut items: Vec<RunSummary> = keys
             .iter()
-            .filter_map(|key| by_key.remove(&(key.start_micros, key.run_id)))
+            .filter_map(|key| {
+                by_key.remove(&(key.project_id, key.start_micros, key.trace_id, key.run_id))
+            })
             .collect();
         self.apply_rollups(scope, &mut items.iter_mut().collect::<Vec<_>>())
             .await?;
         Ok(items)
+    }
+
+    /// The condition of a `root_only` listing over `range`: roots, and the
+    /// runs of a settled rootless trace whose parent never arrived
+    /// (ADR 0041).
+    fn roots_condition(&self, params: &mut Params, range: &[String]) -> String {
+        let settle = i64::try_from(self.config.reads.parent_settle.as_micros()).unwrap_or(i64::MAX);
+        let settled = params.time(Timestamp::now().saturating_add_micros(-settle));
+        let missing = parent_missing_sql(
+            &parented_traces_in_range(&range.join(" AND ")),
+            &settled,
+            None,
+        );
+        format!(
+            "(is_root = 1 OR (project_id, start_time, trace_id, run_id) IN \
+               (SELECT project_id, start_time, trace_id, run_id FROM ({missing})))"
+        )
     }
 
     /// A page of runs.
@@ -359,7 +403,7 @@ impl ClickHouseStorage {
             range: query.time_range,
         };
         if query.root_only {
-            conditions.push("is_root = 1".to_owned());
+            conditions.push(self.roots_condition(&mut params, &range));
         }
         if let Some(filter) = &query.filter {
             conditions.push(compile_filter(&mut params, filter, Some(&search_scope))?);
@@ -383,7 +427,9 @@ impl ClickHouseStorage {
                 &conditions,
                 &order,
                 &limit,
-                roots_only(query),
+                // A run listed for its missing parent rolls up its subtree,
+                // which only the per-run rollups hold.
+                roots_only(query) && !query.root_only,
             )
             .await?
         } else {
@@ -393,8 +439,8 @@ impl ClickHouseStorage {
             // primary key.
             let sql = format!(
                 "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-                 WHERE {range} AND (start_time, run_id) IN ( \
-                   SELECT start_time, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                 WHERE {range} AND (project_id, start_time, trace_id, run_id) IN ( \
+                   SELECT project_id, start_time, trace_id, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
                    WHERE {conditions} ORDER BY {order} LIMIT {limit}) \
                  ORDER BY {order}",
                 range = range.join(" AND "),
@@ -415,6 +461,11 @@ impl ClickHouseStorage {
             items
         };
 
+        if query.root_only {
+            for item in &mut items {
+                item.parent_missing = !item.is_root;
+            }
+        }
         let limit = query.limit as usize;
         let next_cursor = if items.len() > limit {
             items.truncate(limit);
@@ -494,6 +545,75 @@ impl ClickHouseStorage {
             .await
             .map_err(|e| classify(&e))?;
         rows.into_iter().map(SummaryRow::into_summary).collect()
+    }
+
+    /// Selected missing-parent summaries and their trace-receive positions,
+    /// filtered, sought and limited together in one query.
+    pub(crate) async fn query_settled_orphans(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<SettledOrphan>, StorageError> {
+        query.validate()?;
+        let until = query
+            .until
+            .ok_or_else(|| ValidationError::new("until", "a settled scan needs an upper bound"))?;
+        let mut params = Params::default();
+        let projects = params.projects(&query.project_ids);
+        let since = params.time(query.since);
+        let until = params.time(until);
+        let traces = format!(
+            "(SELECT DISTINCT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} \
+               AND last_received_at > {since} AND last_received_at <= {until})"
+        );
+        let missing = parent_missing_sql(&traces, &until, Some(&since));
+        let mut conditions = vec![
+            format!("project_id IN {projects}"),
+            format!("trace_latest_received > {since}"),
+        ];
+        if let Some(filter) = &query.filter {
+            conditions.push(compile_filter(&mut params, filter, None)?);
+        }
+        if let Some(after) = query.after {
+            let received = params.time(after.last_received_at);
+            let start = params.time(after.start_time);
+            let run = params.bind("UUID", Value::Text(after.run_id.to_string()));
+            conditions.push(format!(
+                "(trace_latest_received, start_time, {RUN_ID_KEY}) > \
+                   ({received}, {start}, UUIDToNum({run}))"
+            ));
+        }
+        let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit)));
+        let sql = format!(
+            "WITH missing AS ({missing}) \
+             SELECT {SUMMARY_COLUMNS}, trace_latest_received FROM ( \
+               SELECT r.*, m.trace_latest_received \
+               FROM runs_merged(workspace_id = {{ws:UUID}}) AS r \
+               INNER JOIN missing AS m USING (project_id, start_time, trace_id, run_id)) \
+             WHERE {} ORDER BY trace_latest_received, start_time, {RUN_ID_KEY}, \
+               UUIDToNum(project_id), UUIDToNum(trace_id) LIMIT {limit}",
+            conditions.join(" AND "),
+        );
+        let rows = params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .fetch_all::<(SummaryRow, i64)>()
+            .await
+            .map_err(|e| classify(&e))?;
+        rows.into_iter()
+            .map(|(row, trace_latest)| {
+                let mut run = row.into_summary()?;
+                run.parent_missing = true;
+                Ok(SettledOrphan {
+                    position: ChangedRunsCursor {
+                        last_received_at: Timestamp::from_micros(trace_latest),
+                        start_time: run.start_time,
+                        run_id: run.id,
+                    },
+                    run,
+                })
+            })
+            .collect()
     }
 }
 

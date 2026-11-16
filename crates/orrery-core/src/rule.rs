@@ -172,7 +172,9 @@ pub fn scan_filter(filter: Option<&RunFilter>) -> RunFilter {
 }
 
 /// A scan position over runs in receive order (`last_received_at`, then
-/// start time and id): every run up to it was scanned. Without `last`,
+/// start time and id). Settled missing-parent runs use the whole trace's
+/// latest selected receive time as their scan time. Every logical run up
+/// to the shared root/orphan position was scanned. Without `last`,
 /// every run received at or before `received_at`; with it, those received
 /// before and those received at `received_at` up to `last` (start time,
 /// run id) in that order.
