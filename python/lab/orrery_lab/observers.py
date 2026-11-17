@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import subprocess
@@ -18,15 +19,70 @@ from orrery_e2e import api
 from .audit_usage import audit
 
 SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY")
-SERVER_ERROR = re.compile(r'^http_requests_total\{.*status="5\d\d"')
+SERVER_ERROR = re.compile(r'^orrery_http_requests_total\{.*status="5\d\d"')
 # Counters that stay at zero in a healthy block; any rise is an alarm.
 ALARM_COUNTERS = {
     "http_5xx": SERVER_ERROR,
-    "ingest_failed": re.compile(r'^ingest_requests_total\{.*result="(?!ok")'),
-    "ingest_rejected": re.compile(r"^ingest_rejected_operations_total\b"),
-    "memory_budget_rejections": re.compile(r"^memory_budget_rejections_total\b"),
-    "writer_insert_retries": re.compile(r"^writer_insert_retries_total\b"),
+    "ingest_failed": re.compile(r'^orrery_ingest_requests_total\{.*result="(?!ok")'),
+    "ingest_rejected": re.compile(r"^orrery_ingest_rejected_operations_total(?:\{|$)"),
+    "memory_budget_rejections": re.compile(r"^orrery_memory_budget_rejections_total(?:\{|$)"),
+    "writer_insert_retries": re.compile(r"^orrery_writer_insert_retries_total(?:\{|$)"),
 }
+METRIC_TYPES = {
+    "orrery_http_requests": "counter",
+    "orrery_ingest_requests": "counter",
+    "orrery_ingest_rejected_operations": "counter",
+    "orrery_memory_budget_rejections": "counter",
+    "orrery_memory_budget_reserved_bytes": "gauge",
+    "orrery_writer_insert_retries": "counter",
+}
+# Labelled rejection families are absent until their first event. These four
+# anchors are present after the lab's controls have generated real traffic.
+REQUIRED_FAMILIES = {
+    "orrery_http_requests",
+    "orrery_ingest_requests",
+    "orrery_memory_budget_reserved_bytes",
+    "orrery_writer_insert_retries",
+}
+RESERVED = "orrery_memory_budget_reserved_bytes"
+LABEL_PAIR = re.compile(r'[A-Za-z_][A-Za-z0-9_]*="(?:[^"\\\n]|\\["\\n])*"')
+SAMPLE_KEY = re.compile(
+    r"[A-Za-z_:][A-Za-z0-9_:]*(?:\{(?:"
+    + LABEL_PAIR.pattern
+    + r"(?:,"
+    + LABEL_PAIR.pattern
+    + r")*)?\})?"
+)
+METRIC_LABELS = {
+    "orrery_http_requests_total": {"method", "route", "status"},
+    "orrery_ingest_requests_total": {"protocol", "result"},
+    "orrery_ingest_rejected_operations_total": {"reason"},
+    "orrery_memory_budget_rejections_total": {"budget"},
+    RESERVED: {"budget"},
+    "orrery_writer_insert_retries_total": set(),
+}
+
+
+def metric_identity(key: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Validate the pinned exporter's key syntax and monitored label schema."""
+    if not SAMPLE_KEY.fullmatch(key):
+        raise ValueError("lab metrics have a malformed sample key")
+    metric, _, encoded = key.partition("{")
+    labels = {}
+    for pair in LABEL_PAIR.finditer(encoded[:-1]):
+        label, _, value = pair.group().partition("=")
+        if label in labels:
+            raise ValueError("lab metrics have duplicate labels")
+        labels[label] = value
+    required = METRIC_LABELS.get(metric)
+    if required is not None:
+        if set(labels) != required or any(value == '""' for value in labels.values()):
+            raise ValueError("lab metrics have incompatible labels")
+        if metric == "orrery_http_requests_total" and not re.fullmatch(
+            r'"[1-9][0-9]{2}"', labels["status"]
+        ):
+            raise ValueError("lab metrics have an incompatible HTTP status")
+    return metric, tuple(sorted(labels.items()))
 
 
 def parse_metrics(text: str) -> dict[str, float]:
@@ -40,6 +96,52 @@ def parse_metrics(text: str) -> dict[str, float]:
             samples[name] = float(value)
         except ValueError:
             continue
+    return samples
+
+
+def checked_metrics(text: str) -> dict[str, float]:
+    """Reject absent, truncated or incompatible telemetry before treating it as zero."""
+    if not text.rstrip().endswith("# EOF"):
+        raise ValueError("lab metrics are incomplete")
+    declared = {}
+    seen: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
+    samples: dict[str, float] = {}
+    for line in text.splitlines():
+        if line.startswith("# TYPE "):
+            fields = line.split()
+            if len(fields) != 4 or fields[2] in declared:
+                raise ValueError("lab metrics have an invalid family declaration")
+            declared[fields[2]] = fields[3]
+        elif line and not line.startswith("#"):
+            name, _, value = line.rpartition(" ")
+            identity = metric_identity(name)
+            try:
+                number = float(value)
+            except ValueError:
+                raise ValueError("lab metrics have a malformed sample") from None
+            if identity in seen:
+                raise ValueError("lab metrics have duplicate samples")
+            seen.add(identity)
+            samples[name] = number
+    if not REQUIRED_FAMILIES.issubset(declared):
+        raise ValueError("lab metrics are missing required families")
+    for family in ("orrery_http_requests_total", "orrery_ingest_requests_total"):
+        if not any(value > 0 for key, value in samples.items() if key.startswith(family + "{")):
+            raise ValueError("lab metrics are missing the controls' observed traffic")
+    for family, kind in METRIC_TYPES.items():
+        sample_name = family + "_total" if kind == "counter" else family
+        values = [v for key, v in samples.items() if key.partition("{")[0] == sample_name]
+        if family in declared or values:
+            if declared.get(family) != kind:
+                raise ValueError("lab metrics have an incompatible family type")
+            if not values:
+                raise ValueError("lab metrics are missing declared family samples")
+            if any(not math.isfinite(v) or v < 0 or not v.is_integer() for v in values):
+                raise ValueError("lab metrics have an invalid counter or byte gauge")
+    if "orrery_writer_insert_retries_total" not in samples or any(
+        f'{RESERVED}{{budget="{budget}"}}' not in samples for budget in ("ingest", "read")
+    ):
+        raise ValueError("lab metrics are missing required zero-valued samples")
     return samples
 
 
@@ -73,25 +175,42 @@ class Drift:
 
     def read(self) -> dict[str, float]:
         with urllib.request.urlopen(self.endpoint + "/metrics", timeout=5) as response:
-            return parse_metrics(response.read().decode())
+            return checked_metrics(response.read().decode())
 
     def sample(self) -> list[str]:
         samples = self.read()
         row: dict[str, Any] = {
             "counters": counters(samples),
+            "traffic_counters": {
+                key: value
+                for key, value in samples.items()
+                if key.startswith(("orrery_http_requests_total{", "orrery_ingest_requests_total{"))
+            },
             "rss_kib": rss_kib(self.pid) if self.pid else None,
             "budget_reserved": sum(
-                value for key, value in samples.items() if key.startswith("memory_budget_reserved")
+                value for key, value in samples.items() if key.startswith(RESERVED + "{")
             ),
             "server_errors": server_errors(samples),
         }
         previous = self.samples[-1]["counters"] if self.samples else {}
+        previous_traffic = self.samples[-1]["traffic_counters"] if self.samples else {}
         self.samples.append(row)
-        return [
+        alarms = [
             f"{name} rose to {value:g}"
             for name, value in row["counters"].items()
             if value > previous.get(name, 0)
         ]
+        alarms.extend(
+            f"{name} decreased to {value:g}"
+            for name, value in row["counters"].items()
+            if value < previous.get(name, 0)
+        )
+        if any(
+            row["traffic_counters"].get(name, -1) < value
+            for name, value in previous_traffic.items()
+        ):
+            alarms.append("HTTP/ingest counter series decreased or disappeared")
+        return alarms
 
     def report(self) -> dict[str, Any]:
         memory = [row["rss_kib"] for row in self.samples if row["rss_kib"] is not None]

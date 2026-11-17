@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,949** runner-discovered cases in
-the root test suites: 1,689 Rust, 5,225 pytest (including 2,563 in
+[existing-tests/](existing-tests/) records **9,022** runner-discovered cases in
+the root test suites: 1,689 Rust, 5,298 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1925 UI tests. The
-body review maps 3,912 tests and retains 5,037 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 5,110 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -630,3 +630,17 @@ One new unmapped real-store regression verifies aggregate decoded-memory account
 One unmapped real-ClickHouse regression verifies the effective thread setting of a heavy read queued across sizing publication. Existing test bodies and assertion mappings are unchanged.
 
 Two unmapped real-ClickHouse regressions check root-only usage filtering and token/cost pagination against returned values when listed and selected identities have different parents. Missing-parent subtree controls and all old test bodies/assertion mappings remain unchanged.
+
+The lab metric contract correction adds twenty-nine unmapped Python cases:
+twenty-eight unit controls and one real-server case. They cover the exporter
+namespace and byte-unit gauges, missing/truncated/incompatible telemetry, counter
+resets and an actual rejected-ingest positive control. Existing assertion mappings
+remain unchanged; discovery is not campaign acceptance evidence.
+
+Two additional unmapped lab metric controls reject declared lazy alarm families with no samples; wholly absent lazy families remain valid.
+
+Five further unmapped lab controls cover individual healthy HTTP/ingest counter decreases and disappearance despite growth in other series, plus normal increases without alarms. The existing alarm-rise fixture retains its cumulative healthy series; its assertions and mappings are unchanged.
+
+Eight additional unmapped lab metric controls reject duplicate sample keys before dictionary insertion, including positive or invalid values hidden by a later zero.
+
+Twenty-nine further unmapped lab controls bind validation and alarm aggregation to complete metric identities: key syntax, producer label sets, canonical duplicate detection, harmless prefix lookalikes and valid escaped label values. Existing mappings remain unchanged.
