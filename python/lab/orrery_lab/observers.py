@@ -24,9 +24,9 @@ SERVER_ERROR = re.compile(r'^orrery_http_requests_total\{.*status="5\d\d"')
 ALARM_COUNTERS = {
     "http_5xx": SERVER_ERROR,
     "ingest_failed": re.compile(r'^orrery_ingest_requests_total\{.*result="(?!ok")'),
-    "ingest_rejected": re.compile(r"^orrery_ingest_rejected_operations_total\b"),
-    "memory_budget_rejections": re.compile(r"^orrery_memory_budget_rejections_total\b"),
-    "writer_insert_retries": re.compile(r"^orrery_writer_insert_retries_total\b"),
+    "ingest_rejected": re.compile(r"^orrery_ingest_rejected_operations_total(?:\{|$)"),
+    "memory_budget_rejections": re.compile(r"^orrery_memory_budget_rejections_total(?:\{|$)"),
+    "writer_insert_retries": re.compile(r"^orrery_writer_insert_retries_total(?:\{|$)"),
 }
 METRIC_TYPES = {
     "orrery_http_requests": "counter",
@@ -45,6 +45,44 @@ REQUIRED_FAMILIES = {
     "orrery_writer_insert_retries",
 }
 RESERVED = "orrery_memory_budget_reserved_bytes"
+LABEL_PAIR = re.compile(r'[A-Za-z_][A-Za-z0-9_]*="(?:[^"\\\n]|\\["\\n])*"')
+SAMPLE_KEY = re.compile(
+    r"[A-Za-z_:][A-Za-z0-9_:]*(?:\{(?:"
+    + LABEL_PAIR.pattern
+    + r"(?:,"
+    + LABEL_PAIR.pattern
+    + r")*)?\})?"
+)
+METRIC_LABELS = {
+    "orrery_http_requests_total": {"method", "route", "status"},
+    "orrery_ingest_requests_total": {"protocol", "result"},
+    "orrery_ingest_rejected_operations_total": {"reason"},
+    "orrery_memory_budget_rejections_total": {"budget"},
+    RESERVED: {"budget"},
+    "orrery_writer_insert_retries_total": set(),
+}
+
+
+def metric_identity(key: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Validate the pinned exporter's key syntax and monitored label schema."""
+    if not SAMPLE_KEY.fullmatch(key):
+        raise ValueError("lab metrics have a malformed sample key")
+    metric, _, encoded = key.partition("{")
+    labels = {}
+    for pair in LABEL_PAIR.finditer(encoded[:-1]):
+        label, _, value = pair.group().partition("=")
+        if label in labels:
+            raise ValueError("lab metrics have duplicate labels")
+        labels[label] = value
+    required = METRIC_LABELS.get(metric)
+    if required is not None:
+        if set(labels) != required or any(value == '""' for value in labels.values()):
+            raise ValueError("lab metrics have incompatible labels")
+        if metric == "orrery_http_requests_total" and not re.fullmatch(
+            r'"[1-9][0-9]{2}"', labels["status"]
+        ):
+            raise ValueError("lab metrics have an incompatible HTTP status")
+    return metric, tuple(sorted(labels.items()))
 
 
 def parse_metrics(text: str) -> dict[str, float]:
@@ -66,7 +104,8 @@ def checked_metrics(text: str) -> dict[str, float]:
     if not text.rstrip().endswith("# EOF"):
         raise ValueError("lab metrics are incomplete")
     declared = {}
-    seen: set[str] = set()
+    seen: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
+    samples: dict[str, float] = {}
     for line in text.splitlines():
         if line.startswith("# TYPE "):
             fields = line.split()
@@ -75,18 +114,17 @@ def checked_metrics(text: str) -> dict[str, float]:
             declared[fields[2]] = fields[3]
         elif line and not line.startswith("#"):
             name, _, value = line.rpartition(" ")
+            identity = metric_identity(name)
             try:
-                float(value)
+                number = float(value)
             except ValueError:
                 raise ValueError("lab metrics have a malformed sample") from None
-            if not name:
-                raise ValueError("lab metrics have a malformed sample")
-            if name in seen:
+            if identity in seen:
                 raise ValueError("lab metrics have duplicate samples")
-            seen.add(name)
+            seen.add(identity)
+            samples[name] = number
     if not REQUIRED_FAMILIES.issubset(declared):
         raise ValueError("lab metrics are missing required families")
-    samples = parse_metrics(text)
     for family in ("orrery_http_requests_total", "orrery_ingest_requests_total"):
         if not any(value > 0 for key, value in samples.items() if key.startswith(family + "{")):
             raise ValueError("lab metrics are missing the controls' observed traffic")

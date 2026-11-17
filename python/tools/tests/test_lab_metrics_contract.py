@@ -240,3 +240,148 @@ def test_duplicate_samples_cannot_overwrite_an_alarm_or_invalid_value(
     page = HEALTHY.replace(f"{series} 0", f"{series} {earlier}\n{series} 0")
     with pytest.raises(ValueError, match="duplicate samples"):
         drift_with(monkeypatch, page).sample()
+
+
+ALARM_FAMILIES = {
+    "orrery_writer_insert_retries_total": ("writer_insert_retries", ""),
+    "orrery_ingest_rejected_operations_total": ("ingest_rejected", '{reason="schema"}'),
+    "orrery_memory_budget_rejections_total": ("memory_budget_rejections", '{budget="ingest"}'),
+}
+
+
+def alarm_page(family: str) -> str:
+    if family == "orrery_writer_insert_retries_total":
+        return HEALTHY.replace(family + " 0", family + " 1")
+    labels = ALARM_FAMILIES[family][1]
+    return HEALTHY.replace(
+        "# EOF", f"# TYPE {family.removesuffix('_total')} counter\n{family}{labels} 1\n# EOF"
+    )
+
+
+@pytest.mark.parametrize("family", ALARM_FAMILIES)
+@pytest.mark.parametrize("suffix", [" ", "\t", " unexpected"])
+def test_metric_identity_malformed_keys_cannot_poison_alarm_totals(
+    family: str,
+    suffix: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = alarm_page(family).replace("# EOF", f"{family}{suffix} NaN\n# EOF")
+    with pytest.raises(ValueError, match="malformed sample key"):
+        drift_with(monkeypatch, page).sample()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "{broken}",
+        "{reason=oops}",
+        '{reason="unterminated}',
+        r'{reason="bad\q"}',
+        '{reason="ok"}tail',
+    ],
+)
+def test_metric_identity_rejects_malformed_labels_and_outside_tokens(
+    suffix: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = HEALTHY.replace("# EOF", f"orrery_writer_insert_retries_total{suffix} 0\n# EOF")
+    with pytest.raises(ValueError, match="malformed sample key"):
+        drift_with(monkeypatch, page).sample()
+
+
+@pytest.mark.parametrize("family", ALARM_FAMILIES)
+def test_metric_identity_prefix_lookalikes_do_not_poison_real_alarms(
+    family: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = alarm_page(family).replace("# EOF", f"{family}:unrelated NaN\n# EOF")
+    drift = drift_with(monkeypatch, page)
+    assert drift.sample() == [f"{ALARM_FAMILIES[family][0]} rose to 1"]
+
+
+def test_metric_identity_keeps_escaped_label_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = r'lab_escape_probe{label="comma, quote\" slash\\ line\n brace{} space"}'
+    page = HEALTHY.replace("# EOF", key + " 0\n# EOF")
+    assert drift_with(monkeypatch, page).sample() == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            'orrery_http_requests_total{method="GET",route="/readyz",status="200"} 9',
+            'orrery_http_requests_total{method="GET",route="/readyz"} 9',
+        ),
+        (
+            'orrery_http_requests_total{method="GET",route="/readyz",status="200"} 9',
+            'orrery_http_requests_total{method="GET",route="/readyz",'
+            'status="200",otherstatus="500"} 9',
+        ),
+        (
+            'orrery_ingest_requests_total{protocol="otlp-http-json",result="ok"} 4',
+            'orrery_ingest_requests_total{protocol="otlp-http-json"} 4',
+        ),
+        (
+            'orrery_ingest_requests_total{protocol="otlp-http-json",result="ok"} 4',
+            'orrery_ingest_requests_total{protocol="otlp-http-json",'
+            'result="ok",otherresult="decode"} 4',
+        ),
+        (
+            "orrery_writer_insert_retries_total 0",
+            "orrery_writer_insert_retries_total 0\n"
+            'orrery_writer_insert_retries_total{reason="bad"} 0',
+        ),
+        (
+            'orrery_memory_budget_reserved_bytes{budget="ingest"} 0',
+            'orrery_memory_budget_reserved_bytes{budget="ingest"} 0\n'
+            "orrery_memory_budget_reserved_bytes{} 0",
+        ),
+    ],
+)
+def test_metric_identity_requires_the_producer_label_schema(
+    old: str,
+    new: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="incompatible labels"):
+        drift_with(monkeypatch, HEALTHY.replace(old, new)).sample()
+
+
+def test_metric_identity_rejects_duplicate_label_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = HEALTHY.replace(
+        "# EOF",
+        'orrery_http_requests_total{method="GET",route="/info",status="200",status="500"} 0\n# EOF',
+    )
+    with pytest.raises(ValueError, match="duplicate labels"):
+        drift_with(monkeypatch, page).sample()
+
+
+def test_metric_identity_detects_duplicate_series_with_reordered_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = HEALTHY.replace(
+        "# EOF", 'orrery_http_requests_total{status="200",route="/readyz",method="GET"} 0\n# EOF'
+    )
+    with pytest.raises(ValueError, match="duplicate samples"):
+        drift_with(monkeypatch, page).sample()
+
+
+def test_metric_identity_requires_a_numeric_http_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="incompatible HTTP status"):
+        drift_with(monkeypatch, HEALTHY.replace('status="200"', 'status="500broken"')).sample()
+
+
+@pytest.mark.parametrize("label", ['method="GET"', 'result="ok"'])
+def test_metric_identity_rejects_empty_required_labels(
+    label: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = label.partition("=")[0]
+    with pytest.raises(ValueError, match="incompatible labels"):
+        drift_with(monkeypatch, HEALTHY.replace(label, name + '=""')).sample()
