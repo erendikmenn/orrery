@@ -92,6 +92,18 @@ def test_healthy_lazy_rejection_families_need_no_zero_series(
 
 
 @pytest.mark.parametrize(
+    "family", ["orrery_ingest_rejected_operations", "orrery_memory_budget_rejections"]
+)
+def test_declared_lazy_alarm_family_requires_an_observed_sample(
+    family: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = HEALTHY.replace("# EOF", f"# TYPE {family} counter\n# EOF")
+    with pytest.raises(ValueError, match="missing declared family samples"):
+        drift_with(monkeypatch, page).sample()
+
+
+@pytest.mark.parametrize(
     "line",
     [
         "# TYPE orrery_http_requests counter",

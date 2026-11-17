@@ -83,17 +83,19 @@ def checked_metrics(text: str) -> dict[str, float]:
     if not REQUIRED_FAMILIES.issubset(declared):
         raise ValueError("lab metrics are missing required families")
     samples = parse_metrics(text)
+    for family in ("orrery_http_requests_total", "orrery_ingest_requests_total"):
+        if not any(value > 0 for key, value in samples.items() if key.startswith(family + "{")):
+            raise ValueError("lab metrics are missing the controls' observed traffic")
     for family, kind in METRIC_TYPES.items():
         sample_name = family + "_total" if kind == "counter" else family
         values = [v for key, v in samples.items() if key.partition("{")[0] == sample_name]
         if family in declared or values:
             if declared.get(family) != kind:
                 raise ValueError("lab metrics have an incompatible family type")
+            if not values:
+                raise ValueError("lab metrics are missing declared family samples")
             if any(not math.isfinite(v) or v < 0 or not v.is_integer() for v in values):
                 raise ValueError("lab metrics have an invalid counter or byte gauge")
-    for family in ("orrery_http_requests_total", "orrery_ingest_requests_total"):
-        if not any(value > 0 for key, value in samples.items() if key.startswith(family + "{")):
-            raise ValueError("lab metrics are missing the controls' observed traffic")
     if "orrery_writer_insert_retries_total" not in samples or any(
         f'{RESERVED}{{budget="{budget}"}}' not in samples for budget in ("ingest", "read")
     ):
