@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,949** runner-discovered cases in
-the root test suites: 1,689 Rust, 5,225 pytest (including 2,563 in
+[existing-tests/](existing-tests/) records **8,978** runner-discovered cases in
+the root test suites: 1,689 Rust, 5,254 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1925 UI tests. The
-body review maps 3,912 tests and retains 5,037 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 5,066 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -630,3 +630,9 @@ One new unmapped real-store regression verifies aggregate decoded-memory account
 One unmapped real-ClickHouse regression verifies the effective thread setting of a heavy read queued across sizing publication. Existing test bodies and assertion mappings are unchanged.
 
 Two unmapped real-ClickHouse regressions check root-only usage filtering and token/cost pagination against returned values when listed and selected identities have different parents. Missing-parent subtree controls and all old test bodies/assertion mappings remain unchanged.
+
+The lab metric contract correction adds twenty-nine unmapped Python cases:
+twenty-eight unit controls and one real-server case. They cover the exporter
+namespace and byte-unit gauges, missing/truncated/incompatible telemetry, counter
+resets and an actual rejected-ingest positive control. Existing assertion mappings
+remain unchanged; discovery is not campaign acceptance evidence.

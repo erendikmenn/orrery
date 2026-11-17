@@ -115,6 +115,13 @@ exact queue completion counts. Final settlement requires one successful online
 job and exactly one positive feedback item per control run. These checks are
 separate from the app producer/API reconciliation.
 
+The metric observer reads the exporter's `orrery_` namespace and byte-unit
+reservation gauges. It requires the traffic and reservation families produced
+by the controls, so an empty, truncated or incompatible response stops the block
+instead of reporting zero. Labelled rejection families may be absent until their
+first event; counter resets are alarms too. The real-server contract is checked
+by `python/e2e/tests/test_lab_metrics.py`, without a model call.
+
 Three more observers look at the block as a whole. After every cycle the drift
 observer reads `/metrics` and the server's RSS; a rise in 5xx responses, failed
 ingest requests, rejected operations, memory budget rejections or writer

@@ -18,14 +18,14 @@ observers = importlib.import_module("orrery_lab.observers")
 runner = importlib.import_module("orrery_lab.runner")
 
 CANARY = "lab-canary-not-a-real-key/0+1"
-METRICS = """# TYPE http_requests counter
-http_requests_total{method="GET",route="/readyz",status="200"} 9
-http_requests_total{method="GET",route="/api/v1/runs/{run_id}",status="500"} 2
-http_requests_total{method="POST",route="/runs",status="503"} 1
-ingest_requests_total{protocol="otlp-http",result="ok"} 4
-ingest_requests_total{protocol="otlp-http",result="decode"} 3
-ingest_rejected_operations_total{reason="schema"} 5
-memory_budget_reserved{budget="ingest"} 7
+METRICS = """# TYPE orrery_http_requests counter
+orrery_http_requests_total{method="GET",route="/readyz",status="200"} 9
+orrery_http_requests_total{method="GET",route="/api/v1/runs/{run_id}",status="500"} 2
+orrery_http_requests_total{method="POST",route="/runs",status="503"} 1
+orrery_ingest_requests_total{protocol="otlp-http",result="ok"} 4
+orrery_ingest_requests_total{protocol="otlp-http",result="decode"} 3
+orrery_ingest_rejected_operations_total{reason="schema"} 5
+orrery_memory_budget_reserved_bytes{budget="ingest"} 7
 not a number
 # EOF
 """
@@ -33,7 +33,7 @@ not a number
 
 def test_metrics_keep_labelled_samples_and_skip_comments() -> None:
     samples = observers.parse_metrics(METRICS)
-    assert samples['ingest_requests_total{protocol="otlp-http",result="ok"}'] == 4
+    assert samples['orrery_ingest_requests_total{protocol="otlp-http",result="ok"}'] == 4
     assert not any(name.startswith("#") for name in samples)
     assert "not a" not in samples
 
@@ -55,8 +55,8 @@ def drift_with(pages: list[str]) -> Any:
 
 
 def test_drift_alarms_only_when_a_counter_rises() -> None:
-    quiet = 'http_requests_total{method="GET",route="/a",status="200"} 1\n'
-    failed = 'http_requests_total{method="GET",route="/a",status="500"} 1\n'
+    quiet = 'orrery_http_requests_total{method="GET",route="/a",status="200"} 1\n'
+    failed = 'orrery_http_requests_total{method="GET",route="/a",status="500"} 1\n'
     drift = drift_with([quiet, quiet, failed, failed])
     assert drift.sample() == []
     assert drift.sample() == []
