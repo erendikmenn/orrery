@@ -225,3 +225,18 @@ def test_healthy_traffic_increases_and_new_series_are_not_alarms(
     drift = drift_with(monkeypatch, HEALTHY, changed)
     assert drift.sample() == []
     assert drift.sample() == []
+
+
+@pytest.mark.parametrize("earlier", ["0", "1", "NaN", "-1"])
+@pytest.mark.parametrize(
+    "series",
+    ["orrery_writer_insert_retries_total", 'orrery_memory_budget_reserved_bytes{budget="ingest"}'],
+)
+def test_duplicate_samples_cannot_overwrite_an_alarm_or_invalid_value(
+    earlier: str,
+    series: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = HEALTHY.replace(f"{series} 0", f"{series} {earlier}\n{series} 0")
+    with pytest.raises(ValueError, match="duplicate samples"):
+        drift_with(monkeypatch, page).sample()

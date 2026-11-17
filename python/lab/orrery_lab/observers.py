@@ -66,6 +66,7 @@ def checked_metrics(text: str) -> dict[str, float]:
     if not text.rstrip().endswith("# EOF"):
         raise ValueError("lab metrics are incomplete")
     declared = {}
+    seen: set[str] = set()
     for line in text.splitlines():
         if line.startswith("# TYPE "):
             fields = line.split()
@@ -80,6 +81,9 @@ def checked_metrics(text: str) -> dict[str, float]:
                 raise ValueError("lab metrics have a malformed sample") from None
             if not name:
                 raise ValueError("lab metrics have a malformed sample")
+            if name in seen:
+                raise ValueError("lab metrics have duplicate samples")
+            seen.add(name)
     if not REQUIRED_FAMILIES.issubset(declared):
         raise ValueError("lab metrics are missing required families")
     samples = parse_metrics(text)
