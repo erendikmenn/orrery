@@ -189,10 +189,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **8,980** runner-discovered cases in
-the root test suites: 1,689 Rust, 5,256 pytest (including 2,563 in
+[existing-tests/](existing-tests/) records **8,985** runner-discovered cases in
+the root test suites: 1,689 Rust, 5,261 pytest (including 2,563 in
 `python/security` and 877 in `python/reality`), 110 Node e2e and 1925 UI tests. The
-body review maps 3,912 tests and retains 5,068 with empty mappings. The UI's browser
+body review maps 3,912 tests and retains 5,073 with empty mappings. The UI's browser
 tests add 90 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. Two cases (a connection limit and the open-file limit) are compiled on
 Linux only; their records say so, so discovery matches on Linux and on macOS.
@@ -638,3 +638,5 @@ resets and an actual rejected-ingest positive control. Existing assertion mappin
 remain unchanged; discovery is not campaign acceptance evidence.
 
 Two additional unmapped lab metric controls reject declared lazy alarm families with no samples; wholly absent lazy families remain valid.
+
+Five further unmapped lab controls cover individual healthy HTTP/ingest counter decreases and disappearance despite growth in other series, plus normal increases without alarms. The existing alarm-rise fixture retains its cumulative healthy series; its assertions and mappings are unchanged.

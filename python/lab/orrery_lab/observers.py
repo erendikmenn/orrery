@@ -139,6 +139,11 @@ class Drift:
         samples = self.read()
         row: dict[str, Any] = {
             "counters": counters(samples),
+            "traffic_counters": {
+                key: value
+                for key, value in samples.items()
+                if key.startswith(("orrery_http_requests_total{", "orrery_ingest_requests_total{"))
+            },
             "rss_kib": rss_kib(self.pid) if self.pid else None,
             "budget_reserved": sum(
                 value for key, value in samples.items() if key.startswith(RESERVED + "{")
@@ -146,6 +151,7 @@ class Drift:
             "server_errors": server_errors(samples),
         }
         previous = self.samples[-1]["counters"] if self.samples else {}
+        previous_traffic = self.samples[-1]["traffic_counters"] if self.samples else {}
         self.samples.append(row)
         alarms = [
             f"{name} rose to {value:g}"
@@ -157,6 +163,11 @@ class Drift:
             for name, value in row["counters"].items()
             if value < previous.get(name, 0)
         )
+        if any(
+            row["traffic_counters"].get(name, -1) < value
+            for name, value in previous_traffic.items()
+        ):
+            alarms.append("HTTP/ingest counter series decreased or disappeared")
         return alarms
 
     def report(self) -> dict[str, Any]:

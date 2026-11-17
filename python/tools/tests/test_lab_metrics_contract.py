@@ -176,3 +176,52 @@ def test_malformed_or_incompatible_metrics_fail_closed(
 ) -> None:
     with pytest.raises(ValueError, match="metrics"):
         drift_with(monkeypatch, page).sample()
+
+
+HEALTHY_TRAFFIC = [
+    ('orrery_http_requests_total{method="GET",route="/readyz",status="200"}', 9),
+    ('orrery_ingest_requests_total{protocol="otlp-http-json",result="ok"}', 4),
+]
+
+
+def with_new_traffic(page: str) -> str:
+    return page.replace(
+        "# EOF",
+        'orrery_http_requests_total{method="GET",route="/info",status="200"} 100\n'
+        'orrery_ingest_requests_total{protocol="langsmith-batch",result="ok"} 100\n# EOF',
+    )
+
+
+@pytest.mark.parametrize(("series", "before"), HEALTHY_TRAFFIC)
+def test_healthy_traffic_reset_cannot_hide_behind_other_series_increases(
+    series: str,
+    before: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    changed = with_new_traffic(HEALTHY.replace(f"{series} {before}", f"{series} 1"))
+    drift = drift_with(monkeypatch, HEALTHY, changed)
+    assert drift.sample() == []
+    assert drift.sample() == ["HTTP/ingest counter series decreased or disappeared"]
+
+
+@pytest.mark.parametrize(("series", "before"), HEALTHY_TRAFFIC)
+def test_healthy_traffic_disappearance_cannot_hide_behind_new_series(
+    series: str,
+    before: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    changed = with_new_traffic(HEALTHY.replace(f"{series} {before}\n", ""))
+    drift = drift_with(monkeypatch, HEALTHY, changed)
+    assert drift.sample() == []
+    assert drift.sample() == ["HTTP/ingest counter series decreased or disappeared"]
+
+
+def test_healthy_traffic_increases_and_new_series_are_not_alarms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    changed = with_new_traffic(HEALTHY)
+    for series, before in HEALTHY_TRAFFIC:
+        changed = changed.replace(f"{series} {before}", f"{series} {before + 3}")
+    drift = drift_with(monkeypatch, HEALTHY, changed)
+    assert drift.sample() == []
+    assert drift.sample() == []

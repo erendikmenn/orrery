@@ -56,7 +56,7 @@ def drift_with(pages: list[str]) -> Any:
 
 def test_drift_alarms_only_when_a_counter_rises() -> None:
     quiet = 'orrery_http_requests_total{method="GET",route="/a",status="200"} 1\n'
-    failed = 'orrery_http_requests_total{method="GET",route="/a",status="500"} 1\n'
+    failed = quiet + 'orrery_http_requests_total{method="GET",route="/a",status="500"} 1\n'
     drift = drift_with([quiet, quiet, failed, failed])
     assert drift.sample() == []
     assert drift.sample() == []
