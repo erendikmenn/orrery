@@ -157,6 +157,9 @@ def read(client: langsmith.Client, replay_id: str) -> Recording:
             "it ends in /langsmith. Set it as the agent that made the trace had it."
         )
     headers = {"x-api-key": client.api_key} if client.api_key else {}
+    if workspace := client.workspace_id:
+        # Each of orrery's two APIs has its own name for it.
+        headers |= {"x-workspace-id": workspace, "x-tenant-id": workspace}
     try:
         with httpx.Client(headers=headers, timeout=60) as http:
             answer = http.get(f"{base}/api/v1/replays/{quote(replay_id, safe='')}")

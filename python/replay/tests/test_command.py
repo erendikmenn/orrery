@@ -198,7 +198,9 @@ def test_the_replay_and_every_page_of_its_trace_are_read(
     seen = []
 
     def answer(request: httpx.Request) -> httpx.Response:
-        seen.append((request.method, request.url.path, request.headers.get("x-api-key")))
+        headers = request.headers
+        assert headers["x-workspace-id"] == headers["x-tenant-id"] == workspace
+        seen.append((request.method, request.url.path, headers.get("x-api-key")))
         if request.method == "GET":
             return httpx.Response(200, json=replay)
         body = json.loads(request.content)
@@ -209,7 +211,10 @@ def test_the_replay_and_every_page_of_its_trace_are_read(
         return httpx.Response(200, json={"runs": runs[1:], "cursors": {"next": None}})
 
     served(monkeypatch, answer)
-    client = langsmith.Client(api_url="http://orrery.test/langsmith", api_key="key", info={})
+    workspace = "00000000-0000-4000-8000-000000000001"
+    client = langsmith.Client(
+        api_url="http://orrery.test/langsmith", api_key="key", workspace_id=workspace, info={}
+    )
     recording = _record.read(client, "replay-1")
     assert [step.name for step in recording.steps] == ["agent", "look"]
     assert recording.outputs == {"output": "there"}
