@@ -653,8 +653,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 540, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 541, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 575, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 576, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]

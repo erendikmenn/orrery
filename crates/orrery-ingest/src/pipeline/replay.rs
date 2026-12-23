@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
@@ -116,6 +117,13 @@ const PIPELINE_RECORDS: usize = 8_192;
 const PIPELINE_EVENTS: usize = 32_768;
 /// The most archived bytes whose writes a replay keeps in flight.
 const PIPELINE_BYTES: usize = 64 * 1024 * 1024;
+/// How long a replay keeps trying to admit one record while the ingest
+/// budget is full: past the storage writer's deadline, by when whatever
+/// other replays had in flight has settled and given its budget back.
+const OVERLOAD_PATIENCE: Duration = Duration::from_secs(120);
+/// The first and the longest pause between two of those tries.
+const OVERLOAD_PAUSES: (Duration, Duration) =
+    (Duration::from_millis(10), Duration::from_millis(250));
 
 /// The receive hour of `at`, as archive segments split them.
 fn receive_hour(at: Timestamp) -> i64 {
@@ -411,6 +419,33 @@ impl Ingest {
         replayed
     }
 
+    /// [`Ingest::replay_one`], waiting out a full ingest budget.
+    ///
+    /// A live request refused for lack of budget is sent again by its
+    /// client. Nobody sends an archived record again, so refusing it would
+    /// leave it out of the rebuilt store. The budget refuses a record while
+    /// it is decoded, before anything of it is placed or stored, and what
+    /// fills the budget is mostly writes in flight: this replay's own are
+    /// settled first, which hands their share back.
+    async fn replay_admitted(
+        &self,
+        record: ArchiveRecord,
+        state: &Arc<ReplayState>,
+    ) -> Result<Replayed, IngestError> {
+        let deadline = tokio::time::Instant::now() + OVERLOAD_PATIENCE;
+        let (mut pause, longest) = OVERLOAD_PAUSES;
+        loop {
+            match self.replay_one(record.clone(), state).await {
+                Err(IngestError::Overloaded) if tokio::time::Instant::now() < deadline => {
+                    state.flush(&self.inner.identities).await;
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(longest);
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// Replays one archived request of the replay that keeps `state`.
     async fn replay_one(
         &self,
@@ -649,7 +684,7 @@ impl Ingest {
                 report.records += 1;
                 let hour = receive_hour(record.envelope.received_at);
                 self.release_due(&state, Some(hour), &mut report).await;
-                match self.replay_one(record, &state).await {
+                match self.replay_admitted(record, &state).await {
                     Ok(Replayed::Written) => report.written += 1,
                     Ok(Replayed::Duplicate) => report.duplicates += 1,
                     Ok(Replayed::Skipped(reason)) => {

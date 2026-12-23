@@ -35,6 +35,10 @@ so digests equal the live store's.
    completes, including any wait for admission to the storage writer's budget.
    The shared ingest budget backpressures further decoding across workspaces;
    the archive-byte window below is not a bound on expanded payload memory.
+   A record the full budget refuses while it is decoded is not a failed record:
+   the replay settles its own writes in flight, which hands their share back,
+   and tries the record again, for up to two minutes. A live request refused the
+   same way is sent again by its client; nobody sends an archived record again.
 2. **Reads wait for the writes in flight.** Before any read of the trace
    store (an identity lookup, a deferred update's resolution, feedback), before
    using an identity affected by pending writes (including duplicate detection),

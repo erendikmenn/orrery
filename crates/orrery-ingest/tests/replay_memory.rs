@@ -135,6 +135,7 @@ async fn compressed_parallel_replays_charge_pending_batches_before_writer_admiss
 
     let mut written = 0;
     let mut failures = 0;
+    let mut kinds = Vec::new();
     for task in replays {
         let report = tokio::time::timeout(Duration::from_secs(60), task)
             .await
@@ -142,6 +143,7 @@ async fn compressed_parallel_replays_charge_pending_batches_before_writer_admiss
             .unwrap();
         written += report.written;
         failures += report.failed.values().sum::<usize>();
+        kinds.push(report.failed.clone());
     }
     let released = reserved_bytes(&replay);
     let (rows, inline) = inline_payload_rows(&target.run_event_rows().await);
@@ -150,7 +152,7 @@ async fn compressed_parallel_replays_charge_pending_batches_before_writer_admiss
     h.drop().await;
 
     eprintln!(
-        "blocked: admitted={admitted}, charged={charged}, retained_payload={retained_payload}; released={released}, written={written}, failures={failures}, rows={rows}"
+        "blocked: admitted={admitted}, charged={charged}, retained_payload={retained_payload}; released={released}, written={written}, failures={failures} {kinds:?}, rows={rows}"
     );
     assert!(
         admitted > 0,
