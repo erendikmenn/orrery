@@ -393,13 +393,14 @@ test(
     const cells = await needleRow.getByRole("cell").allTextContents();
     assert.equal(cells[0], "with-needle");
     assert.equal(cells[1], "ok");
-    assert.match(cells[2], /ago|just now/);
-    assert.equal(cells[3], "20.00 s");
-    assert.equal(cells[4], "3,118");
-    assert.equal(cells[5], "-");
+    assert.equal(cells[2], "-", "nobody has said what they think of the answer");
+    assert.match(cells[3], /ago|just now/);
+    assert.equal(cells[4], "20.00 s");
+    assert.equal(cells[5], "3,118");
+    assert.equal(cells[6], "-");
     const open = await rowNamed(page, "still-open").getByRole("cell").allTextContents();
     assert.equal(open[1], "running");
-    assert.equal(open[3], "-");
+    assert.equal(open[4], "-");
 
     await page.getByRole("button", { name: /^Switch workspace or project/ }).click();
     await page.getByLabel("Find a project").fill(otherProject);
@@ -520,8 +521,10 @@ test("a project id that is not a UUID reads as not found, at the gutter", { skip
   await page.getByText("Not found in this workspace").waitFor();
   assert.equal(await loaded(page).textContent(), "");
   const errorsOnly = await page.getByRole("button", { name: "Errors only" }).boundingBox();
-  const range = await page.locator("main label").filter({ hasText: "Range" }).boundingBox();
-  assert.equal(errorsOnly.x, range.x);
+  // The second line of the controls starts where the first one does.
+  const filters = await page.getByRole("button", { name: "Filters", exact: true }).boundingBox();
+  assert.ok(filters.y > errorsOnly.y, "the controls take two lines");
+  assert.equal(errorsOnly.x, filters.x);
   await shot(page, "project-not-found");
   await closePage(page);
 });
@@ -1626,7 +1629,7 @@ test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async
     await wide(page);
     await page.keyboard.press("Enter");
     await until(async () => (await focusedName(page)) === "name", "Edit focuses Name");
-    await page.keyboard.press("Control+A");
+    await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.type(renamed);
     await page.keyboard.press("Enter");
     await table.getByRole("link", { name: renamed, exact: true }).waitFor();
@@ -2617,7 +2620,8 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
     await page.keyboard.type(`verdict-${suffix}`);
     await page.getByLabel("Score").waitFor();
     await page.keyboard.press("Tab");
-    await page.keyboard.press("ArrowDown");
+    // Its first letter picks "bad" on every system; an arrow opens the list on macOS.
+    await page.keyboard.press("b");
     await page.keyboard.press("Tab");
     await page.keyboard.type(`kept-${theme}`);
     await page.keyboard.press("Enter");

@@ -477,7 +477,8 @@ const strayColours = (page) =>
     document.body.append(probe);
     const allowed = new Set(["rgba(0, 0, 0, 0)", "transparent"]);
     for (const token of [
-      "bg", "panel", "side", "ink", "muted", "line", "hover", "sel", "bar", "accent", "soft",
+      "bg", "panel", "side", "ink", "muted", "line", "hover", "sel", "bar", "mark", "wash", "accent",
+      "soft",
     ]) {
       probe.style.color = `var(--${token})`;
       allowed.add(getComputedStyle(probe).color);
