@@ -8,7 +8,10 @@ runs into a new trace next to the original. Why it works this way is in
 ## Use
 
 It is not on a package index yet. Install it into the agent's own environment
-from a checkout: `uv pip install <orrery>/python/replay`.
+from a checkout: `uv pip install <orrery>/python/replay`. It needs the LangSmith
+SDK, which brings `orjson`. Version 3.13.0 of that has known memory errors and no
+fixed release yet
+([ADR 0046](../../docs/adr/0046-accept-an-advisory-with-no-fix-for-a-limited-time.md)).
 
 Choose "Run the agent from here" on a step of the trace page, change it, and run
 the command you get where the agent runs, with the environment it has there:

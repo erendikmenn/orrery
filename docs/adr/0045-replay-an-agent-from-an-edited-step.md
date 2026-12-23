@@ -140,6 +140,13 @@ answer. Until a trace arrives it shows the command and waits.
   private, and on every step building a `RunTree`. Its tests run against the
   pinned version, so an upgrade that breaks it fails there.
 - One process replays one trace at a time.
+- **Installing the helper brings `orjson`**, through the SDK, and gives it values
+  of the trace. An agent the helper can run has `orjson` already, perhaps in
+  another version. [0046](0046-accept-an-advisory-with-no-fix-for-a-limited-time.md)
+  accepts the vulnerabilities of `orjson` 3.13.0 only where orrery does not ship
+  it, and its test looks at what the worker installs, not at the helper.
+  Publishing the helper has to wait for a fixed `orjson`, or for a person to
+  decide again there.
 
 ## Alternatives considered
 
