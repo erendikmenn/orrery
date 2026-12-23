@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shlex
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -168,6 +169,25 @@ def test_changed_messages_are_what_the_model_gets_and_the_new_trace_shows(
     assert step["inputs"]["messages"] == messages
     assert step["inputs"]["model"] == "fake-1"
     assert step["extra"]["metadata"]["orrery_replay"] == "edited"
+
+
+def test_the_yes_a_stop_asks_for_can_be_pasted(lab: Any) -> None:
+    @traceable(run_type="tool", name="look it's here")
+    def look(where: str) -> str:
+        return where
+
+    @traceable
+    def run() -> str:
+        return look("left")
+
+    lab.record(run)
+    with (
+        pytest.raises(Stopped) as stopped,
+        lab.replay("look it's here", inputs={"where": "right"}),
+    ):
+        run()
+    _, _, asked = stopped.value.reason.partition("--allow ")
+    assert shlex.split(asked.removesuffix(")")) == ["look it's here"]
 
 
 def test_changed_arguments_of_a_tool_need_a_yes(lab: Any, agent: Callable[[str], str]) -> None:

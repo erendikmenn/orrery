@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import shlex
 import sys
 import threading
 import weakref
@@ -378,7 +379,7 @@ def _stop(reason: str) -> Plan:
 
 
 def _needs_yes(name: str) -> str:
-    return f"it would run again, and nobody allowed it (--allow {name})"
+    return f"it would run again, and nobody allowed it (--allow {shlex.quote(name)})"
 
 
 def _arguments(
