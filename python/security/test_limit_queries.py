@@ -11,6 +11,9 @@ import yaml
 from security.contracts import OPENAPI, resolve
 from security.stack import Stack, timestamp, uid
 
+# What a list wants to know besides its limit.
+REQUIRED = {"/api/v1/feedback": ("run_id",), "/api/v1/replays": ("trace_id",)}
+
 
 def list_paths() -> list[str]:
     document = yaml.safe_load(OPENAPI.read_text())
@@ -43,7 +46,7 @@ def test_lim026_every_native_list_limit(
         + urlencode(
             {
                 "limit": value,
-                **({"run_id": tenant.ids["run_id"]} if path == "/api/v1/feedback" else {}),
+                **{name: tenant.ids[name] for name in REQUIRED.get(path, ())},
             }
         ),
     )
