@@ -16,7 +16,7 @@ says it is built. As each part lands, its commit updates this table and the
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control, polling and bulk actions: Select, Add to dataset, Add to review queue | Built |
 | Workspace settings ([section 7.8](#78-workspace-settings)) | Built: General, API keys, Provider credentials, Feedback keys, Model prices, Jobs and the page of one job |
 | Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
-| Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
+| Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text); a step changed and the agent run again from it, beside the original | Built |
 | Threads ([section 7.5](#75-threads)): the list with search and range, and a thread's page with its summary, turns, feedback and review-queue action | Built |
 | Stats ([section 7.6](#76-stats)): the totals, the charts on one time axis with the reader of one interval, and the feedback tables | Built |
 | Feedback ([section 7.7](#77-feedback)): the project list with its key and source filters, one entry with its edit and delete, and the add and edit form the step panel and the thread page share | Built |
@@ -488,6 +488,7 @@ out any `Retry-After`.
 | Traces, first page | 5 s | Only the first page is loaded, the range ends at now and the project read has not answered 404 |
 | Trace tree | 3 s, or 15 s above 5,000 runs | A real run of the trace has no `end_time`, or its root is awaited |
 | Selected step | 3 s | That step is `pending` |
+| Traces of a replay | 3 s | Its page is open, and the project they go to exists |
 | Thread detail, last loaded page only | 5 s | The latest turn is `pending`, or is rootless with its root awaited |
 | Experiment | 5 s | `status` is `running` |
 | Rule statistics | 5 s | A backfill runs or jobs are queued |
@@ -638,6 +639,12 @@ experiment; a rule evaluating a trace sent after it; a review whose feedback the
 reads and whose run is copied to a dataset; a judge tested against a provider local to
 the test; what a URL names across a reload and back; and reads and a write with an API
 key.
+
+`ui_browser_replay.test.mjs` changes a step of a small Python agent's trace and gives the
+command the page writes to a shell, as a reader would. It stops at the e-mail nobody
+allowed, sends one once the page's box is ticked, and shows the new trace beside the
+original. What the tools did is counted in a file of the test's, and the model is a server
+of the test.
 
 ## 6. Shared states
 
@@ -820,8 +827,9 @@ says so. The runs view reaches every run its list shows.
 moment, where it broke, and whether the answer is the one the reader wanted. This is the
 screen the design is centred on.
 
-**Route.** `/w/$workspaceId/traces/$traceId?step=<run id>`. It is not nested under a
-project: a trace can span projects, and a deleted project's traces stay readable by
+**Routes.** `/w/$workspaceId/traces/$traceId?step=<run id>`, and for a replay
+`/w/$workspaceId/traces/$traceId/replays/$replayId?run=<trace id>`. Neither is nested under
+a project: a trace can span projects, and a deleted project's traces stay readable by
 id.
 
 **Operations.**
@@ -837,6 +845,8 @@ id.
   once it has ended: while it runs there is no merged output to copy. A step whose verdict
   names a wanted answer becomes an example with that answer as its reference, through
   `getExample` and `updateExample`.
+- Replays: `createReplay`, `listReplays`, `getReplay`, and `queryRuns` over the replay's
+  project, filtered by its id in the metadata, for the traces the agent wrote.
 
 **Header.** "All traces", `/`, the name of the head (`head_run_id`), and an attention word such as
 "1 step failed" in accent, counted from `runs`. When `run_count` exceeds the real runs returned
@@ -901,6 +911,24 @@ into the verdict as the `correction`, and Copy the messages takes what was sent 
 agent's code. Only that step runs: the steps after it, and the trace, stay as they were. An
 input stored apart is read when the form opens. With no credential in the workspace, only
 the way to Settings shows.
+
+Run the agent from here, on an ended step inside an agent that the LangSmith SDK traced,
+changes what the step was given or what came out of it
+([ADR 0045](adr/0045-replay-an-agent-from-an-edited-step.md)). Each text of a conversation is
+a field, tool calls included; anything else is edited as JSON, and every value keeps the
+digits it had. An answer the helper cannot give back, such as a streamed one, says so instead.
+orrery runs nothing: Get the command saves the change and opens the replay's page. A step lists
+the replays made from it, and the root those of the whole trace.
+
+**A replay** has a page of its own. Until the agent has run, it shows the command, where the
+agent starts, and a tick for each step that needs a yes to run again. None is ticked at first,
+and the ticks go into the command and nowhere else. A name with characters a terminal would act
+on is never put there, because anything with an API key can name a step. When a trace arrives,
+the page shows the original on the left and the replay on the right, one under the other when
+narrow: how each ended, the verdict on the new answer, and the steps from the changed one on,
+each with what the replay did with it. A replay that stopped says at which step and why. The
+newest run of the agent shows, and `run` in the URL picks another. Once the project the traces go
+to is deleted there is no command, and the page says to change the step again.
 
 A More disclosure holds tags, metadata (from `extra.metadata`, since the
 flattened `metadata` is cut at 1,024 bytes), events, attributes, `serialized`, span
@@ -1549,8 +1577,8 @@ Named here so nobody invents an endpoint. Each needs a contract change first, in
 
 ## 10. Operation coverage
 
-Every operation of the contract has a home, except the five worker ones and four
-administrative ones with no screen: `getRedactionPolicy`, `setRedactionPolicy`,
+Every operation of the contract has a home, except the five worker ones, `deleteReplay`
+and four administrative ones with no screen: `getRedactionPolicy`, `setRedactionPolicy`,
 `deleteTraces` and `getTraceDeletion`. A screen's list in section 7 is the full detail.
 
 | Tag | Operations | Screen |
@@ -1569,6 +1597,7 @@ administrative ones with no screen: `getRedactionPolicy`, `setRedactionPolicy`,
 | Evaluators | `listEvaluators`, `createEvaluator`, `testEvaluator`, `getEvaluator`, `replaceEvaluator`, `deleteEvaluator`, `getEvaluatorRevision` | 7.10 |
 | Evaluator rules | `listEvaluatorRules`, `createEvaluatorRule`, `getEvaluatorRule`, `replaceEvaluatorRule`, `deleteEvaluatorRule`, `backfillEvaluatorRule`, `getEvaluatorRuleStats` | 7.11 |
 | Annotation queues | `listAnnotationQueues`, `createAnnotationQueue`, `getAnnotationQueue`, `replaceAnnotationQueue`, `deleteAnnotationQueue`, `listAnnotationQueueItems`, `addAnnotationQueueItems`, `reserveNextAnnotationQueueItem`, `removeAnnotationQueueItem`, `submitAnnotationQueueItem` | 7.14 |
+| Replays | `createReplay`, `listReplays`, `getReplay` | 7.4 |
 | Provider credentials | `listProviderCredentials`, `createProviderCredential`, `getProviderCredential`, `updateProviderCredential`, `deleteProviderCredential`, `testProviderCredential`, `chatWithProviderCredential` | 7.8, 7.4 |
 | API keys | `listApiKeys`, `createApiKey`, `revokeApiKey` | 7.8 |
 | Model prices | `listModelPrices`, `createModelPrice` | 7.8 |

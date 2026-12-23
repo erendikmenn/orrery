@@ -199,7 +199,7 @@ async function seed() {
   }
   await sendTrace({ name: "run-failed", agoMs: 40_000, error: "deliberate failure" });
   await sendTrace({ name: "run-open", agoMs: 30_000, open: true });
-  await sendTrace({ name: "run-parent", agoMs: 20_000, child: true });
+  const parent = await sendTrace({ name: "run-parent", agoMs: 20_000, child: true });
   await sdk.awaitPendingTraceBatches();
   const project = await until(async () => {
     const page = await call(`/projects?name_contains=${encodeURIComponent(projectName)}`);
@@ -210,6 +210,10 @@ async function seed() {
     async () => (await rootRuns()).length === OK_RUNS + 3,
     "every trace can be read",
   );
+  made.replay = await call("/replays", {
+    body: { trace_id: parent.trace_id, run_id: parent.id, inputs: { question: "another" } },
+    expect: 201,
+  });
 
   // A dataset through the SDK, with a second version and a tag on the first.
   const dataset = await sdk.createDataset(`quality-data-${suffix}`, {
@@ -693,6 +697,12 @@ const screens = () => [
       await page.getByRole("form", { name: "Review" }).getByRole("button", { name: "Submit" }).waitFor();
       await page.getByRole("main").getByText("Loading the run ...").waitFor({ state: "hidden" });
     },
+  },
+  {
+    name: "replay",
+    calm: true,
+    path: `/traces/${made.replay.trace_id}/replays/${made.replay.id}`,
+    ready: (page) => page.getByText(/^Waiting for the agent/).waitFor(),
   },
   {
     name: "settings",

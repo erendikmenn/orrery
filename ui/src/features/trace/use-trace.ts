@@ -4,8 +4,9 @@ import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
+import { type JsonNode, parseJson } from "../../api/json-lossless.ts";
 import { decodePayload, decodeRun, decodeTrace } from "../../workers/decode.ts";
-import type { PayloadField } from "../../workers/decoders.ts";
+import type { DecodedRun, PayloadField } from "../../workers/decoders.ts";
 import { projectKey } from "../traces/use-runs.ts";
 import { previewGist } from "./readable.ts";
 import type { TraceModel } from "./trace-model.ts";
@@ -35,8 +36,9 @@ export function treePollMs(model: TraceModel | undefined): number | false {
   return model.runCount > LARGE_TREE_RUNS ? LARGE_TREE_POLL_MS : TREE_POLL_MS;
 }
 
-export function useTrace(workspaceId: string, traceId: string) {
+export function useTrace(workspaceId: string, traceId: string, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: traceKey(workspaceId, traceId),
     queryFn: async ({ signal }): Promise<LoadedTrace> => {
       const text = await inWorkspace(workspaceId).getText("/traces/{trace_id}", {
@@ -119,8 +121,39 @@ export function useFullPayload(
   });
 }
 
+/** A payload to work with: at hand, or stored apart and read once it is wanted. */
+export function useStepValue(
+  run: DecodedRun,
+  { workspaceId, traceId, runId }: { workspaceId: string; traceId: string; runId: string },
+  field: PayloadField,
+  wanted: boolean,
+) {
+  const source = run.payloads[field];
+  const stored = useQuery({
+    queryKey: [...runKey(workspaceId, traceId, runId), "payload", field, "value"],
+    queryFn: async ({ signal }) =>
+      parseJson(
+        await inWorkspace(workspaceId).getText("/runs/{run_id}/payloads/{field}", {
+          path: { run_id: runId, field },
+          query: { trace_id: traceId },
+          signal,
+        }),
+      ),
+    enabled: wanted && source?.kind === "offloaded",
+    structuralSharing: false,
+    staleTime: Infinity,
+  });
+  const value: JsonNode | undefined = source?.kind === "inline" ? source.value : stored.data;
+  return { value, stored };
+}
+
 /** What one step was given and gave back, each in one line. */
-export type StepGist = { input: string | null; output: string | null; error: string | null };
+export type StepGist = {
+  input: string | null;
+  output: string | null;
+  error: string | null;
+  metadata: Record<string, unknown>;
+};
 
 const GIST_PAGE = 200;
 /** Five requests at most: past this many steps, a card shows no text. */
@@ -170,6 +203,7 @@ export function useStepGists(workspaceId: string, trace: LoadedTrace | undefined
             input: previewGist(run.inputs_preview),
             output: previewGist(run.outputs_preview),
             error: previewGist(run.error_preview),
+            metadata: run.metadata,
           });
         }
         cursor = page.next_cursor ?? null;

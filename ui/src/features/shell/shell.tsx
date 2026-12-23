@@ -25,7 +25,7 @@ function ProjectNav({
 }) {
   const matchRoute = useMatchRoute();
   // A trace's route has no project in it, so its link cannot match by itself.
-  const onTrace = matchRoute({ to: "/w/$workspaceId/traces/$traceId" }) !== false;
+  const onTrace = matchRoute({ to: "/w/$workspaceId/traces/$traceId", fuzzy: true }) !== false;
   if (!project) {
     return null;
   }

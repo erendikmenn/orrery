@@ -29,6 +29,7 @@ import { QueuePage } from "./features/queues/queue-page.tsx";
 import { QueuesPage } from "./features/queues/queues-page.tsx";
 import { ReviewPage } from "./features/queues/review-page.tsx";
 import { parseQueueSearch, parseQueuesSearch } from "./features/queues/search.ts";
+import { ReplayPage } from "./features/replay/replay-page.tsx";
 import { RulePage } from "./features/rules/rule-page.tsx";
 import { RulesPage } from "./features/rules/rules-page.tsx";
 import { parseRulesSearch } from "./features/rules/search.ts";
@@ -140,6 +141,14 @@ const traceRoute = createRoute({
   validateSearch: (search: Record<string, unknown>): { step?: string } =>
     typeof search.step === "string" ? { step: search.step } : {},
   component: TracePage,
+});
+
+const replayRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "traces/$traceId/replays/$replayId",
+  validateSearch: (search: Record<string, unknown>): { run?: string } =>
+    typeof search.run === "string" ? { run: search.run } : {},
+  component: ReplayPage,
 });
 
 const datasetsRoute = createRoute({
@@ -303,6 +312,7 @@ const routeTree = rootRoute.addChildren([
     projectsRoute,
     projectRoute.addChildren([tracesRoute, threadsRoute, threadRoute, statsRoute, feedbackRoute]),
     traceRoute,
+    replayRoute,
     datasetsRoute,
     datasetRoute,
     exampleRoute,

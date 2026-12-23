@@ -11,6 +11,7 @@ import { statusOf } from "../../design/status-text.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import type { DecodedRun, PayloadField, PayloadSource } from "../../workers/decoders.ts";
 import { errorText } from "../../workers/decoders.ts";
+import { ReplaySection } from "../replay/replay-section.tsx";
 import { FeedbackSection } from "./feedback-section.tsx";
 import { ReadableView } from "./readable-view.tsx";
 import { RerunSection } from "./rerun-section.tsx";
@@ -65,7 +66,8 @@ function PlainPreview({ text, label }: { text: string; label: string }) {
 
 type OwnerProps = { workspaceId: string; traceId: string; runId: string };
 
-function PayloadBlock({
+/** One payload of a step: read out, or its start and a way to the rest. */
+export function PayloadBlock({
   field,
   title,
   source,
@@ -424,6 +426,9 @@ function PanelBody({
       {/* A verdict is of what came out, so a step still running has none to give. */}
       {running ? null : <VerdictSection key={run.id} isAnswer={isAnswer} {...owner} />}
       {running ? null : <RerunSection key={`again-${run.id}`} run={run} {...owner} />}
+      {running ? null : (
+        <ReplaySection key={`replay-${run.id}`} run={run} readAt={readAt} {...owner} />
+      )}
       <FeedbackSection workspaceId={workspaceId} traceId={traceId} runId={run.id} />
       {/* A running step has no merged output to copy, so its actions wait until it ends. */}
       {running ? null : <StepActions workspaceId={workspaceId} traceId={traceId} runId={run.id} />}

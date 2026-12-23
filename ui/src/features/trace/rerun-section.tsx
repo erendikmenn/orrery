@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
@@ -13,7 +13,7 @@ import { CredentialField } from "../evaluators/evaluator-form.tsx";
 import { useCredentials } from "../evaluators/queries.ts";
 import { type Readable, readable } from "./readable.ts";
 import { type Chat, type ChatMessage, chatOf, requestMessages } from "./rerun.ts";
-import { runKey, useTraceFeedback } from "./use-trace.ts";
+import { useStepValue, useTraceFeedback } from "./use-trace.ts";
 import { type Owner, useVerdictWrites } from "./verdict-section.tsx";
 import { verdictsOf } from "./verdict.ts";
 import { Refusal } from "./write-state.tsx";
@@ -363,33 +363,13 @@ function RerunForm({
   );
 }
 
-/** A long input is stored apart and read when it is wanted. */
-function useInput(run: DecodedRun, { workspaceId, traceId, runId }: Owner, wanted: boolean) {
-  const inputs = run.payloads.inputs;
-  const stored = useQuery({
-    queryKey: [...runKey(workspaceId, traceId, runId), "payload", "inputs", "value"],
-    queryFn: async ({ signal }) =>
-      parseJson(
-        await inWorkspace(workspaceId).getText("/runs/{run_id}/payloads/{field}", {
-          path: { run_id: runId, field: "inputs" },
-          query: { trace_id: traceId },
-          signal,
-        }),
-      ),
-    enabled: wanted && inputs?.kind === "offloaded",
-    structuralSharing: false,
-    staleTime: Infinity,
-  });
-  return { value: inputs?.kind === "inline" ? inputs.value : stored.data, stored };
-}
-
 /**
  * A model step again, with other words: what it was told, open to change, and the new
  * answer beside the first. docs/ui.md section 7.4.
  */
 export function RerunSection({ run, ...owner }: Owner & { run: DecodedRun }) {
   const [open, setOpen] = useState(false);
-  const { value, stored } = useInput(run, owner, open);
+  const { value, stored } = useStepValue(run, owner, "inputs", open);
   const extra = run.payloads.extra;
   const settings = extra?.kind === "inline" ? extra.value : undefined;
   const chat = useMemo(

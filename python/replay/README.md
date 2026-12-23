@@ -10,9 +10,8 @@ runs into a new trace next to the original. Why it works this way is in
 It is not on a package index yet. Install it into the agent's own environment
 from a checkout: `uv pip install <orrery>/python/replay`.
 
-`POST /api/v1/replays` with a step's changed `inputs` or `outputs` answers with
-a replay id. Run the command where the agent runs, with the environment the
-agent has there:
+Choose "Run the agent from here" on a step of the trace page, change it, and run
+the command you get where the agent runs, with the environment it has there:
 
 ```sh
 orrery-replay <replay id> my_agent:run --allow search
