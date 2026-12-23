@@ -232,6 +232,27 @@ describe("adding a credential", () => {
     expect(within(dialog).queryByText(/provider type/i)).toBeNull();
   });
 
+  it("keeps two added headers apart when the list refreshes between them", async () => {
+    let items = [credential()];
+    const { queryClient } = renderApp(
+      PAGE,
+      withItems([], { "GET /provider-credentials": () => ({ items }) }),
+    );
+    const dialog = await openNew();
+    fillRequired();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add header" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove header 1" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add header" }));
+    items = [credential(), credential({ id: OTHER_ID, name: "newer" })];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("newer");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add header" }));
+    type("Header 1 name", "X-One");
+    type("Header 2 name", "X-Two");
+    expect(within(dialog).getByLabelText("Header 1 name")).toHaveProperty("value", "X-One");
+    expect(within(dialog).getByLabelText("Header 2 name")).toHaveProperty("value", "X-Two");
+  });
+
   it("sends the model, the headers and the limits as numbers", async () => {
     const { api } = renderApp(
       PAGE,

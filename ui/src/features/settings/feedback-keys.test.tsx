@@ -386,6 +386,25 @@ describe("adding a key", () => {
     });
   });
 
+  it("keeps two added rows apart when the list refreshes between them", async () => {
+    let keys = [config()];
+    const { queryClient } = renderApp(
+      PAGE,
+      routes({ "GET /feedback-configs": () => ({ items: keys }) }),
+    );
+    const dialog = await openNew();
+    type(dialog, "Type", "categorical");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add row" }));
+    keys = [config(), config({ feedback_key: "newer" })];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("newer");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add row" }));
+    type(dialog, "Row 1 value", "0");
+    type(dialog, "Row 2 value", "1");
+    expect(within(dialog).getByLabelText("Row 1 value")).toHaveProperty("value", "0");
+    expect(within(dialog).getByLabelText("Row 2 value")).toHaveProperty("value", "1");
+  });
+
   it("sends a freeform config with no bounds or rows", async () => {
     const seen: FeedbackConfigWrite[] = [];
     renderApp(

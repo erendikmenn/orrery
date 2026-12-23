@@ -322,8 +322,10 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
           <Button
             ref={addHeaderButton}
             onClick={() => {
-              setRows((current) => [...current, { rowId: nextRowId.current, name: "", value: "" }]);
+              // Read here: React may run the updater later, when the next id is already up.
+              const rowId = nextRowId.current;
               nextRowId.current += 1;
+              setRows((current) => [...current, { rowId, name: "", value: "" }]);
             }}
           >
             Add header

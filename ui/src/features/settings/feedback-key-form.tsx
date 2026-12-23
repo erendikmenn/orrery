@@ -276,11 +276,10 @@ export function FeedbackKeyDialog({
               <Button
                 ref={addRowButton}
                 onClick={() => {
-                  setRows((current) => [
-                    ...current,
-                    { rowId: nextRowId.current, value: "", label: "" },
-                  ]);
+                  // Read here: React may run the updater later, when the next id is already up.
+                  const rowId = nextRowId.current;
                   nextRowId.current += 1;
+                  setRows((current) => [...current, { rowId, value: "", label: "" }]);
                 }}
               >
                 Add row
