@@ -16,7 +16,6 @@ use bytes::Bytes;
 use orrery_core::error::ErrorCode;
 use orrery_core::metrics::{CallerLabels, LlmCallLabels, metrics};
 use orrery_llm::{ChatCall, ProviderAnswer, reported_usage};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::auth::Tenant;
@@ -28,72 +27,45 @@ use crate::v1::proxy::touch;
 
 /// The caller in the metrics.
 const CALLER: &str = "chat";
-/// The most messages, and the most tools, of one call.
+/// The most messages of one call.
 const MAX_MESSAGES: usize = 1_000;
-const MAX_TOOLS: usize = 256;
-/// The largest completion that can be asked for.
-const MAX_COMPLETION_TOKENS: u32 = 32_768;
 
-/// `CredentialChat`.
-#[derive(Deserialize)]
-pub struct CredentialChat {
-    messages: Vec<Map<String, Value>>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    tools: Vec<Map<String, Value>>,
-    #[serde(default)]
-    temperature: Option<f64>,
-    #[serde(default = "default_max_tokens")]
-    max_tokens: u32,
-}
-
-const fn default_max_tokens() -> u32 {
-    1_024
-}
-
-impl CredentialChat {
-    fn check(&self) -> Result<(), ApiError> {
-        if self.messages.is_empty() || self.messages.len() > MAX_MESSAGES {
-            return Err(invalid("messages", "must hold 1 to 1000 messages"));
+/// Checks a chat completion request and fills in its model (`default`
+/// when it names none), which it returns. Everything else is the
+/// provider's to judge and goes out as given.
+fn check_request(
+    request: &mut Map<String, Value>,
+    default: Option<&str>,
+) -> Result<String, ApiError> {
+    let messages = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .filter(|given| (1..=MAX_MESSAGES).contains(&given.len()))
+        .ok_or_else(|| invalid("messages", "must be an array of 1 to 1000 messages"))?;
+    for (index, message) in messages.iter().enumerate() {
+        if !message.get("role").is_some_and(Value::is_string) {
+            return Err(invalid(
+                &format!("messages[{index}].role"),
+                "must be a string",
+            ));
         }
-        for (index, message) in self.messages.iter().enumerate() {
-            if !message.get("role").is_some_and(Value::is_string) {
-                return Err(invalid(
-                    &format!("messages[{index}].role"),
-                    "must be a string",
-                ));
-            }
-        }
-        if self.tools.len() > MAX_TOOLS {
-            return Err(invalid("tools", "must hold at most 256 tools"));
-        }
-        if self
-            .temperature
-            .is_some_and(|given| !(0.0..=2.0).contains(&given))
-        {
-            return Err(invalid("temperature", "must be 0 to 2"));
-        }
-        if !(1..=MAX_COMPLETION_TOKENS).contains(&self.max_tokens) {
-            return Err(invalid("max_tokens", "must be 1 to 32768"));
-        }
-        Ok(())
     }
-
-    /// The provider's request: what was not given is left to the provider.
-    fn into_request(self, model: &str) -> Value {
-        let mut request = Map::new();
-        request.insert("model".to_owned(), json!(model));
-        request.insert("messages".to_owned(), json!(self.messages));
-        request.insert("max_tokens".to_owned(), json!(self.max_tokens));
-        if let Some(temperature) = self.temperature {
-            request.insert("temperature".to_owned(), json!(temperature));
-        }
-        if !self.tools.is_empty() {
-            request.insert("tools".to_owned(), json!(self.tools));
-        }
-        Value::Object(request)
+    if !matches!(
+        request.get("stream"),
+        None | Some(Value::Null | Value::Bool(false))
+    ) {
+        return Err(invalid("stream", "streaming is not supported; send false"));
     }
+    let model = match request.get("model") {
+        None | Some(Value::Null) => default
+            .ok_or_else(|| invalid("model", "is required: the credential has no default model"))?
+            .to_owned(),
+        Some(Value::String(given)) => given.clone(),
+        Some(_) => return Err(invalid("model", "must be a string")),
+    };
+    check_model("model", &model)?;
+    request.insert("model".to_owned(), json!(model));
+    Ok(model)
 }
 
 /// The first choice of a completion: its message and why it ended.
@@ -155,16 +127,10 @@ pub async fn chat(
     State(state): State<AppState>,
     tenant: Tenant,
     Path(id): Path<String>,
-    ApiJson(body): ApiJson<CredentialChat>,
+    ApiJson(mut request): ApiJson<Map<String, Value>>,
 ) -> Result<Response, ApiError> {
-    body.check()?;
     let credential = credential(&state, tenant.scope(), &id).await?;
-    let model = body
-        .model
-        .clone()
-        .or_else(|| credential.default_model.clone())
-        .ok_or_else(|| invalid("model", "is required: the credential has no default model"))?;
-    check_model("model", &model)?;
+    let model = check_request(&mut request, credential.default_model.as_deref())?;
     let keys = keys(&state)?;
     let client = state.byok().client.clone().ok_or_else(|| {
         ApiError::new(
@@ -187,7 +153,7 @@ pub async fn chat(
             base_url: &base,
             api_key: &usable.api_key,
             extra_headers: &usable.credential.extra_headers,
-            body: Bytes::from(body.into_request(&model).to_string()),
+            body: Bytes::from(Value::Object(request).to_string()),
         })
         .await;
     drop(usable);
@@ -231,13 +197,19 @@ pub async fn chat(
 }
 
 #[cfg(test)]
+#[allow(clippy::panic)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
 
-    fn read(text: &str) -> CredentialChat {
-        serde_json::from_str(text).expect("a chat body")
+    fn check(request: Value, default: Option<&str>) -> Result<Value, ApiError> {
+        let Value::Object(mut request) = request else {
+            panic!("a request is an object");
+        };
+        let model = check_request(&mut request, default)?;
+        assert_eq!(request["model"], json!(model));
+        Ok(Value::Object(request))
     }
 
     fn answer(status: u16, body: &'static str) -> ProviderAnswer {
@@ -250,50 +222,39 @@ mod tests {
     }
 
     #[test]
-    fn a_request_holds_what_was_given_and_nothing_else() {
-        let body = read(r#"{"messages": [{"role": "user", "content": "hi", "name": "x"}]}"#);
-        assert!(body.check().is_ok());
-        assert_eq!(
-            body.into_request("m"),
-            json!({"model": "m", "max_tokens": 1024,
-                   "messages": [{"role": "user", "content": "hi", "name": "x"}]})
-        );
-        let body = read(
-            r#"{"messages": [{"role": "user"}], "tools": [{"type": "function"}],
-                "temperature": 0.5, "max_tokens": 7}"#,
-        );
-        let request = body.into_request("m");
-        assert_eq!(request["tools"], json!([{"type": "function"}]));
-        assert_eq!(request["temperature"], json!(0.5));
-        assert_eq!(request["max_tokens"], 7);
+    fn a_request_goes_out_as_given_with_a_model() {
+        let given = json!({
+            "messages": [{"role": "user", "content": "hi", "name": "x"}],
+            "max_completion_tokens": 7, "response_format": {"type": "json_object"},
+        });
+        let mut sent = given.clone();
+        sent["model"] = json!("m");
+        assert_eq!(check(given, Some("m")).expect("a request"), sent);
+        let named = json!({"messages": [{"role": "user"}], "model": "own", "stream": false});
+        assert_eq!(check(named.clone(), Some("m")).expect("a request"), named);
     }
 
     #[test]
-    fn a_body_out_of_bounds_is_refused() {
-        let user = r#"{"role": "user", "content": "hi"}"#;
-        let many = |item: &str, count: usize| vec![item; count].join(",");
-        for text in [
-            r#"{"messages": []}"#.to_owned(),
-            format!(r#"{{"messages": [{}]}}"#, many(user, MAX_MESSAGES + 1)),
-            r#"{"messages": [{"content": "hi"}]}"#.to_owned(),
-            r#"{"messages": [{"role": 1}]}"#.to_owned(),
-            format!(r#"{{"messages": [{user}], "max_tokens": 0}}"#),
-            format!(r#"{{"messages": [{user}], "max_tokens": 32769}}"#),
-            format!(r#"{{"messages": [{user}], "temperature": 2.1}}"#),
-            format!(r#"{{"messages": [{user}], "temperature": -0.1}}"#),
-            format!(
-                r#"{{"messages": [{user}], "tools": [{}]}}"#,
-                many("{}", MAX_TOOLS + 1)
-            ),
+    fn a_request_out_of_bounds_is_refused() {
+        let user = json!({"role": "user", "content": "hi"});
+        let many = |count: usize| vec![user.clone(); count];
+        for refused in [
+            json!({}),
+            json!({"messages": "hi"}),
+            json!({"messages": []}),
+            json!({"messages": many(MAX_MESSAGES + 1)}),
+            json!({"messages": [{"content": "hi"}]}),
+            json!({"messages": [{"role": 1}]}),
+            json!({"messages": ["hi"]}),
+            json!({"messages": many(1), "stream": true}),
+            json!({"messages": many(1), "model": ""}),
+            json!({"messages": many(1), "model": 1}),
         ] {
-            assert!(read(&text).check().is_err(), "{text:.80}");
+            let text = refused.to_string();
+            assert!(check(refused, Some("m")).is_err(), "{text:.80}");
         }
-        for text in [
-            format!(r#"{{"messages": [{}]}}"#, many(user, MAX_MESSAGES)),
-            format!(r#"{{"messages": [{user}], "max_tokens": 32768, "temperature": 2}}"#),
-        ] {
-            assert!(read(&text).check().is_ok(), "{text:.80}");
-        }
+        assert!(check(json!({"messages": many(1)}), None).is_err());
+        assert!(check(json!({"messages": many(MAX_MESSAGES)}), Some("m")).is_ok());
     }
 
     #[test]

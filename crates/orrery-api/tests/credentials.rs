@@ -1000,7 +1000,7 @@ async fn a_person_runs_one_model_call_and_only_its_outcome_comes_back() {
         ("messages", json!({"messages": []})),
         ("messages[0].role", json!({"messages": [{"content": "x"}]})),
         ("model", json!({"messages": messages, "model": ""})),
-        ("max_tokens", json!({"messages": messages, "max_tokens": 0})),
+        ("stream", json!({"messages": messages, "stream": true})),
     ] {
         let answer = ask("ok", body).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);

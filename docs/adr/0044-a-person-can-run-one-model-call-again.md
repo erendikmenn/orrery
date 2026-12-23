@@ -21,9 +21,11 @@ hides the answer.
 ## Decision
 
 - **`POST /provider-credentials/{id}/chat`** makes one chat completion with a
-  stored credential and the caller's messages, from the `api` process, and
-  answers with the first choice's message, its finish reason and the
-  reported usage.
+  stored credential, from the `api` process, and answers with the first
+  choice's message, its finish reason and the reported usage. The request is
+  the provider's own: orrery reads the messages, the model and `stream`
+  (refused), and sends the rest as given, as the proxy does, so a step runs
+  again with the settings it had.
 - **The egress path is the proxy's**: the same client, address checks,
   timeouts and response cap. The secret is decrypted for the call only.
 - **Any key of the workspace may call it.** The same keys can already send

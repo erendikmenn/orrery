@@ -1463,10 +1463,11 @@ export interface paths {
         put?: never;
         /**
          * Run one chat completion with a provider credential
-         * @description Sends the given messages to the credential's provider once and
-         *     answers with the first choice's message: how a person runs a model
-         *     call of a trace again, changed (docs/adr/0044). The call takes the
-         *     same egress path as the LLM proxy and is not retried. orrery stores
+         * @description Sends the given chat completion request to the credential's provider
+         *     once and answers with the first choice's message: how a person runs
+         *     a model call of a trace again, changed (docs/adr/0044). The call
+         *     takes the same egress path as the LLM proxy and is not retried. A
+         *     tool the model asks for is part of its answer and is not run. orrery stores
          *     and logs neither the messages nor the answer, and the call records
          *     no run. It does not count against the credential's rate limits,
          *     which pace jobs. Missing ORRERY_MASTER_KEY returns 503 unavailable
@@ -3261,24 +3262,22 @@ export interface components {
             /** @description The provider's HTTP status, when it answered. */
             provider_status?: number | null;
         };
+        /**
+         * @description A chat completion request. What is not named here, such as `tools`,
+         *     `temperature` or `response_format`, is sent to the provider as given.
+         */
         CredentialChat: {
-            /** @description Chat completion messages, sent to the provider as given. */
             messages: ({
                 role: string;
             } & {
                 [key: string]: unknown;
             })[];
             /** @description Defaults to the credential's default model (400 when it has none). */
-            model?: string;
-            /** @description The tools the model may ask for, sent as given. orrery runs none of them. */
-            tools?: components["schemas"]["JsonObject"][];
-            /** @description Left to the provider when absent. */
-            temperature?: number;
-            /**
-             * @description The completion's token limit.
-             * @default 1024
-             */
-            max_tokens: number;
+            model?: string | null;
+            /** @description Streaming is refused; absent, null or false. */
+            stream?: boolean | null;
+        } & {
+            [key: string]: unknown;
         };
         CredentialChatResult: {
             ok: boolean;
