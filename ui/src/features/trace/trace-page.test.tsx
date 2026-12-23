@@ -725,7 +725,13 @@ describe("keeping a row in view", () => {
       }),
     );
   let scrollTo: ReturnType<typeof vi.spyOn>;
-  const lastScrollTop = () => (scrollTo.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.top;
+  /** Of the tree: the flow above it scrolls too, to show the step being read. */
+  const lastScrollTop = () => {
+    const last = scrollTo.mock.contexts.findLastIndex(
+      (element: unknown) => (element as Element).getAttribute("aria-label") === "Steps, scrollable",
+    );
+    return (scrollTo.mock.calls[last]?.[0] as ScrollToOptions | undefined)?.top;
+  };
 
   beforeEach(() => {
     scrollTo = vi.spyOn(Element.prototype, "scrollTo");

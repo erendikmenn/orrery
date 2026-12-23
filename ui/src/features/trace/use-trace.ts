@@ -1,11 +1,13 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
 import { workspaceKey } from "../../api/query-client.ts";
+import type { components } from "../../api/schema.gen.ts";
 import { decodePayload, decodeRun, decodeTrace } from "../../workers/decode.ts";
 import type { PayloadField } from "../../workers/decoders.ts";
 import { projectKey } from "../traces/use-runs.ts";
+import { previewGist } from "./readable.ts";
 import type { TraceModel } from "./trace-model.ts";
 
 /** docs/ui.md section 4.6: while a real run of the trace is open, or its root is awaited. */
@@ -114,6 +116,73 @@ export function useFullPayload(
     enabled: asked,
     structuralSharing: false,
     staleTime: Infinity,
+  });
+}
+
+/** What one step was given and gave back, each in one line. */
+export type StepGist = { input: string | null; output: string | null; error: string | null };
+
+const GIST_PAGE = 200;
+/** Five requests at most: past this many steps, a card shows no text. */
+const GIST_STEPS = 1000;
+const GIST_PROJECTS = 50;
+
+/**
+ * The one line each step has to say, for the flow. Listing the trace's runs answers with
+ * the start of their payloads, so this is one request for up to 200 steps.
+ */
+export function useStepGists(workspaceId: string, trace: LoadedTrace | undefined) {
+  const projectIds = (trace?.projectIds ?? []).slice(0, GIST_PROJECTS);
+  return useQuery({
+    queryKey: [
+      ...traceKey(workspaceId, trace?.traceId ?? ""),
+      "gists",
+      trace?.runCount ?? 0,
+      trace?.open ?? false,
+    ],
+    queryFn: async ({ signal }): Promise<Map<string, StepGist>> => {
+      const gists = new Map<string, StepGist>();
+      const { traceId, axisStartMs, latestMs } = trace as LoadedTrace;
+      let cursor: string | null = null;
+      do {
+        const page: components["schemas"]["RunPage"] = await inWorkspace(workspaceId).post(
+          "/runs/query",
+          {
+            body: {
+              project_ids: projectIds,
+              // A second either way: these are read to the microsecond, and `to` is excluded.
+              time_range: {
+                from: new Date(axisStartMs - 1000).toISOString(),
+                to: new Date(latestMs + 1000).toISOString(),
+              },
+              filter: { op: "eq", field: "trace_id", value: traceId },
+              sort: { field: "start_time", direction: "asc" },
+              root_only: false,
+              include_feedback_stats: false,
+              limit: GIST_PAGE,
+              cursor,
+            },
+            signal,
+          },
+        );
+        for (const run of page.items) {
+          gists.set(run.id, {
+            input: previewGist(run.inputs_preview),
+            output: previewGist(run.outputs_preview),
+            error: previewGist(run.error_preview),
+          });
+        }
+        cursor = page.next_cursor ?? null;
+      } while (cursor !== null && gists.size < GIST_STEPS);
+      return gists;
+    },
+    enabled: projectIds.length > 0,
+    placeholderData: keepPreviousData,
+    structuralSharing: false,
+    refetchInterval: (query) => {
+      const interval = trace?.open ? treePollMs(trace) : false;
+      return interval === false ? false : waitingOut(query.state.error, interval);
+    },
   });
 }
 

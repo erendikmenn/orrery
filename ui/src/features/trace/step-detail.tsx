@@ -12,6 +12,7 @@ import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import type { DecodedRun, PayloadField, PayloadSource } from "../../workers/decoders.ts";
 import { errorText } from "../../workers/decoders.ts";
 import { FeedbackSection } from "./feedback-section.tsx";
+import { ReadableView } from "./readable-view.tsx";
 import { StepActions } from "./step-actions.tsx";
 import type { StepRow } from "./trace-model.ts";
 import { useFullPayload, useRun } from "./use-trace.ts";
@@ -86,7 +87,13 @@ function PayloadBlock({
     return <Absent>{empty}</Absent>;
   }
   if (source.kind === "inline") {
-    return <JsonView lines={source.lines} label={title} />;
+    return (
+      <ReadableView
+        value={source.value}
+        label={title}
+        json={<JsonView lines={source.lines} label={title} />}
+      />
+    );
   }
   return (
     // Load goes away once pressed: the keyboard waits here, whatever replaces it.

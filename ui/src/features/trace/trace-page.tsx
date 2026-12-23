@@ -1,5 +1,5 @@
-import { Link, useParams, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
 
 import { isNotFound } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
@@ -9,11 +9,17 @@ import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
 import { focusPage } from "../shell/route-focus.ts";
 import { rootStateWord } from "../traces/trace-row.ts";
+import { type FlowGraph, flowOf } from "./flow-model.ts";
+import { FlowView } from "./flow-view.tsx";
+import { PlaybackBar } from "./playback-bar.tsx";
 import { StepDetail } from "./step-detail.tsx";
+import { StepLinks } from "./step-links.tsx";
 import { StepTree } from "./step-tree.tsx";
 import type { StepRow } from "./trace-model.ts";
+import { usePlayback } from "./use-playback.ts";
 import type { LoadedTrace } from "./use-trace.ts";
-import { useTrace, useTraceProject } from "./use-trace.ts";
+import { useStepGists, useTrace, useTraceFeedback, useTraceProject } from "./use-trace.ts";
+import { verdictsOf } from "./verdict.ts";
 
 const ROUTE = "/w/$workspaceId/traces/$traceId";
 const API_RUN_CAP = 50_000;
@@ -114,6 +120,70 @@ function useOpeningStep(traceId: string, defaultStepId: string | null): string |
   return pinned ? opening.stepId : defaultStepId;
 }
 
+/** What moves in a trace: its flow, the bar that plays it, and the tree with its waterfall. */
+function Journey({
+  trace,
+  graph,
+  selectedId,
+  workspaceId,
+  traceId,
+}: {
+  trace: LoadedTrace;
+  graph: FlowGraph | null;
+  selectedId: string | null;
+  workspaceId: string;
+  traceId: string;
+}) {
+  const navigate = useNavigate({ from: ROUTE });
+  const gists = useStepGists(workspaceId, graph === null ? undefined : trace);
+  const feedback = useTraceFeedback(workspaceId, traceId);
+  const verdicts = useMemo(
+    () => verdictsOf(feedback.data?.pages.flatMap((page) => page.items) ?? []),
+    [feedback.data],
+  );
+  const playback = usePlayback(trace.rows, (index) => {
+    const step = trace.rows[index]?.id;
+    void navigate({ search: (current) => ({ ...current, step }), replace: true });
+  });
+  return (
+    <>
+      {graph === null ? (
+        <p className="px-5 pt-2 text-muted">
+          This trace has too many steps to draw as a flow. Its steps are all here.
+        </p>
+      ) : (
+        <>
+          <FlowView
+            trace={trace}
+            graph={graph}
+            playback={playback}
+            gists={gists.data}
+            gistsFailed={gists.isError}
+            verdicts={verdicts}
+            selectedId={selectedId}
+            workspaceId={workspaceId}
+            traceId={traceId}
+          />
+          <PlaybackBar trace={trace} playback={playback} gists={gists.data} />
+        </>
+      )}
+      <section
+        aria-label="Steps"
+        className="flex h-[55dvh] min-h-64 min-w-0 shrink-0 flex-col @min-[860px]:h-auto @min-[860px]:flex-1"
+      >
+        <StepTree
+          trace={trace}
+          workspaceId={workspaceId}
+          traceId={traceId}
+          selectedId={selectedId}
+          initialStepId={selectedId}
+          playheadMs={playback.moment?.atMs ?? null}
+        />
+      </section>
+    </>
+  );
+}
+
 export function TracePage() {
   const { workspaceId, traceId } = useParams({ from: ROUTE });
   const search = useSearch({ from: ROUTE });
@@ -123,6 +193,8 @@ export function TracePage() {
   const openingStep = useOpeningStep(traceId, trace?.defaultStepId ?? null);
   const selectedId = search.step ?? openingStep;
   const selectedRow = trace && selectedId !== null ? rowById(trace.rows, selectedId) : null;
+  const rows = trace?.rows;
+  const graph = useMemo(() => (rows ? flowOf(rows) : null), [rows]);
   const title = trace ? (trace.headName ?? "unnamed") : "Trace";
 
   return (
@@ -143,14 +215,13 @@ export function TracePage() {
       {trace ? <RootNote trace={trace} /> : null}
       <div className="@container flex min-h-64 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col @min-[860px]:flex-row">
-          <section
-            aria-label="Steps"
-            className="flex h-[55dvh] min-h-64 min-w-0 shrink-0 flex-col @min-[860px]:h-auto @min-[860px]:flex-[999_1_520px]"
-          >
+          <div className="flex min-w-0 shrink-0 flex-col @min-[860px]:flex-[999_1_520px]">
             {tree.isPending ? (
-              <StateView kind="loading" />
+              <section aria-label="Steps">
+                <StateView kind="loading" />
+              </section>
             ) : !trace ? (
-              <div>
+              <section aria-label="Steps">
                 <StateView kind="error" error={tree.error} onRetry={() => void tree.refetch()} />
                 {isNotFound(tree.error) ? (
                   <div className="px-5">
@@ -167,22 +238,24 @@ export function TracePage() {
                     </Button>
                   </div>
                 ) : null}
-              </div>
+              </section>
             ) : trace.rows.length === 0 ? (
-              <StateView kind="empty" title="This trace has no steps yet">
-                Runs appear here as soon as they are received.
-              </StateView>
+              <section aria-label="Steps">
+                <StateView kind="empty" title="This trace has no steps yet">
+                  Runs appear here as soon as they are received.
+                </StateView>
+              </section>
             ) : (
-              <StepTree
+              <Journey
                 key={traceId}
                 trace={trace}
+                graph={graph}
+                selectedId={selectedId}
                 workspaceId={workspaceId}
                 traceId={traceId}
-                selectedId={selectedId}
-                initialStepId={selectedId}
               />
             )}
-          </section>
+          </div>
           <aside
             aria-label="Step detail"
             className="flex min-w-0 flex-col gap-4 bg-panel p-5 @min-[860px]:flex-[1_1_340px] @min-[860px]:overflow-y-auto"
@@ -193,6 +266,15 @@ export function TracePage() {
                 ? `Showing ${selectedRow.placeholder ? "not received" : (selectedRow.name ?? "unnamed")}`
                 : null}
             </output>
+            {trace && selectedId !== null ? (
+              <StepLinks
+                trace={trace}
+                graph={graph}
+                stepId={selectedId}
+                workspaceId={workspaceId}
+                traceId={traceId}
+              />
+            ) : null}
             <StepDetail
               key={`${traceId}:${selectedId ?? ""}`}
               workspaceId={workspaceId}

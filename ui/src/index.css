@@ -37,6 +37,46 @@
     color: var(--panel);
   }
 
+  /*
+   * The scrubber of a trace: a thin track, filled up to the moment on show (`--at`), with a
+   * thumb that takes a finger. Two blocks, because a browser drops a rule whose selector it
+   * does not know.
+   */
+  .scrubber {
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .scrubber::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(to right, var(--mark) var(--at), var(--sel) var(--at));
+  }
+
+  .scrubber::-moz-range-track {
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(to right, var(--mark) var(--at), var(--sel) var(--at));
+  }
+
+  .scrubber::-webkit-slider-thumb {
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    margin-top: -6px;
+    border-radius: 9px;
+    background: var(--mark);
+  }
+
+  .scrubber::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--mark);
+  }
+
   ::placeholder {
     color: var(--muted);
     opacity: 1;
@@ -45,9 +85,21 @@
 
 /* The only motion in the app: docs/ui.md section 2.6. */
 @media (prefers-reduced-motion: no-preference) {
+  /* The way the work goes at the moment on show, while a trace is played back. */
+  .flow-now {
+    animation: flow 0.6s linear infinite;
+    stroke-dasharray: 7 5;
+  }
+
   .orbit-moving {
     animation: orbit 3s linear infinite;
     transform-origin: 10px 10px;
+  }
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -12;
   }
 }
 

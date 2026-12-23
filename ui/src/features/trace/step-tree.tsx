@@ -45,6 +45,12 @@ const INDENT_PX = 16;
 /** Past this the name would have no room left: aria-level still carries the true depth. */
 const MAX_INDENT_PX = 120;
 
+/** Where the bars are across the rows: the tracks of TEMPLATE, its gaps and the row's padding. */
+const BARS: CSSProperties = { left: 12 + 210 + 12, right: 12 + 64 + 12 };
+
+const playheadPercent = (ms: number, axis: TimeAxis): number =>
+  Math.min(Math.max(((ms - axis.startMs) / axis.spanMs) * 100, 0), 100);
+
 type StepTreeProps = {
   trace: LoadedTrace;
   workspaceId: string;
@@ -52,6 +58,8 @@ type StepTreeProps = {
   selectedId: string | null;
   /** Where the current step is, so it is in view when the tree first opens. */
   initialStepId: string | null;
+  /** The moment that plays, which the bars show as a line; null when nothing plays. */
+  playheadMs?: number | null;
 };
 
 function timeText(row: StepRow): string {
@@ -235,6 +243,7 @@ export function StepTree({
   traceId,
   selectedId,
   initialStepId,
+  playheadMs = null,
 }: StepTreeProps) {
   const { rows } = trace;
   const navigate = useNavigate({ from: "/w/$workspaceId/traces/$traceId" });
@@ -465,6 +474,19 @@ export function StepTree({
           </div>
         </div>
         <div role="rowgroup" className="relative" style={{ height: virtualizer.getTotalSize() }}>
+          {playheadMs === null ? null : (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 z-2"
+              style={BARS}
+            >
+              <span
+                data-playhead=""
+                className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-mark"
+                style={{ left: `${playheadPercent(playheadMs, axis)}%` }}
+              />
+            </div>
+          )}
           {items.map((item) => {
             const row = rows[visible[item.index] as number] as StepRow;
             return (

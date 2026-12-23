@@ -29,7 +29,7 @@ const entry = (fields: Partial<Feedback> = {}): Feedback => ({
   target: "run",
   run_id: STEP,
   trace_id: TRACE_ID,
-  key: "correctness",
+  key: "helpfulness",
   score: 0,
   comment: "the reply states a policy the agent never received",
   source_type: "app",
@@ -99,7 +99,7 @@ describe("feedback on a step", () => {
       }),
     );
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     expect(within(aside).queryByText("other-step")).toBeNull();
     expect(
       within(aside).getByText("the reply states a policy the agent never received"),
@@ -154,23 +154,23 @@ describe("feedback on a step", () => {
   });
 
   it("keeps the panel when feedback cannot be read, and offers a retry", async () => {
-    let calls = 0;
+    // The flow and the panel each read it when they open, so it stays down until Try again.
+    let down = true;
     renderApp(
       TRACE,
       routes({
-        "GET /feedback": () => {
-          calls += 1;
-          return calls === 1
+        "GET /feedback": () =>
+          down
             ? new ApiFailure(500, "internal", "feedback down")
-            : { items: [entry()], next_cursor: null };
-        },
+            : { items: [entry()], next_cursor: null },
       }),
     );
     const aside = await panel();
     await within(aside).findByText("feedback down");
     expect(within(aside).getByRole("heading", { level: 2 })).toBeTruthy();
+    down = false;
     fireEvent.click(within(aside).getByRole("button", { name: "Try again" }));
-    expect(await within(aside).findByText("correctness")).toBeTruthy();
+    expect(await within(aside).findByText("helpfulness")).toBeTruthy();
   });
 
   it("loads more feedback on request", async () => {
@@ -368,7 +368,7 @@ describe("feedback on a step", () => {
       }),
     );
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
     const field = within(aside).getByLabelText<HTMLSelectElement>("Score");
     expect(field.value).toBe("true");
@@ -388,7 +388,7 @@ describe("feedback on a step", () => {
       }),
     );
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
     fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "" } });
     fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
@@ -405,7 +405,7 @@ describe("feedback on a step", () => {
       }),
     );
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
     fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "1" } });
     fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
@@ -424,7 +424,7 @@ describe("feedback on a step", () => {
       }),
     );
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
     fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
     await within(aside).findByRole("button", { name: "Edit" });
@@ -440,7 +440,7 @@ describe("feedback on a step", () => {
   it("deletes after a confirmation", async () => {
     const { api } = renderApp(TRACE, routes({ "DELETE /feedback/{feedback_id}": () => undefined }));
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
     expect(api.requestsTo("DELETE /feedback/{feedback_id}")).toHaveLength(0);
     expect(within(aside).getByText(/cannot be undone/)).toBeTruthy();
@@ -453,7 +453,7 @@ describe("feedback on a step", () => {
   it("puts the delete question on the focus path, on the safe answer", async () => {
     const { api } = renderApp(TRACE, routes({ "DELETE /feedback/{feedback_id}": () => undefined }));
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
 
     fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
 
@@ -481,17 +481,17 @@ describe("feedback on a step", () => {
       }),
     );
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
     fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
     expect(await within(aside).findByText("Not allowed")).toBeTruthy();
-    expect(within(aside).getByText("correctness")).toBeTruthy();
+    expect(within(aside).getByText("helpfulness")).toBeTruthy();
   });
 
   it("takes the keyboard into a form that opens in place of its button", async () => {
     renderApp(TRACE, routes());
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
 
     fireEvent.click(within(aside).getByRole("button", { name: "Add feedback" }));
     expect(document.activeElement).toBe(within(aside).getByLabelText(/^Key/));
@@ -527,7 +527,7 @@ describe("feedback on a step", () => {
   it("hands the keyboard to Edit when an edit ends, and to Delete when a delete is kept", async () => {
     renderApp(TRACE, routes());
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
     fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -544,7 +544,7 @@ describe("feedback on a step", () => {
   it("hands the keyboard on when a deleted entry leaves the page", async () => {
     renderApp(TRACE, routes({ "DELETE /feedback/{feedback_id}": () => undefined }));
     const aside = await panel();
-    await within(aside).findByText("correctness");
+    await within(aside).findByText("helpfulness");
     fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
     fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
     await waitFor(() =>

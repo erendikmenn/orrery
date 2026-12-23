@@ -36,7 +36,9 @@ export type TraceModel = {
   /** A real run has no end yet, so the trace is polled. */
   open: boolean;
   failedCount: number;
-  /** Which step opens first: the first failure, else the first real run. */
+  /** Where the first failure began: see `originOf`. */
+  originId: string | null;
+  /** Which step opens first: where the first failure began, else the first real run. */
   defaultStepId: string | null;
   /**
    * The head's id from `head_run_id`. The server names a head even when it is past the
@@ -45,6 +47,8 @@ export type TraceModel = {
   headId: string | null;
   headName: string | null;
   headProjectId: string | null;
+  /** The projects its runs are in: a trace can span more than one. */
+  projectIds: string[];
   /** Whether the trace's root was delivered. */
   rootState: RootState;
   /** The trace has no root and its unstored parents are known to be in another process. */
@@ -83,6 +87,24 @@ function noteOf(run: TraceTree["runs"][number], underPlaceholder: boolean): stri
   return problems.length > 0 ? `${problems.join(" and ")}: displayed edge repaired` : null;
 }
 
+/**
+ * Where a failure began: the first failed step with no failed step inside it. An error
+ * travels up through its parents, so the outermost failed step only repeats it.
+ */
+export function originOf(rows: StepRow[]): string | null {
+  let origin: StepRow | null = null;
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index] as StepRow;
+    if (origin !== null && index >= origin.subtreeEnd) {
+      break;
+    }
+    if (row.status === "error" && !row.placeholder) {
+      origin = row;
+    }
+  }
+  return origin?.id ?? null;
+}
+
 /** The rows of a tree, flattened in one pass: `runs` arrive depth first with their depth. */
 export function prepareTrace(tree: TraceTree): TraceModel {
   const rows: StepRow[] = [];
@@ -92,8 +114,8 @@ export function prepareTrace(tree: TraceTree): TraceModel {
   let open = false;
   let failedCount = 0;
   let realCount = 0;
-  let firstError: string | null = null;
   let firstReal: string | null = null;
+  const projectIds = new Set<string>();
   type HeadCandidate = { id: string; name: string | null; projectId: string; depth: number };
   let namedHead: HeadCandidate | null = null;
   let shallowest: HeadCandidate | null = null;
@@ -119,13 +141,13 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     const endMs = run.end_time === null || run.end_time === undefined ? null : timeMs(run.end_time);
     if (!run.placeholder) {
       realCount += 1;
+      projectIds.add(run.project_id);
       earliestMs = Math.min(earliestMs, startMs);
       latestMs = Math.max(latestMs, startMs, endMs ?? startMs);
       open ||= endMs === null;
       firstReal ??= run.id;
       if (run.status === "error") {
         failedCount += 1;
-        firstError ??= run.id;
       }
       const here = {
         id: run.id,
@@ -162,6 +184,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     tree.end_time === null || tree.end_time === undefined ? null : timeMs(tree.end_time);
   const treeStartMs =
     tree.start_time === null || tree.start_time === undefined ? null : timeMs(tree.start_time);
+  const originId = originOf(rows);
   const finalHead = (namedHead ?? shallowest) as HeadCandidate | null;
 
   return {
@@ -175,10 +198,12 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     latestMs: Math.max(treeEndMs ?? -Infinity, latestMs),
     open,
     failedCount,
-    defaultStepId: firstError ?? firstReal,
+    originId,
+    defaultStepId: originId ?? firstReal,
     headId: finalHead?.id ?? null,
     headName: finalHead?.name ?? null,
     headProjectId: finalHead?.projectId ?? null,
+    projectIds: [...projectIds],
     rootState: tree.root_state,
     remoteParent: tree.remote_parent,
   };

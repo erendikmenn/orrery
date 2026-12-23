@@ -81,7 +81,8 @@ default, and **night**, its dark counterpart.
 - Few borders. Spacing and surface tone separate things; a line is the exception.
 - A pale sidebar, so the content leads.
 - No icon where a word is clearer. Controls are labelled with words.
-- No scroll animation, gradients, neon, glass, or shadows for decoration.
+- No scroll animation, gradients, neon, glass, or shadows for decoration. Motion says
+  something: which way the work went, while a trace is played back.
 - The orbit motif appears only in the logo and the loading state.
 - Dense but calm: rows are compact in type and 44 px tall.
 
@@ -90,15 +91,15 @@ default, and **night**, its dark counterpart.
 | Token | Use | Paper | Night |
 | --- | --- | --- | --- |
 | `bg` | Page | `#F3F8FD` | `#101C29` |
-| `panel` | Step detail, input fill, text on `mark` | `#FFFFFF` | `#152435` |
+| `panel` | Step detail, playback bar, a step of the flow, input fill, text on `mark` | `#FFFFFF` | `#152435` |
 | `side` | Sidebar | `#E6F0FA` | `#0C1621` |
 | `ink` | Text | `#14273A` | `#E6EFF8` |
 | `muted` | Secondary text, labels, placeholders, form control borders | `#4A6076` | `#9DB2C7` |
 | `line` | The few separating lines | `#D3E2F0` | `#23384D` |
 | `hover` | Hovered row or control | `#E3EEF9` | `#1B2D41` |
 | `sel` | Selected row, current nav item | `#D3E5F7` | `#213B57` |
-| `bar` | Waterfall bars, chart marks | `#7DB1E1` | `#4E7EAD` |
-| `mark` | "You are here", main action, focus ring | `#14609F` | `#8CC4F8` |
+| `bar` | Waterfall bars, lines of the flow, chart marks | `#7DB1E1` | `#4E7EAD` |
+| `mark` | "You are here", the moment being played, main action, focus ring | `#14609F` | `#8CC4F8` |
 | `wash` | Behind `mark` text | `#DCEBFA` | `#1A3653` |
 | `accent` | "Look here" | `#B3261E` | `#FF9A8A` |
 | `soft` | Behind `accent` text | `#FCE9E7` | `#40242A` |
@@ -241,10 +242,19 @@ particular.
   per depth, capped at 120 px so a deep name keeps room; `aria-level` keeps the true
   depth. Bars 10 px tall, radius 3 px, positioned in percent of the trace
   duration, in `bar`, or in `accent` for an error.
-- **Trace page.** Steps `flex: 999 1 520px` beside the detail panel
-  `flex: 1 1 340px` on `panel`, padding 20 px, gap 16 px. When they do not fit, the
-  panel wraps below the steps, which keep 55% of the window's height (at least 256 px)
-  however long the panel is, so a step scrolled into view stays there.
+- **Trace page.** Two columns: what moves, `flex: 999 1 520px`, beside the detail panel
+  `flex: 1 1 340px` on `panel`, padding 20 px, gap 16 px. The first stacks the flow, as
+  tall as its picture and at most 60% of the window, the playback bar on `panel`, and the
+  steps, which take the rest and at least 256 px. When the columns do not fit, the
+  panel wraps below, and the steps keep 55% of the window's height however long the panel
+  is, so a step scrolled into view stays there.
+- **Flow.** Cards of 200 px by 96 px, radius 8 px, a ring of 1 px in `line`: `panel` for a
+  step, `wash` for the request, the answer and what runs at the moment on show, `soft` for
+  a failure, `bg` for what has not started. A step with steps inside is a box on `side`
+  around them, every second level on `bg`. Lines are 1.5 px in `bar`, `line` where nothing
+  has gone yet. The step being read, or the moment being played, has a ring of 2 px in
+  `mark`. The picture shrinks to 85% by itself; Fit in view shrinks it further, at the
+  reader's word, because its text is then small.
 - **Detail panel.** Title and kind; three-column facts (Duration, Tokens, Model);
   an error block when there is one (`soft`, accent mono text, radius 6 px, padding
   10 px 12 px); then Input, Output and Feedback.
@@ -283,8 +293,11 @@ particular.
   URL. A virtualized list keeps the element holding the focus in the page however far
   it scrolls.
 - Status is always a word, never colour alone.
-- The loading animation is the only motion in the app, and it stops under
-  `prefers-reduced-motion`, leaving a static logo and the word Loading.
+- Three things move, and all of them stop under `prefers-reduced-motion`: the loading
+  animation, leaving a static logo and the word Loading; the line of the flow the work goes
+  along at the moment being played, whose dashes run; and the flow itself, which glides to
+  the step on show and jumps there instead. Playing a trace back only ever starts on a
+  press, and each moment is also told in words.
 - Links in running text are `ink` and underlined, not accent, because a link is
   not an error.
 
@@ -796,8 +809,8 @@ says so. The runs view reaches every run its list shows.
 
 ### 7.4 Trace detail
 
-**Purpose.** Understand one trace: what ran, in what order, for how long, and what
-failed. This is the screen the design is centred on.
+**Purpose.** Follow one request: how it moved through the agent, what came out at which
+moment, and where it broke. This is the screen the design is centred on.
 
 **Route.** `/w/$workspaceId/traces/$traceId?step=<run id>`. It is not nested under a
 project: a trace can span projects, and a deleted project's traces stay readable by
@@ -807,6 +820,8 @@ id.
 
 - Tree and waterfall: `getTrace`, plus `getProject` for the breadcrumb. A 404 there
   only drops the project name.
+- What each step says in the flow: `queryRuns` filtered to the trace, whose previews are
+  enough for one line; at most the first 1,000 steps.
 - Step detail: `getRun` with the `trace_id` hint, `getRunPayload`, `getRunAttachment`.
 - Feedback: `listFeedback` with `trace_id` once for the trace, `listFeedbackConfigs`,
   `createFeedback`, `updateFeedback`, `deleteFeedback`.
@@ -817,21 +832,47 @@ id.
 "1 step failed" in accent, counted from `runs`. When `run_count` exceeds the real runs returned
 it reads "at least 1 step failed". Trace token and cost totals sit beside it.
 
+**Flow.** The trace drawn as the architecture the request went through, from a Request card
+to an Answer card. The graph is inferred, because no SDK sends one: steps of one parent
+with the same name and type are one place, with a count such as "llm ×2"; places that ran
+one after another are joined by a line in the order their calls began, and places that
+overlapped are side by side. A line that goes back shows a loop. A step with steps inside
+opens and closes. Each card says what it is, how long it took or how it stands, and one
+line of what came out of it; the card of the innermost failed step says "broke here". A
+card is a link to its step, and a card of several calls to the last one, or to the failed
+one. Between two crowds of parallel places the lines are thinned out. A trace of more than
+5,000 steps, or with more than 200 different places on one level, has no flow, and the page
+says so.
+
+**Playback.** Replay goes through the trace one start or end at a time, in the order they
+happened and at an even pace, whatever the real gaps were. The flow, a line across the
+waterfall and a sentence such as "1.12 s web-arama returned" show the same moment. Back,
+Next, the slider and Go to the failure stop it at a moment, which opens that step in the
+panel and the URL; while it plays no step is read. Show all returns to the whole trace.
+
 **Tree and waterfall** share one row per step: name, bar, time.
 
 - `runs` arrive in `dotted_order` with `depth`, so rows flatten in one pass. Collapse
   state is client-side. `rendered_parent_run_id` is the displayed parent.
 - The time axis runs from the trace's `start_time` to its `end_time` or, while it is
   open, the last poll. Five ticks.
-- Default selection: the first run with status `error`, else the first real run,
-  decided once when the tree first answers. A poll that finds an earlier failure does
+- Default selection: where a failure began, which is the innermost failed step under the
+  first failed one, else the first real run, decided once when the tree first answers. A poll that finds an earlier failure does
   not move it.
 - An error step has an accent name and bar.
 
 **Step detail** is the panel of section 2.5. Duration from `latency_ms`. Tokens are
 the rolled-up `total_tokens`, and the run's own usage (`usage_details`) is in More.
-Model from `model`. Then the error block, Input, Output, and Feedback with an add
-form. A More disclosure holds tags, metadata (from `extra.metadata`, since the
+Model from `model`. Then the error block, Input, Output, and Feedback with an
+add form. A failed step that only passes on what broke inside it links to where it broke,
+and a place called several times has Previous and Next.
+
+Input and Output read as a person would say them: the messages of a conversation with
+their tool calls, or the one text the payload holds, in the shapes OpenAI, Anthropic
+and LangChain send, and those OpenTelemetry spans are stored in. JSON, beside the heading, shows the payload itself, and
+it is what shows when none of these shapes fits.
+
+A More disclosure holds tags, metadata (from `extra.metadata`, since the
 flattened `metadata` is cut at 1,024 bytes), events, attributes, `serialized`, span
 links, attachments, first token time, and ids including `otel_trace_id` and
 `otel_span_id`. A span link opens its own trace at that run.
