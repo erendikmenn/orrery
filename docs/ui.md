@@ -66,18 +66,20 @@ scope. Interface language is English.
 
 ## 2. Design rules
 
-orrery has two looks of the same screens: **paper**, a warm light theme and the
+orrery has two looks of the same screens: **paper**, a light blue theme and the
 default, and **night**, its dark counterpart.
 
 ### 2.1 Principles
 
-- Warm neutral surfaces.
-- **Exactly one accent colour, and it means "look here":** an error, or something
-  that needs attention. It is never decoration. A view with nothing wrong shows
-  no accent, apart from a focus ring.
+- Light blue surfaces on a white panel.
+- **Two colours carry meaning.** `mark`, a blue, says "you are here" or "press this":
+  the current nav item, a main action, the focus ring.
+  `accent`, a red, says "look here": an error, or something that needs attention. A
+  view with nothing wrong shows no `accent`. Neither is decoration, and neither says
+  anything that a word beside it does not.
 - Sans for text. Mono for data: tokens, durations, costs, ids, payloads.
 - Few borders. Spacing and surface tone separate things; a line is the exception.
-- A dim sidebar, so the content leads.
+- A pale sidebar, so the content leads.
 - No icon where a word is clearer. Controls are labelled with words.
 - No scroll animation, gradients, neon, glass, or shadows for decoration.
 - The orbit motif appears only in the logo and the loading state.
@@ -87,17 +89,19 @@ default, and **night**, its dark counterpart.
 
 | Token | Use | Paper | Night |
 | --- | --- | --- | --- |
-| `bg` | Page | `#F6F3EC` | `#191815` |
-| `panel` | Step detail, input fill | `#FBF9F4` | `#1F1E1A` |
-| `side` | Sidebar | `#EFEBE2` | `#141310` |
-| `ink` | Text | `#24211C` | `#ECE8DF` |
-| `muted` | Secondary text, labels, placeholders, form control borders | `#6A645A` | `#A39C8F` |
-| `line` | The few separating lines | `#E3DED3` | `#2E2C27` |
-| `hover` | Hovered row or control | `#EDE8DD` | `#26241F` |
-| `sel` | Selected row, current nav item | `#E8E2D5` | `#2D2B25` |
-| `bar` | Waterfall bars, chart marks | `#9C9486` | `#77705F` |
-| `accent` | "Look here", focus ring | `#BD3B18` | `#F2875F` |
-| `soft` | Behind accent text | `#F8E8E0` | `#3A231A` |
+| `bg` | Page | `#F3F8FD` | `#101C29` |
+| `panel` | Step detail, input fill, text on `mark` | `#FFFFFF` | `#152435` |
+| `side` | Sidebar | `#E6F0FA` | `#0C1621` |
+| `ink` | Text | `#14273A` | `#E6EFF8` |
+| `muted` | Secondary text, labels, placeholders, form control borders | `#4A6076` | `#9DB2C7` |
+| `line` | The few separating lines | `#D3E2F0` | `#23384D` |
+| `hover` | Hovered row or control | `#E3EEF9` | `#1B2D41` |
+| `sel` | Selected row, current nav item | `#D3E5F7` | `#213B57` |
+| `bar` | Waterfall bars, chart marks | `#7DB1E1` | `#4E7EAD` |
+| `mark` | "You are here", main action, focus ring | `#14609F` | `#8CC4F8` |
+| `wash` | Behind `mark` text | `#DCEBFA` | `#1A3653` |
+| `accent` | "Look here" | `#B3261E` | `#FF9A8A` |
+| `soft` | Behind `accent` text | `#FCE9E7` | `#40242A` |
 
 These are CSS custom properties in `ui/src/design/tokens.css`, exposed to Tailwind v4
 through `@theme`, which also removes Tailwind's own palette. No other colour may
@@ -108,47 +112,51 @@ appear in component code, and a unit test scans the source for one.
 WCAG 2 ratios of these tokens, computed from the values above. Text must reach
 4.5:1 on every surface it sits on.
 
-| Text on | `bg` | `panel` | `side` | `hover` | `sel` | `soft` |
-| --- | --- | --- | --- | --- | --- | --- |
-| Paper `ink` | 14.47 | 15.24 | 13.48 | 13.13 | 12.43 | 13.45 |
-| Paper `muted` | 5.29 | 5.57 | 4.93 | 4.80 | 4.54 | 4.91 |
-| Paper `accent` | 4.98 | 5.25 | 4.64 | 4.52 | **4.28** | 4.63 |
-| Night `ink` | 14.52 | 13.64 | 15.19 | 12.68 | 11.57 | 11.97 |
-| Night `muted` | 6.52 | 6.12 | 6.82 | 5.69 | 5.20 | 5.37 |
-| Night `accent` | 7.11 | 6.68 | 7.44 | 6.21 | 5.67 | 5.86 |
+| Text on | `bg` | `panel` | `side` | `hover` | `sel` | `wash` | `soft` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Paper `ink` | 14.23 | 15.21 | 13.18 | 12.94 | 11.82 | 12.53 | 13.00 |
+| Paper `muted` | 6.09 | 6.51 | 5.64 | 5.54 | 5.06 | 5.36 | 5.56 |
+| Paper `accent` | 6.12 | 6.54 | 5.67 | 5.56 | 5.08 | 5.39 | 5.59 |
+| Paper `mark` | 6.14 | 6.56 | 5.68 | 5.58 | 5.09 | 5.40 | 5.60 |
+| Night `ink` | 14.81 | 13.53 | 15.68 | 12.06 | 9.88 | 10.65 | 12.01 |
+| Night `muted` | 7.89 | 7.21 | 8.35 | 6.42 | 5.27 | 5.67 | 6.40 |
+| Night `accent` | 8.39 | 7.67 | 8.89 | 6.84 | 5.60 | 6.04 | 6.81 |
+| Night `mark` | 9.32 | 8.51 | 9.86 | 7.59 | 6.22 | 6.70 | 7.56 |
 
-One pair fails: paper `accent` on `sel`, which is the row of a selected failed
-step. **Rule: a selected row whose text is accent uses `soft` instead of `sel`** in
-both themes. That adds no colour and keeps the meaning. A unit test computes the
-ratio of every text and surface pair in both themes, and fails on any pair below 4.5
-other than this one.
+Every pair passes in both themes, and a unit test fails on any that does not. **A
+selected row whose text is accent still uses `soft` instead of `sel`**, so a failure
+keeps its own ground when it is the row being read.
+
+One control is filled: the submit button of a form, `panel` text on `mark` (`.solid` in
+`ui/src/index.css`), at 6.56 on paper and 8.51 at night. Other main actions are words in
+`mark`.
 
 **Form control borders.** The border of an input or select is what shows where the
 control is, so it needs 3:1 against the colours beside it (WCAG 2.1 success criterion
 1.4.11, non-text contrast): its own `panel` fill and the surface it sits on. It uses
 `muted`, an existing token, at these ratios from the same formula:
 
-| `muted` border on | `bg` | `panel` | `side` | `hover` | `sel` | `soft` |
-| --- | --- | --- | --- | --- | --- | --- |
-| Paper | 5.29 | 5.57 | 4.93 | 4.80 | 4.54 | 4.91 |
-| Night | 6.52 | 6.12 | 6.82 | 5.69 | 5.20 | 5.37 |
+| `muted` border on | `bg` | `panel` | `side` | `hover` | `sel` | `wash` | `soft` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Paper | 6.09 | 6.51 | 5.64 | 5.54 | 5.06 | 5.36 | 5.56 |
+| Night | 7.89 | 7.21 | 8.35 | 6.42 | 5.27 | 5.67 | 6.40 |
 
 Of the tokens that draw lines, bars and secondary text, only `muted` passes on every
-surface in both themes. Lowest and highest ratio over the six surfaces:
+surface in both themes. Lowest and highest ratio over the seven surfaces:
 
 | Border candidate | Paper | Night |
 | --- | --- | --- |
-| `muted` | 4.54 to 5.57 | 5.20 to 6.82 |
-| `bar` | 2.33 to 2.85 | 2.88 to 3.78 |
-| `line` | 1.04 to 1.27 | 1.01 to 1.33 |
+| `muted` | 5.06 to 6.51 | 5.27 to 8.35 |
+| `bar` | 1.76 to 2.27 | 2.69 to 4.26 |
+| `line` | 1.03 to 1.32 | 1.03 to 1.51 |
 
-`ink` and `accent` also reach 3:1 everywhere, but `ink` is the colour of text and
-`accent` marks a failure and the focus ring, so neither draws a control. The token
-test computes this table and pins it, and a scan of the source holds every border
+`ink`, `accent` and `mark` also reach 3:1 everywhere, but `ink` is the colour of text,
+`accent` marks a failure and `mark` where the reader is, so none draws a control. The
+token test computes this table and pins it, and a scan of the source holds every border
 drawn all round, which only a control has, to `muted`.
 
-`bar` and `line` stay below 3:1 on paper (`bar` on `bg` is 2.71, `line` on `bg` is
-1.21). Nothing may depend on them alone: every bar has its duration as text beside
+`bar` and `line` stay below 3:1 on paper (`bar` on `bg` is 2.13, `line` on `bg` is
+1.24). Nothing may depend on them alone: every bar has its duration as text beside
 it, `line` only separates, and every input has a label.
 
 ### 2.4 Type
@@ -197,7 +205,7 @@ particular.
 - **Frame.** A flex row that wraps. Sidebar `flex: 1 1 200px` on `side`, padding
   16 px 10 px. Main area `flex: 999 1 560px`, `min-width: 0`.
 - **Sidebar.** Logo and wordmark, then nav items: 44 px tall, radius 6 px, padding
-  0 10 px, `muted` text. The current item is `ink`, 500, on `sel`. At the bottom,
+  0 10 px, `muted` text. The current item is `mark`, 500, on `sel`. At the bottom,
   12 px `muted`: workspace name, then project name.
 - **Nav.** Project group: Traces, Threads, Stats, Feedback. Workspace group:
   Datasets, Experiments, Evaluators, Review queues, Settings.
@@ -247,7 +255,7 @@ particular.
 ### 2.6 Interaction and accessibility
 
 - Touch targets at least 44 px.
-- Everything is keyboard reachable, with a visible focus ring: 2 px solid `accent`,
+- Everything is keyboard reachable, with a visible focus ring: 2 px solid `mark`,
   offset -2 px, on `:focus-visible`.
 - Rows that open something are real links, so they can open in a new tab and are
   shareable. The other values of a row sit above its link, so a tooltip shows and text
@@ -256,7 +264,7 @@ particular.
 - What changes without focus moving reaches a screen reader: errors use `role=alert`,
   and a list's count sits in a live region that is always on the page.
 - A pressed toggle shows it with a fill and an underline, never colour alone. Errors
-  only fills with `soft`, because `accent` on `sel` is below 4.5:1 on paper.
+  only fills with `soft`, the ground of `accent`.
 - A Skip to content link comes first, visible only on focus, and lands on the page's
   `h1`.
 - A change of path moves focus to the new page's `h1`, which is also how a screen
@@ -295,10 +303,10 @@ verbatim. An unknown value must never break a view.
 
 ### 2.8 Theme selection
 
-Settings offers three choices: System, Paper and Night.
+Settings offers three choices: Light (paper), Night and System.
 
-- With nothing chosen, the app follows `prefers-color-scheme`: dark gives night,
-  anything else gives paper.
+- With nothing chosen, the app is paper, whatever the browser prefers.
+- System follows `prefers-color-scheme`: dark gives night, anything else gives paper.
 - The choice is a per-browser convenience in `localStorage`, read inside
   `try/catch`. If storage fails, behave as if nothing was chosen.
 - `<html data-theme>` carries the result. `ui/public/theme-init.js`, a small
@@ -306,7 +314,7 @@ Settings offers three choices: System, Paper and Night.
   security policy forbids inline script ([section 5](#5-serving-the-assets)). A unit
   test runs that file and holds it to the rule of `ui/src/design/theme.ts`.
 - A choice made in another tab, and a change of the browser's preference while
-  nothing is chosen, apply at once.
+  System is chosen, apply at once.
 
 ## 3. Stack and code layout
 

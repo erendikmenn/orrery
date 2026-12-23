@@ -30,8 +30,8 @@ const VIEWS = {
   phone: { width: 360, height: 740 },
 };
 const THEMES = {
-  paper: { colorScheme: "light", background: "rgb(246, 243, 236)" },
-  night: { colorScheme: "dark", background: "rgb(25, 24, 21)" },
+  paper: { colorScheme: "light", background: "rgb(243, 248, 253)" },
+  night: { colorScheme: "dark", background: "rgb(16, 28, 41)" },
 };
 
 let browser;
@@ -229,6 +229,15 @@ async function openPage(origin, options = {}) {
     colorScheme: "light",
     ...options,
   });
+  // With nothing chosen the app is paper. A test that asks for the browser's dark look
+  // chooses System, which is what follows the browser.
+  if (options.colorScheme === "dark") {
+    await context.addInitScript(() => {
+      if (window.localStorage.getItem("orrery.theme") === null) {
+        window.localStorage.setItem("orrery.theme", "system");
+      }
+    });
+  }
   const page = await context.newPage();
   const problems = [];
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
@@ -577,7 +586,7 @@ test("General renames, lists, switches and keeps the theme across the tabs", { s
   assert.equal(await theme(), "night");
   await page.getByRole("navigation", { name: "Settings sections" }).getByText("General").click();
   await page.getByRole("button", { name: "Night", pressed: true }).waitFor();
-  await page.getByRole("button", { name: "Paper" }).click();
+  await page.getByRole("button", { name: "Light" }).click();
   assert.equal(await theme(), "paper");
   await closePage(page);
 });

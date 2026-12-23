@@ -360,6 +360,15 @@ async function openPage(origin, options = {}) {
     colorScheme: "light",
     ...options,
   });
+  // With nothing chosen the app is paper. A test that asks for the browser's dark look
+  // chooses System, which is what follows the browser.
+  if (options.colorScheme === "dark") {
+    await context.addInitScript(() => {
+      if (window.localStorage.getItem("orrery.theme") === null) {
+        window.localStorage.setItem("orrery.theme", "system");
+      }
+    });
+  }
   // A violation of the content security policy is an event in the page, whatever the console
   // says of it; this logs it in the words the listener below looks for.
   await context.addInitScript(() => {

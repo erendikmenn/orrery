@@ -86,7 +86,7 @@ afterEach(() => {
 });
 
 describe("resolveTheme", () => {
-  it("is paper unless the browser prefers dark, until the user chooses", () => {
+  it("follows the browser when the user chose System", () => {
     expect(resolveTheme("system", false)).toBe("paper");
     expect(resolveTheme("system", true)).toBe("night");
   });
@@ -99,14 +99,16 @@ describe("resolveTheme", () => {
 
 describe("the script that runs before first paint", () => {
   const cases: [string | null, boolean, ThemeChoice][] = [
-    [null, false, "system"],
-    [null, true, "system"],
+    [null, false, "paper"],
+    [null, true, "paper"],
+    ["system", false, "system"],
+    ["system", true, "system"],
     ["paper", false, "paper"],
     ["paper", true, "paper"],
     ["night", false, "night"],
     ["night", true, "night"],
-    ["nonsense", false, "system"],
-    ["nonsense", true, "system"],
+    ["nonsense", false, "paper"],
+    ["nonsense", true, "paper"],
   ];
 
   it("agrees with resolveTheme in every case", () => {
@@ -117,7 +119,7 @@ describe("the script that runs before first paint", () => {
 
   it("treats blocked storage as nothing chosen", () => {
     expect(runInitScript("night", false, true)).toBe("paper");
-    expect(runInitScript("paper", true, true)).toBe("night");
+    expect(runInitScript("system", true, true)).toBe("paper");
   });
 
   it("is loaded as a same-origin file before the app and any stylesheet", () => {
@@ -129,14 +131,18 @@ describe("the script that runs before first paint", () => {
 });
 
 describe("startTheme", () => {
-  it("defaults to paper in a browser that prefers light", () => {
-    useSystem(false);
+  it("defaults to paper, also in a browser that prefers dark", () => {
+    const media = useSystem(true);
     stop = startTheme();
+    expect(shownTheme()).toBe("paper");
+    media.change(false);
+    media.change(true);
     expect(shownTheme()).toBe("paper");
   });
 
-  it("follows the browser until the user chooses", () => {
+  it("follows the browser once System is chosen", () => {
     const media = useSystem(false);
+    window.localStorage.setItem(THEME_STORAGE_KEY, "system");
     stop = startTheme();
     media.change(true);
     expect(shownTheme()).toBe("night");
@@ -144,8 +150,9 @@ describe("startTheme", () => {
     expect(shownTheme()).toBe("paper");
   });
 
-  it("stops following the browser once the user chooses", () => {
+  it("stops following the browser once the user chooses again", () => {
     const media = useSystem(false);
+    window.localStorage.setItem(THEME_STORAGE_KEY, "system");
     stop = startTheme();
     chooseTheme("paper");
     media.change(true);
@@ -172,7 +179,7 @@ describe("startTheme", () => {
 describe("a browser that blocks storage", () => {
   it("reads as nothing chosen", () => {
     blockStorage();
-    expect(readThemeChoice()).toBe("system");
+    expect(readThemeChoice()).toBe("paper");
   });
 
   it("still applies a choice for this page", () => {
@@ -190,32 +197,38 @@ describe("ThemeControl", () => {
     stop = startTheme();
     render(<ThemeControl />);
 
-    const pressed = screen.getByRole("button", { name: "System" });
+    const pressed = screen.getByRole("button", { name: "Light" });
 
     expect(pressed.getAttribute("aria-pressed")).toBe("true");
     expect(pressed.className).toContain("aria-pressed:bg-sel");
     expect(pressed.className).toContain("aria-pressed:underline");
   });
 
-  it("shows what is chosen, stores a choice, and forgets it on System", () => {
-    useSystem(false);
+  it("shows what is chosen, stores a choice, and forgets it on Light", () => {
+    useSystem(true);
     stop = startTheme();
     render(<ThemeControl />);
     const pressed = (name: string) =>
       screen.getByRole("button", { name }).getAttribute("aria-pressed");
 
-    expect(pressed("System")).toBe("true");
+    expect(pressed("Light")).toBe("true");
 
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Night" }));
     });
     expect(pressed("Night")).toBe("true");
-    expect(pressed("System")).toBe("false");
+    expect(pressed("Light")).toBe("false");
     expect(shownTheme()).toBe("night");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("night");
 
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "System" }));
+    });
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
+    expect(shownTheme()).toBe("night");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Light" }));
     });
     expect(shownTheme()).toBe("paper");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();

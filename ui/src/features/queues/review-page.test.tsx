@@ -834,8 +834,10 @@ describe("the review loop", () => {
     const note = await screen.findByText(/can only be skipped/);
     const submit = submitButton();
     expect(submit.className.split(" ")).toContain("text-muted");
-    expect(submit.className.split(" ")).not.toContain("text-ink");
-    expect(screen.getByRole("button", { name: "Skip" }).className.split(" ")).toContain("text-ink");
+    expect(submit.className.split(" ")).not.toContain("solid");
+    expect(screen.getByRole("button", { name: "Skip" }).className.split(" ")).toContain(
+      "text-mark",
+    );
     expect(submit.getAttribute("aria-describedby")).toBe(note.id);
     expect(note.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

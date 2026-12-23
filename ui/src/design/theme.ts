@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-/** What the user chose. "system" means nothing was chosen: follow the browser. */
+/** What the user chose. With nothing chosen the app is paper, its own look. */
 export type ThemeChoice = "system" | "paper" | "night";
 export type Theme = "paper" | "night";
 
@@ -15,8 +15,10 @@ export function resolveTheme(choice: ThemeChoice, prefersDark: boolean): Theme {
   return choice;
 }
 
+const DEFAULT_CHOICE: ThemeChoice = "paper";
+
 function parseChoice(stored: string | null): ThemeChoice {
-  return stored === "paper" || stored === "night" ? stored : "system";
+  return stored === "system" || stored === "night" ? stored : DEFAULT_CHOICE;
 }
 
 /** Storage can throw or come back empty, and then nothing was chosen. */
@@ -24,13 +26,13 @@ export function readThemeChoice(): ThemeChoice {
   try {
     return parseChoice(window.localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
-    return "system";
+    return DEFAULT_CHOICE;
   }
 }
 
 function writeThemeChoice(choice: ThemeChoice): void {
   try {
-    if (choice === "system") {
+    if (choice === DEFAULT_CHOICE) {
       window.localStorage.removeItem(THEME_STORAGE_KEY);
     } else {
       window.localStorage.setItem(THEME_STORAGE_KEY, choice);
@@ -48,7 +50,7 @@ function systemIsDark(): boolean {
   }
 }
 
-let current: ThemeChoice = "system";
+let current: ThemeChoice = DEFAULT_CHOICE;
 const listeners = new Set<() => void>();
 
 function show(): void {

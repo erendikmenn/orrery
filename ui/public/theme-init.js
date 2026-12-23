@@ -7,13 +7,13 @@
   try {
     choice = window.localStorage.getItem("orrery.theme");
   } catch {
-    // Storage can be blocked: nothing was chosen.
+    // Storage can be blocked: nothing was chosen, which is paper.
   }
   try {
     dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   } catch {
     // No answer: paper.
   }
-  var night = choice === "night" || (choice !== "paper" && dark);
+  var night = choice === "night" || (choice === "system" && dark);
   document.documentElement.dataset.theme = night ? "night" : "paper";
 })();

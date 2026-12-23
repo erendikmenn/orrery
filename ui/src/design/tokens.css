@@ -1,37 +1,41 @@
 /*
  * The design tokens of orrery: docs/ui.md section 2. This is the only file that
- * may hold a colour value. Paper is the default theme. <html data-theme="night">
- * selects night.
+ * may hold a colour value. Paper, the light blue one, is the default theme.
+ * <html data-theme="night"> selects night.
  */
 
 :root {
   color-scheme: light;
-  --bg: #f6f3ec;
-  --panel: #fbf9f4;
-  --side: #efebe2;
-  --ink: #24211c;
-  --muted: #6a645a;
-  --line: #e3ded3;
-  --hover: #ede8dd;
-  --sel: #e8e2d5;
-  --bar: #9c9486;
-  --accent: #bd3b18;
-  --soft: #f8e8e0;
+  --bg: #f3f8fd;
+  --panel: #ffffff;
+  --side: #e6f0fa;
+  --ink: #14273a;
+  --muted: #4a6076;
+  --line: #d3e2f0;
+  --hover: #e3eef9;
+  --sel: #d3e5f7;
+  --bar: #7db1e1;
+  --mark: #14609f;
+  --wash: #dcebfa;
+  --accent: #b3261e;
+  --soft: #fce9e7;
 }
 
 :root[data-theme="night"] {
   color-scheme: dark;
-  --bg: #191815;
-  --panel: #1f1e1a;
-  --side: #141310;
-  --ink: #ece8df;
-  --muted: #a39c8f;
-  --line: #2e2c27;
-  --hover: #26241f;
-  --sel: #2d2b25;
-  --bar: #77705f;
-  --accent: #f2875f;
-  --soft: #3a231a;
+  --bg: #101c29;
+  --panel: #152435;
+  --side: #0c1621;
+  --ink: #e6eff8;
+  --muted: #9db2c7;
+  --line: #23384d;
+  --hover: #1b2d41;
+  --sel: #213b57;
+  --bar: #4e7ead;
+  --mark: #8cc4f8;
+  --wash: #1a3653;
+  --accent: #ff9a8a;
+  --soft: #40242a;
 }
 
 /*
@@ -50,6 +54,8 @@
   --color-hover: var(--hover);
   --color-sel: var(--sel);
   --color-bar: var(--bar);
+  --color-mark: var(--mark);
+  --color-wash: var(--wash);
   --color-accent: var(--accent);
   --color-soft: var(--soft);
 

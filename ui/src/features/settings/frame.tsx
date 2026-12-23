@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { PageHeader } from "../../design/page-header.tsx";
 
 const TAB =
-  "flex min-h-11 items-center rounded-md px-2.5 text-muted hover:bg-hover data-[status=active]:bg-sel data-[status=active]:font-medium data-[status=active]:text-ink";
+  "flex min-h-11 items-center rounded-md px-2.5 text-muted hover:bg-hover data-[status=active]:bg-sel data-[status=active]:font-medium data-[status=active]:text-mark";
 
 const TABS = [
   { to: "/w/$workspaceId/settings/general", label: "General" },

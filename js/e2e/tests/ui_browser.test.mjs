@@ -223,6 +223,15 @@ async function openPage(origin, options = {}) {
     colorScheme: "light",
     ...options,
   });
+  // With nothing chosen the app is paper. A test that asks for the browser's dark look
+  // chooses System, which is what follows the browser.
+  if (options.colorScheme === "dark") {
+    await context.addInitScript(() => {
+      if (window.localStorage.getItem("orrery.theme") === null) {
+        window.localStorage.setItem("orrery.theme", "system");
+      }
+    });
+  }
   // A violation of the content security policy is an event in the page, whatever the console
   // says of it; this logs it in the words the listener below looks for.
   await context.addInitScript(() => {
@@ -525,7 +534,7 @@ test("the theme changes, stays, and the fonts come from this origin", { skip }, 
       theme: document.documentElement.dataset.theme,
       background: getComputedStyle(document.body).backgroundColor,
     }));
-  assert.deepEqual(await surface(), { theme: "paper", background: "rgb(246, 243, 236)" });
+  assert.deepEqual(await surface(), { theme: "paper", background: "rgb(243, 248, 253)" });
   await page.evaluate(() => document.fonts.ready);
   const fonts = await page.evaluate(() => ({
     sans: getComputedStyle(document.querySelector("h1")).fontFamily,
@@ -543,10 +552,10 @@ test("the theme changes, stays, and the fonts come from this origin", { skip }, 
 
   await page.getByRole("link", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Night" }).click();
-  assert.deepEqual(await surface(), { theme: "night", background: "rgb(25, 24, 21)" });
+  assert.deepEqual(await surface(), { theme: "night", background: "rgb(16, 28, 41)" });
   await page.reload();
   await page.getByRole("button", { name: "Night", pressed: true }).waitFor();
-  assert.deepEqual(await surface(), { theme: "night", background: "rgb(25, 24, 21)" });
+  assert.deepEqual(await surface(), { theme: "night", background: "rgb(16, 28, 41)" });
 
   await page.goBack();
   await traces(page).waitFor();
@@ -555,6 +564,10 @@ test("the theme changes, stays, and the fonts come from this origin", { skip }, 
   await shot(page, "traces-night");
   await page.getByRole("link", { name: "Settings" }).click();
   await page.getByRole("button", { name: "System" }).click();
+  assert.equal((await surface()).theme, "paper");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await until(async () => (await surface()).theme === "night", "System follows the browser");
+  await page.getByRole("button", { name: "Light" }).click();
   assert.equal((await surface()).theme, "paper");
   await closePage(page);
 });
@@ -700,7 +713,7 @@ test(
     await longConfirm.waitFor({ state: "detached" });
 
     await page.getByRole("link", { name: "General", exact: true }).click();
-    await page.getByRole("button", { name: "Paper" }).click();
+    await page.getByRole("button", { name: "Light" }).click();
     assert.equal(await theme(), "paper");
     await assertNoSidewaysScroll(page, "General, paper again");
     const longWorkspace = `w${"y".repeat(199)}`;
@@ -2995,7 +3008,7 @@ test(
           assert.ok(running.right > 0.98, `${running.name} runs on: ${running.right}`);
         }
         // The two values of `accent` in docs/ui.md section 2.2.
-        const accent = theme === "paper" ? "rgb(189, 59, 24)" : "rgb(242, 135, 95)";
+        const accent = theme === "paper" ? "rgb(179, 38, 30)" : "rgb(255, 154, 138)";
         const accented = bars.filter((bar) => bar.colour === accent).map((bar) => bar.name);
         assert.deepEqual(accented, ["parse-doc"]);
         assert.equal(
@@ -3092,7 +3105,7 @@ test(
         await pictured(page, "traces-empty", tag, wide);
 
         await nav("Settings");
-        await page.getByRole("button", { name: "Paper", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Light", exact: true }).waitFor();
         await pictured(page, "settings", tag, wide);
 
         await page.goto(`${endpoint}/w/${first.id}/traces/${randomUUID()}`);

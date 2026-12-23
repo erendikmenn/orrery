@@ -1,7 +1,10 @@
 import type { ComponentProps } from "react";
 
 type ButtonProps = ComponentProps<"button"> & {
-  /** The main action of its place, in ink instead of muted. */
+  /**
+   * The main action of its place, in `mark` instead of muted; the button that submits a
+   * form is filled with it.
+   */
   strong?: boolean;
   /**
    * What it does is already under way, or cannot be pressed until something is. Not
@@ -11,8 +14,9 @@ type ButtonProps = ComponentProps<"button"> & {
 };
 
 /**
- * A control labelled with a word: at least 44 px each way, no fill until hovered or pressed.
- * Hovered, its text turns ink too: inside a hovered row the fill alone is the row's own.
+ * A control labelled with a word: at least 44 px each way. Only the submit of a form has a
+ * fill at rest. Hovered, the text of the others turns ink too: inside a hovered row the fill
+ * alone is the row's own.
  */
 export function Button({
   strong = false,
@@ -22,6 +26,10 @@ export function Button({
   "aria-disabled": ariaDisabled,
   ...props
 }: ButtonProps) {
+  const look =
+    strong && props.type === "submit"
+      ? "solid px-4 text-center not-aria-disabled:hover:underline aria-disabled:bg-hover"
+      : `px-2.5 text-left not-aria-disabled:hover:bg-hover not-aria-disabled:hover:text-ink ${strong ? "text-mark" : "text-muted"}`;
   return (
     <button
       type="button"
@@ -34,7 +42,7 @@ export function Button({
           onClick?.(event);
         }
       }}
-      className={`min-h-11 min-w-11 rounded-md px-2.5 text-left font-medium not-aria-disabled:hover:bg-hover not-aria-disabled:hover:text-ink aria-disabled:cursor-default aria-disabled:text-muted ${strong ? "text-ink" : "text-muted"} ${className}`}
+      className={`min-h-11 min-w-11 rounded-md font-medium aria-disabled:cursor-default aria-disabled:text-muted ${look} ${className}`}
     />
   );
 }

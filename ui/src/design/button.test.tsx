@@ -18,6 +18,25 @@ describe("Button", () => {
     const classes = screen.getByRole("button", { name: "Edit" }).className.split(" ");
     expect(classes).toContain("not-aria-disabled:hover:text-ink");
   });
+
+  it("is filled only as the submit of a form; another main action is a blue word", () => {
+    render(
+      <>
+        <Button strong type="submit">
+          Save
+        </Button>
+        <Button strong>Retry</Button>
+        <Button type="submit">Filter</Button>
+      </>,
+    );
+
+    const classes = (name: string) => screen.getByRole("button", { name }).className.split(" ");
+    expect(classes("Save")).toContain("solid");
+    expect(classes("Save")).not.toContain("text-mark");
+    expect(classes("Retry")).toContain("text-mark");
+    expect(classes("Retry")).not.toContain("solid");
+    expect(classes("Filter")).not.toContain("solid");
+  });
 });
 
 describe("touch targets", () => {

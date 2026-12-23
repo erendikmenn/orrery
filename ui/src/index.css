@@ -22,13 +22,19 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--mark);
     outline-offset: -2px;
   }
 
   /* Data reads as it was sent: no ligature turns != or -> into one glyph. */
   .font-mono {
     font-variant-ligatures: none;
+  }
+
+  /* The one filled control: the submit button of a form. docs/ui.md section 2.3. */
+  .solid {
+    background: var(--mark);
+    color: var(--panel);
   }
 
   ::placeholder {

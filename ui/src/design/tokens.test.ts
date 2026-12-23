@@ -22,71 +22,79 @@ const COLOUR_TOKENS = [
   "hover",
   "sel",
   "bar",
+  "mark",
+  "wash",
   "accent",
   "soft",
 ] as const;
 type Token = (typeof COLOUR_TOKENS)[number];
 type Theme = "paper" | "night";
 
-/** The values of Main.dc.html and Gece.dc.html, the approved design. */
+/** The approved palette: light blue, with red kept for what needs a look. */
 const DESIGN: Record<Theme, Record<Token, string>> = {
   paper: {
-    bg: "#F6F3EC",
-    panel: "#FBF9F4",
-    side: "#EFEBE2",
-    ink: "#24211C",
-    muted: "#6A645A",
-    line: "#E3DED3",
-    hover: "#EDE8DD",
-    sel: "#E8E2D5",
-    bar: "#9C9486",
-    accent: "#BD3B18",
-    soft: "#F8E8E0",
+    bg: "#F3F8FD",
+    panel: "#FFFFFF",
+    side: "#E6F0FA",
+    ink: "#14273A",
+    muted: "#4A6076",
+    line: "#D3E2F0",
+    hover: "#E3EEF9",
+    sel: "#D3E5F7",
+    bar: "#7DB1E1",
+    mark: "#14609F",
+    wash: "#DCEBFA",
+    accent: "#B3261E",
+    soft: "#FCE9E7",
   },
   night: {
-    bg: "#191815",
-    panel: "#1F1E1A",
-    side: "#141310",
-    ink: "#ECE8DF",
-    muted: "#A39C8F",
-    line: "#2E2C27",
-    hover: "#26241F",
-    sel: "#2D2B25",
-    bar: "#77705F",
-    accent: "#F2875F",
-    soft: "#3A231A",
+    bg: "#101C29",
+    panel: "#152435",
+    side: "#0C1621",
+    ink: "#E6EFF8",
+    muted: "#9DB2C7",
+    line: "#23384D",
+    hover: "#1B2D41",
+    sel: "#213B57",
+    bar: "#4E7EAD",
+    mark: "#8CC4F8",
+    wash: "#1A3653",
+    accent: "#FF9A8A",
+    soft: "#40242A",
   },
 };
 
-const TEXT = ["ink", "muted", "accent"] as const;
-const SURFACES = ["bg", "panel", "side", "hover", "sel", "soft"] as const;
-
-/** The one pair below 4.5:1, which docs/ui.md section 2.3 forbids components to use. */
-const FORBIDDEN = { theme: "paper", text: "accent", surface: "sel" } as const;
+const TEXT = ["ink", "muted", "accent", "mark"] as const;
+const SURFACES = ["bg", "panel", "side", "hover", "sel", "wash", "soft"] as const;
 
 /**
  * A form control's border is non-text contrast: WCAG 1.4.11 asks 3:1 against what is
- * beside it. `line` is 1.21 on paper's bg, so controls use `muted`. docs/ui.md section 2.3.
+ * beside it. `line` is 1.24 on paper's bg, so controls use `muted`. docs/ui.md section 2.3.
  */
 const CONTROL_BORDER = "muted";
 
 /** The ratios of CONTROL_BORDER on each surface, in the order of SURFACES. */
 const CONTROL_BORDER_RATIOS: Record<Theme, number[]> = {
-  paper: [5.29, 5.57, 4.93, 4.8, 4.54, 4.91],
-  night: [6.52, 6.12, 6.82, 5.69, 5.2, 5.37],
+  paper: [6.09, 6.51, 5.64, 5.54, 5.06, 5.36, 5.56],
+  night: [7.89, 7.21, 8.35, 6.42, 5.27, 5.67, 6.4],
 };
+
+/** `panel` text on `mark`, the one filled control: docs/ui.md section 2.3. */
+const SOLID_RATIO: Record<Theme, number> = { paper: 6.56, night: 8.51 };
 
 /** The table of docs/ui.md section 2.3, in the order of SURFACES. */
 const RATIOS: Record<Theme, Record<(typeof TEXT)[number], number[]>> = {
   paper: {
-    ink: [14.47, 15.24, 13.48, 13.13, 12.43, 13.45],
-    muted: [5.29, 5.57, 4.93, 4.8, 4.54, 4.91],
-    accent: [4.98, 5.25, 4.64, 4.52, 4.28, 4.63],
+    ink: [14.23, 15.21, 13.18, 12.94, 11.82, 12.53, 13],
+    muted: [6.09, 6.51, 5.64, 5.54, 5.06, 5.36, 5.56],
+    accent: [6.12, 6.54, 5.67, 5.56, 5.08, 5.39, 5.59],
+    mark: [6.14, 6.56, 5.68, 5.58, 5.09, 5.4, 5.6],
   },
   night: {
-    ink: [14.52, 13.64, 15.19, 12.68, 11.57, 11.97],
-    muted: [6.52, 6.12, 6.82, 5.69, 5.2, 5.37],
-    accent: [7.11, 6.68, 7.44, 6.21, 5.67, 5.86],
+    ink: [14.81, 13.53, 15.68, 12.06, 9.88, 10.65, 12.01],
+    muted: [7.89, 7.21, 8.35, 6.42, 5.27, 5.67, 6.4],
+    accent: [8.39, 7.67, 8.89, 6.84, 5.6, 6.04, 6.81],
+    mark: [9.32, 8.51, 9.86, 7.59, 6.22, 6.7, 7.56],
   },
 };
 
@@ -145,13 +153,13 @@ describe.each(["paper", "night"] as const)("the %s theme", (theme) => {
     }
   });
 
-  it("gives text 4.5:1 on every surface components may use", () => {
+  it("gives text 4.5:1 on every surface", () => {
     const below = TEXT.flatMap((text) =>
       SURFACES.filter((surface) => contrast(colour(theme, text), colour(theme, surface)) < 4.5).map(
         (surface) => ({ theme, text, surface }),
       ),
     );
-    expect(below).toEqual(theme === FORBIDDEN.theme ? [FORBIDDEN] : []);
+    expect(below).toEqual([]);
   });
 
   it("matches the contrast table of docs/ui.md", () => {
@@ -175,8 +183,18 @@ describe.each(["paper", "night"] as const)("the %s theme", (theme) => {
 
   it("keeps the focus ring visible on every surface", () => {
     for (const surface of SURFACES) {
-      expect(contrast(colour(theme, "accent"), colour(theme, surface))).toBeGreaterThanOrEqual(3);
+      expect(contrast(colour(theme, "mark"), colour(theme, surface))).toBeGreaterThanOrEqual(3);
     }
+    expect(indexCss).toContain("outline: 2px solid var(--mark);");
+  });
+
+  it("gives the text of a filled button 4.5:1, with the ratio of docs/ui.md", () => {
+    const ratio = contrast(colour(theme, "panel"), colour(theme, "mark"));
+    expect(Number(ratio.toFixed(2))).toBe(SOLID_RATIO[theme]);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+    expect(indexCss).toMatch(
+      /\.solid \{\s*background: var\(--mark\);\s*color: var\(--panel\);\s*\}/,
+    );
   });
 });
 
@@ -306,8 +324,8 @@ describe("component code", () => {
 
   // A surface token as a text colour would escape the contrast test above. It can
   // also happen by accident: a size token named like a colour token sets both.
-  it("colours text only with ink, muted and accent", () => {
-    const surfaceAsText = /\b(?:text|placeholder)-(?:bg|panel|side|line|hover|sel|bar|soft)\b/;
+  it("colours text only with ink, muted, accent and mark", () => {
+    const surfaceAsText = /\b(?:text|placeholder)-(?:bg|panel|side|line|hover|sel|bar|wash|soft)\b/;
     const offenders = checked.filter(([, source]) => surfaceAsText.test(source)).map(([p]) => p);
     expect(offenders).toEqual([]);
   });

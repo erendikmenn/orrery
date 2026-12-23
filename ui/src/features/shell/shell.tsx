@@ -12,7 +12,7 @@ import { type Project, type Workspace, useCurrentProject, useWorkspaces } from "
 import { Switcher } from "./switcher.tsx";
 
 const NAV_ITEM =
-  "flex min-h-11 items-center rounded-md px-2.5 text-muted hover:bg-hover data-[status=active]:bg-sel data-[status=active]:font-medium data-[status=active]:text-ink";
+  "flex min-h-11 items-center rounded-md px-2.5 text-muted hover:bg-hover data-[status=active]:bg-sel data-[status=active]:font-medium data-[status=active]:text-mark";
 
 function ProjectNav({
   workspaceId,

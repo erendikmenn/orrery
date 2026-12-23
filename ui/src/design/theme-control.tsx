@@ -1,9 +1,9 @@
 import { type ThemeChoice, chooseTheme, useThemeChoice } from "./theme.ts";
 
 const CHOICES: { value: ThemeChoice; label: string }[] = [
-  { value: "system", label: "System" },
-  { value: "paper", label: "Paper" },
+  { value: "paper", label: "Light" },
   { value: "night", label: "Night" },
+  { value: "system", label: "System" },
 ];
 
 export function ThemeControl() {
