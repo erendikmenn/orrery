@@ -368,6 +368,7 @@ async fn migrations_apply_to_a_fresh_database() {
     assert_eq!(
         tables,
         [
+            "agent_replays",
             "annotation_queue_items",
             "annotation_queue_rubric_items",
             "annotation_queues",

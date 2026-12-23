@@ -1035,6 +1035,7 @@ async fn every_response_matches_the_contract() {
 
     datasets(&r, root, attached).await;
     annotations(&r, root).await;
+    replays(&r, root, child).await;
     experiments(&f, &r).await;
     jobs(&f, &r).await;
     credentials(&f, &r).await;
@@ -1132,7 +1133,7 @@ const CONFLICTS_NOT_BUILT: [&str; 7] = [
 
 /// Refusals only this scenario reaches: the body names an absent reference
 /// or a job key is required. The Python status generator counts on them.
-const REFUSALS_ANSWERED: [(&str, u16); 8] = [
+const REFUSALS_ANSWERED: [(&str, u16); 9] = [
     ("GET /projects/{project_id}/stats", 400),
     ("POST /evaluator-rules", 404),
     ("POST /evaluators", 404),
@@ -1140,6 +1141,7 @@ const REFUSALS_ANSWERED: [(&str, u16); 8] = [
     ("POST /experiments", 404),
     ("POST /experiments/compare", 404),
     ("POST /feedback", 404),
+    ("POST /replays", 404),
     ("POST /worker/llm/chat/completions", 403),
 ];
 
@@ -1173,6 +1175,46 @@ fn documented_successes_and_conflicts_were_answered(
                 }
             }
         }
+    }
+}
+
+/// Edited steps that an agent is run again from.
+async fn replays(r: &Recorder, trace: RunId, step: RunId) {
+    let (get, post, delete) = (Method::GET, Method::POST, Method::DELETE);
+    let body = json!({"trace_id": trace, "run_id": step, "outputs": {"answer": "mine"}});
+    let replay = r
+        .ok(post.clone(), "/replays", "/replays", Some(&body))
+        .await;
+    let body = json!({"trace_id": trace, "run_id": trace, "inputs": {"question": "mine"}});
+    r.ok(post.clone(), "/replays", "/replays", Some(&body))
+        .await;
+    for (body, expected) in [
+        (
+            json!({"trace_id": trace, "run_id": step}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"trace_id": trace, "run_id": RunId::new_v7(), "outputs": {}}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let status = r
+            .status(post.clone(), "/replays", "/replays", Some(&body))
+            .await;
+        assert_eq!(status, expected, "{body}");
+    }
+    let uri = format!("/replays?trace_id={trace}&limit=1");
+    let page = r.ok(get.clone(), "/replays", &uri, None).await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(page["next_cursor"].is_string());
+
+    let route = "/replays/{replay_id}";
+    let uri = format!("/replays/{}", replay["id"].as_str().unwrap());
+    assert_eq!(r.ok(get.clone(), route, &uri, None).await, replay);
+    r.ok(delete.clone(), route, &uri, None).await;
+    for method in [get, delete] {
+        let status = r.status(method, route, &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
 

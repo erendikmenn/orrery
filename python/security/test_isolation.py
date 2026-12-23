@@ -38,6 +38,8 @@ def body_for(op: Operation, ids: dict[str, Any]) -> Any:
         return {"start_time": timestamp(-120), "end_time": timestamp(-1)}
     if path.endswith("/from-runs"):
         return {"runs": [{"run_id": ids["run_id"], "trace_id": ids["trace_id"]}]}
+    if path.endswith("/replays"):
+        return {"trace_id": ids["trace_id"], "run_id": ids["run_id"], "inputs": {"q": "probe"}}
     if path.endswith("/submit"):
         return {"status": "skipped"}
     if path.endswith("/items/next"):

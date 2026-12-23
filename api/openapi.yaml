@@ -114,6 +114,8 @@ tags:
     description: Run queries, run detail, payloads and attachments.
   - name: Traces
     description: Trace trees for the trace view and waterfall.
+  - name: Replays
+    description: Edited steps that an agent is run again from.
   - name: Threads
     description: Root runs grouped by thread id.
   - name: Stats
@@ -648,6 +650,108 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TraceTree'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /replays:
+    get:
+      tags: [Replays]
+      operationId: listReplays
+      summary: List the replays of a trace
+      description: |
+        The replays made from a trace, newest first, without the edited
+        values. A trace nothing was replayed from, and one that does not
+        exist, have none.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: trace_id
+          in: query
+          required: true
+          description: The trace the replays start from.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of replays.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Replays]
+      operationId: createReplay
+      summary: Edit a step to run the agent again from
+      description: |
+        Keeps one edited step of a trace, for the `orrery-replay` helper to
+        run the agent again from it (ADR 0045). orrery runs nothing: the
+        helper runs the agent where its code lives, answers the steps before
+        the edited one from the trace and writes the rest as a new trace.
+
+        Creates the project the new traces go to, `<project> replays`, when
+        there is none; a trace that is in such a project already uses the
+        same one. The root of each new trace carries the replay's id as
+        `orrery_replay_id` in its metadata, so `queryRuns` over
+        `project_id` with a `metadata` filter finds them.
+
+        The edit is customer content: it goes when its trace is deleted. A
+        trace being deleted cannot be replayed (404).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayCreate'
+      responses:
+        '201':
+          description: The stored replay.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Replay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /replays/{replay_id}:
+    parameters:
+      - $ref: '#/components/parameters/ReplayIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Replays]
+      operationId: getReplay
+      summary: Get a replay with its edited values
+      responses:
+        '200':
+          description: The replay.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Replay'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Replays]
+      operationId: deleteReplay
+      summary: Delete a replay
+      description: Removes the edit. The traces the agent wrote from it stay.
+      responses:
+        '204':
+          description: Deleted.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -3077,6 +3181,13 @@ components:
       in: path
       required: true
       description: Run id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    ReplayIdPath:
+      name: replay_id
+      in: path
+      required: true
+      description: Replay id.
       schema:
         $ref: '#/components/schemas/Uuid'
     TraceIdHint:
@@ -5928,6 +6039,82 @@ components:
           maxItems: 1000
           items:
             $ref: '#/components/schemas/Uuid'
+    ReplayCreate:
+      type: object
+      description: |
+        A step and what it is changed to: exactly one of `inputs` and
+        `outputs`. The whole request is at most 1 MiB.
+      required: [trace_id, run_id]
+      properties:
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        run_id:
+          description: The step to edit, a run of the trace.
+          $ref: '#/components/schemas/Uuid'
+        inputs:
+          description: |
+            The arguments to change, by name; the others stay as recorded. The
+            step runs with them.
+          type: object
+          minProperties: 1
+          additionalProperties: true
+        outputs:
+          description: |
+            What the step answers instead; it does not run. Not for the
+            trace's root, after which nothing runs.
+          type: object
+          additionalProperties: true
+    ReplaySummary:
+      type: object
+      required: [id, trace_id, run_id, edited, project_id, project_name, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        run_id:
+          description: The edited step.
+          $ref: '#/components/schemas/Uuid'
+        edited:
+          type: string
+          enum: [inputs, outputs]
+          description: Which side of the step was changed.
+        project_id:
+          description: |
+            The project the new traces go to; null once it was deleted, after
+            which the agent cannot be run from this replay.
+          $ref: '#/components/schemas/NullableUuid'
+        project_name:
+          description: That project's name now; null once it was deleted.
+          type: [string, 'null']
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    Replay:
+      allOf:
+        - $ref: '#/components/schemas/ReplaySummary'
+        - type: object
+          required: [inputs, outputs]
+          properties:
+            inputs:
+              description: The changed arguments, when `edited` is `inputs`.
+              oneOf:
+                - $ref: '#/components/schemas/JsonObject'
+                - type: 'null'
+            outputs:
+              description: The changed answer, when `edited` is `outputs`.
+              oneOf:
+                - $ref: '#/components/schemas/JsonObject'
+                - type: 'null'
+    ReplayPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplaySummary'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
     TraceDeletion:
       type: object
       additionalProperties: false

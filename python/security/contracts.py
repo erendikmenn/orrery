@@ -61,6 +61,7 @@ IDENTIFIERS = {
     "api_key_id",
     "job_id",
     "deletion_id",
+    "replay_id",
     "tag",
     "version",
     "as_of",

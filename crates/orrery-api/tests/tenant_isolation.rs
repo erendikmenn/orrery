@@ -166,6 +166,19 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         .as_str()
         .unwrap()
         .to_owned();
+    let replay_body = json!({"trace_id":run, "run_id":run, "inputs":{"question":"changed"}});
+    let replay = owner(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/replays",
+        Some(replay_body.clone()),
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let replays_of_run = format!("/api/v1/replays?trace_id={run}");
     owner(&f, &router, Method::POST, "/langsmith/feedback-configs", Some(json!({"feedback_key":"private-quality", "feedback_config":{"type":"continuous","min":0,"max":1}}))).await;
     let experiment =
         f.pg.meta
@@ -194,6 +207,7 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         format!("/api/v1/experiments/{experiment}"),
         format!("/api/v1/annotation-queues/{annotation}"),
         format!("/api/v1/annotation-queues/{annotation}/items"),
+        format!("/api/v1/replays/{replay}"),
         format!("/langsmith/annotation-queues/{annotation}"),
         format!("/langsmith/annotation-queues/{annotation}/size"),
         format!("/langsmith/annotation-queues/{annotation}/runs"),
@@ -206,6 +220,7 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         "/api/v1/jobs",
         "/api/v1/annotation-queues",
         "/api/v1/experiments",
+        &replays_of_run,
         "/langsmith/annotation-queues",
         "/langsmith/feedback-configs",
     ];
@@ -219,6 +234,7 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         format!("/api/v1/evaluator-rules/{rule}"),
         format!("/api/v1/annotation-queues/{annotation}"),
         format!("/api/v1/annotation-queues/{annotation}/items/{item}"),
+        format!("/api/v1/replays/{replay}"),
         format!("/langsmith/annotation-queues/{annotation}"),
         format!("/langsmith/annotation-queues/{annotation}/runs/{item}"),
         "/langsmith/feedback-configs?feedback_key=private-quality".into(),
@@ -245,6 +261,7 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         format!("/api/v1/provider-credentials/{credential}/chat"),
         Some(json!({"messages": [{"role": "user", "content": "hi"}]})),
     ));
+    cases.push((Method::POST, "/api/v1/replays".into(), Some(replay_body)));
     cases.extend([
         (Method::PATCH, format!("/api/v1/provider-credentials/{credential}"), Some(json!({"name":"changed"}))),
         (Method::PUT, format!("/api/v1/evaluators/{evaluator}"), Some(definition.clone())),
@@ -312,7 +329,7 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         "foreign requests changed owner-visible state"
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(cases.len(), 45, "keep the generated route matrix complete");
+    assert_eq!(cases.len(), 48, "keep the generated route matrix complete");
 }
 
 /// A workspace of the deletion cases (data model 12.1, "tenant isolation per

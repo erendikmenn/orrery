@@ -1033,3 +1033,68 @@ async fn the_background_pass_removes_rows_blobs_and_cascades() {
     let _ = Timestamp::now();
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_edits_an_agent_is_replayed_from_go_with_their_trace() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (doomed, doomed_post) = traced("doomed");
+    let (kept, kept_post) = traced("kept");
+    f.ingest_batch(&router, &json!({"post": [doomed_post, kept_post]}))
+        .await;
+    let edit = |run: RunId| json!({"trace_id": run, "run_id": run, "inputs": {"question": "mine"}});
+    let mut replays = Vec::new();
+    for run in [doomed, kept] {
+        let body = edit(run);
+        let created = send(
+            &router,
+            request(Method::POST, "/api/v1/replays", Some(&f.key), Some(&body)),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        replays.push(created.body["id"].as_str().unwrap().to_owned());
+    }
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let accepted = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [doomed.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+
+    // From the acknowledgement on, no new edit of it is taken, although its
+    // rows are still readable.
+    let late = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/replays",
+            Some(&f.key),
+            Some(&edit(doomed)),
+        ),
+    )
+    .await;
+    assert_eq!(late.status, StatusCode::NOT_FOUND, "{}", late.body);
+
+    assert_eq!(run_passes(&f).await, 1);
+    for (id, status) in replays.iter().zip([StatusCode::NOT_FOUND, StatusCode::OK]) {
+        let uri = format!("/api/v1/replays/{id}");
+        let read = send(&router, request(Method::GET, &uri, Some(&f.key), None)).await;
+        assert_eq!(read.status, status, "{}", read.body);
+    }
+    f.drop().await;
+}

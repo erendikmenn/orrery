@@ -355,6 +355,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/replays": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the replays of a trace
+         * @description The replays made from a trace, newest first, without the edited
+         *     values. A trace nothing was replayed from, and one that does not
+         *     exist, have none.
+         */
+        get: operations["listReplays"];
+        put?: never;
+        /**
+         * Edit a step to run the agent again from
+         * @description Keeps one edited step of a trace, for the `orrery-replay` helper to
+         *     run the agent again from it (ADR 0045). orrery runs nothing: the
+         *     helper runs the agent where its code lives, answers the steps before
+         *     the edited one from the trace and writes the rest as a new trace.
+         *
+         *     Creates the project the new traces go to, `<project> replays`, when
+         *     there is none; a trace that is in such a project already uses the
+         *     same one. The root of each new trace carries the replay's id as
+         *     `orrery_replay_id` in its metadata, so `queryRuns` over
+         *     `project_id` with a `metadata` filter finds them.
+         *
+         *     The edit is customer content: it goes when its trace is deleted. A
+         *     trace being deleted cannot be replayed (404).
+         */
+        post: operations["createReplay"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replays/{replay_id}": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path: {
+                /** @description Replay id. */
+                replay_id: components["parameters"]["ReplayIdPath"];
+            };
+            cookie?: never;
+        };
+        /** Get a replay with its edited values */
+        get: operations["getReplay"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a replay
+         * @description Removes the edit. The traces the agent wrote from it stay.
+         */
+        delete: operations["deleteReplay"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/threads/query": {
         parameters: {
             query?: never;
@@ -3318,6 +3383,58 @@ export interface components {
             project_id: components["schemas"]["Uuid"];
             trace_ids: components["schemas"]["Uuid"][];
         };
+        /**
+         * @description A step and what it is changed to: exactly one of `inputs` and
+         *     `outputs`. The whole request is at most 1 MiB.
+         */
+        ReplayCreate: {
+            trace_id: components["schemas"]["Uuid"];
+            /** @description The step to edit, a run of the trace. */
+            run_id: components["schemas"]["Uuid"];
+            /**
+             * @description The arguments to change, by name; the others stay as recorded. The
+             *     step runs with them.
+             */
+            inputs?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description What the step answers instead; it does not run. Not for the
+             *     trace's root, after which nothing runs.
+             */
+            outputs?: {
+                [key: string]: unknown;
+            };
+        };
+        ReplaySummary: {
+            id: components["schemas"]["Uuid"];
+            trace_id: components["schemas"]["Uuid"];
+            /** @description The edited step. */
+            run_id: components["schemas"]["Uuid"];
+            /**
+             * @description Which side of the step was changed.
+             * @enum {string}
+             */
+            edited: "inputs" | "outputs";
+            /**
+             * @description The project the new traces go to; null once it was deleted, after
+             *     which the agent cannot be run from this replay.
+             */
+            project_id: components["schemas"]["NullableUuid"];
+            /** @description That project's name now; null once it was deleted. */
+            project_name: string | null;
+            created_at: components["schemas"]["Timestamp"];
+        };
+        Replay: components["schemas"]["ReplaySummary"] & {
+            /** @description The changed arguments, when `edited` is `inputs`. */
+            inputs: components["schemas"]["JsonObject"] | null;
+            /** @description The changed answer, when `edited` is `outputs`. */
+            outputs: components["schemas"]["JsonObject"] | null;
+        };
+        ReplayPage: {
+            items: components["schemas"]["ReplaySummary"][];
+            next_cursor: components["schemas"]["NextCursor"];
+        };
         TraceDeletion: {
             id: components["schemas"]["Uuid"];
             /** @enum {string} */
@@ -3660,6 +3777,8 @@ export interface components {
         ProjectIdPath: components["schemas"]["Uuid"];
         /** @description Run id. */
         RunIdPath: components["schemas"]["Uuid"];
+        /** @description Replay id. */
+        ReplayIdPath: components["schemas"]["Uuid"];
         /** @description The run's trace id, if known. Makes the lookup a primary-key read; without it the run is found by id first. */
         TraceIdHint: components["schemas"]["Uuid"];
         /** @description Dataset id. */
@@ -4240,6 +4359,122 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TraceTree"];
                 };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listReplays: {
+        parameters: {
+            query: {
+                /** @description The trace the replays start from. */
+                trace_id: components["schemas"]["Uuid"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of replays. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    createReplay: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplayCreate"];
+            };
+        };
+        responses: {
+            /** @description The stored replay. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Replay"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getReplay: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path: {
+                /** @description Replay id. */
+                replay_id: components["parameters"]["ReplayIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The replay. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Replay"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteReplay: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path: {
+                /** @description Replay id. */
+                replay_id: components["parameters"]["ReplayIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];

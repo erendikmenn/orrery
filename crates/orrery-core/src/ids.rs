@@ -163,6 +163,10 @@ uuid_id!(
     RuleId
 );
 uuid_id!(
+    /// An edited step that an agent is run again from (ADR 0045).
+    AgentReplayId
+);
+uuid_id!(
     /// One ingest request; recorded in the raw archive so replay
     /// reproduces the same event ids.
     RequestId

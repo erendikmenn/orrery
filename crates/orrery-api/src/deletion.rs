@@ -6,8 +6,8 @@
 //! part ([`run_due`], on the worker loops) waits a settle delay, reads
 //! what the traces occupy and removes it: run events, merged runs,
 //! attachments and feedback (ClickHouse mutations, waited for), payload
-//! and attachment blobs, annotation queue items, and the judge and job
-//! traces of what named them. Queued jobs naming them are cancelled. The
+//! and attachment blobs, annotation queue items, agent replays, and the judge
+//! and job traces of what named them. Queued jobs naming them are cancelled. The
 //! pass runs again an hour later for rows a ClickHouse retry delayed.
 
 use std::collections::BTreeSet;
@@ -322,21 +322,38 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
         stores.storage.delete_traces(&scope, chunk, &[]).await?;
     }
     stores.storage.delete_traces(&scope, &[], &all_runs).await?;
-    let items = stores
-        .meta
-        .annotation_queues()
-        .delete_items_of_traces(&scope, &all_traces)
-        .await?;
+    let (items, replays) = delete_metadata(stores, &scope, &all_traces).await?;
     tracing::info!(
         deletion = %deletion.id,
         traces = all_traces.len(),
         runs = all_runs.len(),
         cancelled_jobs = cancelled,
         annotation_items = items,
+        agent_replays = replays,
         pass = deletion.passes + 1,
         "trace deletion pass finished"
     );
     Ok(())
+}
+
+/// Removes what the metadata store holds of `traces`; returns how many
+/// annotation items and agent replays.
+async fn delete_metadata(
+    stores: &DeletionStores,
+    scope: &WorkspaceScope,
+    traces: &[TraceId],
+) -> Result<(u64, u64), PassError> {
+    let items = stores
+        .meta
+        .annotation_queues()
+        .delete_items_of_traces(scope, traces)
+        .await?;
+    let replays = stores
+        .meta
+        .agent_replays()
+        .delete_of_traces(scope, traces)
+        .await?;
+    Ok((items, replays))
 }
 
 /// What each of `traces` occupies, whatever their number.

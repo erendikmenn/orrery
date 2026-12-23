@@ -5,6 +5,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
+use crate::agent_replays::AgentReplays;
 use crate::annotations::AnnotationQueues;
 use crate::api_keys::ApiKeys;
 use crate::credentials::ProviderCredentials;
@@ -78,6 +79,11 @@ impl MetaStore {
     /// Annotation queues, their rubric and review items.
     pub const fn annotation_queues(&self) -> AnnotationQueues<'_> {
         AnnotationQueues::new(&self.pool)
+    }
+
+    /// Edited steps that an agent is run again from.
+    pub const fn agent_replays(&self) -> AgentReplays<'_> {
+        AgentReplays::new(&self.pool)
     }
 
     /// The connection pool, for the job queue, which shares it.

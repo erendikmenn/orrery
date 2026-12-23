@@ -4,7 +4,8 @@
 //! datasets and their versioned examples, evaluators and their revisions,
 //! evaluator rules (and the leadership locks of the rule scheduler and the job
 //! compactor), the experiments
-//! of orrery's runner, annotation queues and provider credentials, stored in Postgres with versioned
+//! of orrery's runner, annotation queues, the edited steps agents are replayed
+//! from and provider credentials, stored in Postgres with versioned
 //! migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
 //! DDL), so one ordered history describes the whole Postgres schema.
@@ -25,6 +26,7 @@
 //! is always a `&'static str` (sqlx 0.9 refuses other strings without an
 //! explicit `AssertSqlSafe`), and every value is a bind parameter.
 
+mod agent_replays;
 pub mod annotations;
 mod api_keys;
 mod bootstrap;
@@ -52,6 +54,7 @@ mod tenancy;
 pub mod testing;
 mod worker_tokens;
 
+pub use agent_replays::{AgentReplay, AgentReplays, EditedField, NewAgentReplay};
 pub use annotations::{
     AnnotationItem, AnnotationQueue, AnnotationQueues, ItemCounts, ItemFilter, ItemTarget,
     QueueFilter, QueueSettings, RubricItem,
@@ -305,7 +308,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40
+                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41
             ]
         );
         for migration in MIGRATOR.iter() {

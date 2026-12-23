@@ -393,6 +393,11 @@ class Stack:
             tenant, f"/api/v1/datasets/{ids['dataset_id']}/tags/{ids['tag']}", {"version": 1}, "PUT"
         )
         ids["as_of"] = timestamp()
+        ids["replay_id"] = self.create(
+            tenant,
+            "/api/v1/replays",
+            {"trace_id": ids["trace_id"], "run_id": ids["run_id"], "inputs": {"q": "mine"}},
+        )["id"]
         ids["deletion_id"] = uid()
         self.sql(
             "INSERT INTO trace_deletions (id, workspace_id, trace_ids, requested_by, next_pass_at) "

@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod model_prices;
 pub mod projects;
 pub mod proxy;
+pub mod replays;
 pub mod rules;
 pub mod runs;
 pub mod threads;
@@ -140,6 +141,10 @@ fn table() -> Routes {
         .serve(post, "/traces/delete", traces::delete)
         .serve(get, "/trace-deletions/{deletion_id}", traces::deletion)
         .serve(get, "/traces/{trace_id}", traces::get)
+        .serve(get, "/replays", replays::list)
+        .serve(post, "/replays", replays::create)
+        .serve(get, "/replays/{replay_id}", replays::get)
+        .serve(delete, "/replays/{replay_id}", replays::delete)
         .serve(post, "/projects/{project_id}/threads/query", threads::query)
         .serve(
             get,

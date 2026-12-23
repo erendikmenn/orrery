@@ -168,6 +168,7 @@ SCENARIO_REFUSALS = {
     ("POST /api/v1/experiments", "404"),
     ("POST /api/v1/experiments/compare", "404"),
     ("POST /api/v1/feedback", "404"),
+    ("POST /api/v1/replays", "404"),
     (PROXY, "403"),
 }
 

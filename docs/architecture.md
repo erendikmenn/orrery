@@ -138,6 +138,7 @@ the SDKs reach it, end-to-end tests.
 | The orrery-side LLM judge of contract test 6 (a dataset rule whose judge scores the runs of an SDK `evaluate()` experiment) | Built |
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
 | `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker, and one chat completion a person asks for) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
+| Edited steps that an agent is replayed from (`/api/v1/replays`: create, list by trace, read, delete; [ADR 0045](adr/0045-replay-an-agent-from-an-edited-step.md)); orrery keeps the edit and runs nothing | Built |
 | Evaluators (`/api/v1/evaluators`: LLM-as-judge and code, checked when written, versioned revisions, the dry run of `POST /evaluators/test`) and evaluator rules (`/api/v1/evaluator-rules`: project, dataset and experiment rules, sampling, grace periods, backfills, statistics; [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)) | Built |
 | Annotation queues: native CRUD, run/thread membership and run filters, expiring reservations, rubric reviews, skip and progress; both SDKs' queue management and run membership | Built |
 | LangSmith feedback-config create/list/update/delete and JavaScript `feedbackConfig` on feedback creates | Built |
@@ -1230,6 +1231,7 @@ is needed: database time determines expiration when reserving or submitting.
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | Versioned datasets |
 | `evaluators`, `evaluator_rules` | Evaluator definitions; online/offline rules with filter, sampling rate and watermark |
 | `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, rubrics and items (run or thread), expiring reviewer reservations and review status |
+| `agent_replays` | Edited steps of a trace that an agent is run again from ([ADR 0045](adr/0045-replay-an-agent-from-an-edited-step.md)); gone with the trace |
 | `feedback_configs`, `model_prices` | Feedback key definitions; model price table |
 | `jobs`, `job_groups`, `rate_limit_buckets` | The job queue ([section 9](#9-job-queue-rate-limiting-and-fairness)) |
 
@@ -1781,7 +1783,8 @@ attempt (ADR 0016).
 
 - Mounted at `/api/v1`, JSON, cursor pagination, workspace-scoped.
 - Resources: workspaces, projects, runs (query with the filter AST, search,
-  run detail, field fetch), traces, threads, project stats, feedback, datasets,
+  run detail, field fetch), traces, replays (edited steps an agent is run
+  again from), threads, project stats, feedback, datasets,
   examples (including "create from runs"), experiments and comparison,
   evaluators, rules, annotation queues and review, API keys, provider
   credentials.
