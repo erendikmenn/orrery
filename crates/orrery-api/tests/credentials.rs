@@ -574,6 +574,19 @@ async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
         assert!(!answer.body.to_string().contains("echo"), "{}", answer.body);
     }
 
+    // The key stays within its grants: it may not make a person's own call.
+    let calls = seen.0.lock().unwrap().len();
+    let refused = call(
+        &router,
+        Method::POST,
+        &format!("/api/v1/provider-credentials/{id}/chat"),
+        &key,
+        Some(message.clone()),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(seen.0.lock().unwrap().len(), calls);
+
     // The key ends with its lease.
     let done = call(
         &router,
