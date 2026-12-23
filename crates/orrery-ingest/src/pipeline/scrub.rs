@@ -652,7 +652,8 @@ fn rejected_tombstoned(
     }
     let accepted: HashSet<u32> = accepted.iter().copied().collect();
     let repaired = crate::json::repair(body);
-    let root: JsonRoot<'_> = serde_json::from_str(&repaired).map_err(invalid)?;
+    let located = crate::json::rename_raw_value_keys(&repaired);
+    let root: JsonRoot<'_> = serde_json::from_str(&located).map_err(invalid)?;
     let mut position: u32 = 0;
     for raw_group in &root.resource_spans {
         let group: JsonGroup<'_> = parse_raw(raw_group)?;
@@ -700,7 +701,9 @@ fn rewrite_json(
             .collect::<Result<_, _>>()?,
     };
     let repaired = crate::json::repair(body);
-    let base: &str = &repaired;
+    // Byte ranges are found in `base` and applied to the text it stands for.
+    let located = crate::json::rename_raw_value_keys(&repaired);
+    let base: &str = &located;
     let root: JsonRoot<'_> = serde_json::from_str(base).map_err(invalid)?;
     let mut splices: Vec<Splice> = Vec::new();
     let mut position: u32 = 0;
@@ -752,14 +755,14 @@ fn rewrite_json(
         }
     }
     splices.sort_by_key(|s| s.start);
-    let mut out = String::with_capacity(base.len());
+    let mut out = String::with_capacity(repaired.len());
     let mut at = 0_usize;
     for splice in splices {
-        out.push_str(base.get(at..splice.start).ok_or(ScrubError::Invalid)?);
+        out.push_str(repaired.get(at..splice.start).ok_or(ScrubError::Invalid)?);
         out.push_str(&splice.text);
         at = splice.end;
     }
-    out.push_str(base.get(at..).ok_or(ScrubError::Invalid)?);
+    out.push_str(repaired.get(at..).ok_or(ScrubError::Invalid)?);
     Ok(out.into_bytes())
 }
 

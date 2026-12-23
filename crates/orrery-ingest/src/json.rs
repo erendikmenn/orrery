@@ -42,6 +42,60 @@ pub fn repair(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
+/// The object key `serde_json` keeps for its own `RawValue`.
+const RAW_VALUE_KEY: &[u8] = b"$serde_json::private::RawValue";
+
+/// `text` with every object key that spells [`RAW_VALUE_KEY`] renamed, at the
+/// same length: `serde_json` refuses a `RawValue` holding such a key, however
+/// deep, although a customer may send one. Byte ranges found in the result are
+/// those of `text`; its content is not. Borrows when no key spells it.
+pub(crate) fn rename_raw_value_keys(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut renamed: Option<Vec<u8>> = None;
+    let mut at = 0_usize;
+    while let Some(quote) = memchr::memchr(b'"', bytes.get(at..).unwrap_or_default()) {
+        at += quote + 1;
+        if let Some(first) = raw_value_key_at(bytes, at) {
+            let out = renamed.get_or_insert_with(|| bytes.to_vec());
+            // `$` becomes `_`, spelled as the text spelled it.
+            let digits: &[u8] = if first == 1 { b"_" } else { b"5f" };
+            let end = at + first;
+            if let Some(slot) = out.get_mut(end - digits.len()..end) {
+                slot.copy_from_slice(digits);
+            }
+        }
+    }
+    renamed
+        .and_then(|out| String::from_utf8(out).ok())
+        .map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+/// The length of the first character's spelling when the string that starts at
+/// `at` is [`RAW_VALUE_KEY`] and names a member of an object.
+fn raw_value_key_at(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut cursor = at;
+    let mut first = 0_usize;
+    for &expected in RAW_VALUE_KEY {
+        let rest = bytes.get(cursor..)?;
+        let width = if rest.first() == Some(&expected) {
+            1
+        } else {
+            let digits = rest.strip_prefix(b"\\u")?.get(..4)?;
+            let code = u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+            if code != u32::from(expected) {
+                return None;
+            }
+            6
+        };
+        if first == 0 {
+            first = width;
+        }
+        cursor += width;
+    }
+    let rest = bytes.get(cursor..)?.strip_prefix(b"\"")?;
+    (rest.trim_ascii_start().first() == Some(&b':')).then_some(first)
+}
+
 /// `bytes` as text, with invalid sequences replaced by U+FFFD: what
 /// `String::from_utf8_lossy` returns, in a buffer of exactly its length.
 /// That one starts at the length of `bytes` and doubles when a replacement
@@ -415,5 +469,38 @@ mod tests {
         };
         assert_eq!(text(1), r#"{"a":1000.0}"#);
         assert_eq!(text(crate::otlp::MAPPING_RULES), r#"{"a":1E003}"#);
+    }
+
+    #[test]
+    fn a_key_spelling_the_raw_value_marker_is_renamed_in_place() {
+        let marker = "$serde_json::private::RawValue";
+        for (text, expected) in [
+            (
+                format!(r#"{{"a":[{{"{marker}" : "1"}}]}}"#),
+                r#"{"a":[{"_serde_json::private::RawValue" : "1"}]}"#,
+            ),
+            (
+                r#"{"\u0024serde_json::private::Raw\u0056alue":1}"#.to_owned(),
+                r#"{"\u005fserde_json::private::Raw\u0056alue":1}"#,
+            ),
+        ] {
+            let renamed = rename_raw_value_keys(&text);
+            assert_eq!(renamed, expected);
+            assert_eq!(renamed.len(), text.len());
+            assert!(serde_json::from_str::<Box<serde_json::value::RawValue>>(&renamed).is_ok());
+        }
+        // Only a key: as a value, as part of a longer key or cut short, it stays.
+        for text in [
+            format!(r#"{{"a":"{marker}"}}"#),
+            format!(r#"["{marker}", ":"]"#),
+            format!(r#"{{"{marker}s":1}}"#),
+            format!(r#"{{"{marker}"#),
+            r#"{"$":1,"\u00":2}"#.to_owned(),
+        ] {
+            assert!(
+                matches!(rename_raw_value_keys(&text), Cow::Borrowed(_)),
+                "{text}"
+            );
+        }
     }
 }

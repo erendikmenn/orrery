@@ -39,7 +39,9 @@ pub type BatchOp = (OpKind, Result<Map<String, Value>, RejectReason>);
 /// The operations of a batch body, posts first.
 pub fn parse_batch(decoded: &[u8]) -> Result<Vec<BatchOp>, IngestError> {
     let text = json::repair(decoded);
-    let batch: Batch<'_> = serde_json::from_str(&text).map_err(|e| whole_body_error(&e))?;
+    // The operations are found in `located` and read from `text`.
+    let located = json::rename_raw_value_keys(&text);
+    let batch: Batch<'_> = serde_json::from_str(&located).map_err(|e| whole_body_error(&e))?;
     let mut ops = Vec::new();
     for (kind, list) in [(OpKind::Post, batch.post), (OpKind::Patch, batch.patch)] {
         let Some(list) = list else { continue };
@@ -49,7 +51,11 @@ pub fn parse_batch(decoded: &[u8]) -> Result<Vec<BatchOp>, IngestError> {
         let items: Vec<&RawValue> = serde_json::from_str(list.get())
             .map_err(|_| IngestError::Invalid("post and patch must be arrays of runs"))?;
         for item in items {
-            let op = match json::parse(item.get().as_bytes()) {
+            let start = item.get().as_ptr() as usize - located.as_ptr() as usize;
+            let item = text
+                .get(start..start + item.get().len())
+                .unwrap_or_default();
+            let op = match json::parse(item.as_bytes()) {
                 Ok(Value::Object(map)) => Ok(map),
                 Ok(_) => Err(RejectReason::InvalidJson),
                 Err(err) => Err(RejectReason::of_json(&err)),
@@ -102,6 +108,19 @@ mod tests {
         assert_eq!(ops[3].0, OpKind::Patch);
         let ops = parse_batch(br#"{"patch": [{"id": "b"}], "post": null}"#).unwrap();
         assert_eq!(ops.len(), 1);
+    }
+
+    #[test]
+    fn an_operation_keeps_a_key_that_spells_the_raw_value_marker() {
+        let body = br#"{"post": [{"id": "a", "inputs": {"$serde_json::private::RawValue": "[1"}},
+            {"id": "b", "inputs": {"\u0024serde_json::private::RawValue": 1E003}}]}"#;
+        let ops = parse_batch(body).unwrap();
+        assert_eq!(ops.len(), 2);
+        for (op, value) in ops.iter().zip([r#""[1""#, "1E003"]) {
+            let inputs = &op.1.as_ref().unwrap()["inputs"];
+            let kept = &inputs["$serde_json::private::RawValue"];
+            assert_eq!(kept.to_string(), value);
+        }
     }
 
     #[test]

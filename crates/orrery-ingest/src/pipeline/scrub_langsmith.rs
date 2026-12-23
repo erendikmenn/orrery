@@ -154,7 +154,9 @@ fn scrub_batch(
     }
     let rewrite = || {
         let text = json::repair(body);
-        let batch: RawBatch<'_> = serde_json::from_str(&text).map_err(|_| ScrubError::Invalid)?;
+        let located = json::rename_raw_value_keys(&text);
+        let batch: RawBatch<'_> =
+            serde_json::from_str(&located).map_err(|_| ScrubError::Invalid)?;
         let mut splices: Vec<(usize, usize, String)> = Vec::new();
         let raws = raw_ops(batch.post)?
             .into_iter()
@@ -164,7 +166,7 @@ fn scrub_batch(
                 let id: IdOnly<'_> =
                     serde_json::from_str(raw.get()).map_err(|_| ScrubError::Invalid)?;
                 let start = (raw.get().as_ptr() as usize)
-                    .checked_sub(text.as_ptr() as usize)
+                    .checked_sub(located.as_ptr() as usize)
                     .ok_or(ScrubError::Invalid)?;
                 splices.push((
                     start,
@@ -597,6 +599,25 @@ mod tests {
             "the kept op keeps its input: {text}"
         );
         assert!(text.contains(&format!("{{\"id\":\"{doomed}\"}}")), "{text}");
+    }
+
+    #[test]
+    fn a_batch_holding_the_raw_value_marker_as_a_key_is_still_scrubbed() {
+        let (kept, gone) = (RunId::new_v7(), RunId::new_v7());
+        let marked = |id| {
+            let mut run = post(id);
+            run["inputs"] = json!({"$serde_json::private::RawValue": "customer text"});
+            run
+        };
+        let body = serde_json::to_vec(&json!({"post": [marked(kept), marked(gone)]})).unwrap();
+        let envelope = envelope(ArchiveProtocol::LangsmithBatch, None);
+        let Scrubbed::Replaced(record) = scrub_batch(envelope, &body, &tombstoned(gone)).unwrap()
+        else {
+            panic!("one of two operations is covered");
+        };
+        assert_eq!(record.envelope.scrubbed_ops, [1]);
+        let expected = json!({"post": [marked(kept), {"id": gone.to_string()}]});
+        assert_eq!(record.body, serde_json::to_vec(&expected).unwrap());
     }
 
     #[test]
