@@ -61,7 +61,7 @@ def verify_discovery(
     discovered["pytest"] = [
         "pytest:" + line
         for line in paths["pytest"].read_text().splitlines()
-        if re.match(r"(?:worker|e2e|tools|oracle|reality|security)/.*::test_", line)
+        if re.match(r"(?:worker|e2e|tools|oracle|reality|replay|security)/.*::test_", line)
     ]
     # Node's runner has no list command here: a no-match name pattern produces
     # skipped TAP subtests. Their names must be unique in this inventory.
