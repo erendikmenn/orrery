@@ -76,11 +76,15 @@ function Side({
   );
 }
 
+/** The model, time and tokens of an answer, as far as they are known. */
 const factsOf = (
   model: string | null | undefined,
   ms: number | null | undefined,
   tokens: number | null,
-) => [model ?? MISSING, formatDuration(ms), `${formatTokens(tokens)} tokens`].join(" · ");
+) =>
+  [model, formatDuration(ms), tokens === null ? null : `${formatTokens(tokens)} tokens`]
+    .filter((fact) => fact !== null && fact !== undefined && fact !== MISSING)
+    .join(" · ");
 
 /** The step's answer and the new one, and what to do with the new one. */
 function Comparison({
