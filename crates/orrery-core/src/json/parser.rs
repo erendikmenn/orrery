@@ -1,6 +1,11 @@
 //! Structural JSON parsing with lexical numbers. Strings and number grammar
 //! are validated by `serde_json`; this cursor owns structural punctuation only.
 use serde::Deserializer as _;
+// The only way to build a `Number` from its exact source text (ADR 0024):
+// every public constructor rewrites exponents (`1E5` becomes `1e+5`). serde_json
+// names this module after its patch version, so `Cargo.toml` pins that version
+// and an upgrade stops here, at compile time, until this line is reviewed.
+use serde_json::__private157::NumberTestingExt as _;
 use serde_json::{Map, Number, Value};
 
 use super::{NumberPolicy, ParseError};

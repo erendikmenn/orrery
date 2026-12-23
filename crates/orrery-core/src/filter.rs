@@ -1294,8 +1294,6 @@ mod tests {
         let number = "$serde_json::private::Number";
         let secret = "canary-value";
         for value in [
-            json!({raw: "\"hello\""}),
-            json!({raw: secret}),
             json!({number: secret}),
             json!({number: 5}),
             json!({number: "5", "more": 1}),
@@ -1305,9 +1303,16 @@ mod tests {
             assert!(error.contains("model takes a string"), "{error}");
             assert!(!error.contains(secret), "{error}");
         }
-        let filter = json!({"op": "in", "field": "model", "values": {raw: "[\"a\"]"}});
-        let error = parse_text(&filter.to_string()).unwrap_err();
-        assert!(error.contains("model takes a list of values"), "{error}");
+        // serde_json itself refuses its marker for raw text inside raw text.
+        for filter in [
+            json!({"op": "eq", "field": "model", "value": {raw: "\"hello\""}}),
+            json!({"op": "eq", "field": "model", "value": {raw: secret}}),
+            json!({"op": "in", "field": "model", "values": {raw: "[\"a\"]"}}),
+        ] {
+            let error = parse_text(&filter.to_string()).unwrap_err();
+            assert!(error.contains("unsupported nesting of RawValue"), "{error}");
+            assert!(!error.contains(secret), "{error}");
+        }
     }
 
     #[test]

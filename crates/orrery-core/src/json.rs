@@ -171,7 +171,9 @@ fn structural_number(number: &serde_json::Number) -> Option<serde_json::Number> 
 
 /// A schema-typed object payload, decoded from its original token stream.
 /// Using `RawValue` here also avoids interpreting customer keys as serde's
-/// private number representation during a second Value deserialization.
+/// private number representation during a second Value deserialization. A key
+/// spelling serde's marker for raw text is refused: `serde_json` accepts none
+/// inside a `RawValue` (RUSTSEC-2026-0650).
 pub fn deserialize_object<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> Result<serde_json::Map<String, Value>, D::Error> {
