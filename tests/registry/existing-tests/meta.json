@@ -1,5 +1,5 @@
 {
-  "reviewed_revision": "b919b50900a75c4f4126c02dd4842280d87f0f7f",
+  "reviewed_revision": "39c945868619ae7eb911c83d6542e74859d92a6a",
   "runners": {
     "cargo": {
       "command": "cargo test --workspace --locked -- --list",
