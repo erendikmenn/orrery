@@ -29,6 +29,7 @@ MANIFESTS = {"pyproject.toml", "package.json", "Cargo.toml"}
 LAB_LOCK = "python/lab/envs/crewai/uv.lock"
 # The committed table, kept before the fixture below empties it for each test.
 ACCEPTED = audit.OSV_ACCEPTED_TEST_ONLY
+NO_FIX = audit.ACCEPTED_NO_FIX
 # ADR 0030 rests on all of these. None is in the lock, so the gate passes the same
 # with any of them gone: only this list sees the protection shrink.
 CHROMADB_REQUIRED_ABSENT = frozenset(
@@ -50,8 +51,29 @@ ENTRY = audit.AcceptedTestOnly(
     ecosystem="PyPI",
     package="fixture-db",
     version="1.5.9",
-    cves=frozenset(CVES),
+    issues=frozenset(CVES),
     requires_absent=frozenset({"server_package", "model-loader"}),
+    reviewed=TODAY,
+    review_by=TODAY + timedelta(days=90),
+)
+
+
+# The same two issues with no fix, in a lock with product code in it.
+UNFIXED = audit.AcceptedNoFix(
+    lockfile="python/uv.lock",
+    ecosystem="PyPI",
+    package="fixture-db",
+    version="1.5.9",
+    issues=frozenset(CVES),
+    reviewed=TODAY,
+    review_by=TODAY + timedelta(days=31),
+)
+NOTE = audit.AcceptedNoFix(
+    lockfile="Cargo.lock",
+    ecosystem="crates.io",
+    package="old-crate",
+    version="0.4.0",
+    issues=frozenset({"RUSTSEC-2099-0001"}),
     reviewed=TODAY,
     review_by=TODAY + timedelta(days=90),
 )
@@ -61,6 +83,7 @@ ENTRY = audit.AcceptedTestOnly(
 def no_accepted_advisories(monkeypatch: pytest.MonkeyPatch) -> None:
     """An entry that matches nothing fails, so each test states the table it needs."""
     monkeypatch.setattr(audit, "OSV_ACCEPTED_TEST_ONLY", ())
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", ())
 
 
 def fixture_report() -> dict[str, Any]:
@@ -359,7 +382,7 @@ def test_an_accepted_advisory_passes_and_says_so(monkeypatch: pytest.MonkeyPatch
             "ecosystem": "PyPI",
             "package": "fixture-db",
             "version": "1.5.9",
-            "cve": "CVE-2026-0001",
+            "issue": "CVE-2026-0001",
             "advisory_ids": ["GHSA-1"],
             "max_severity": "10.0",
             "review_by": "2027-02-05",
@@ -370,7 +393,7 @@ def test_an_accepted_advisory_passes_and_says_so(monkeypatch: pytest.MonkeyPatch
             "ecosystem": "PyPI",
             "package": "fixture-db",
             "version": "1.5.9",
-            "cve": "CVE-2026-0002",
+            "issue": "CVE-2026-0002",
             "advisory_ids": ["GHSA-2"],
             "max_severity": "8.8",
             "review_by": "2027-02-05",
@@ -510,7 +533,7 @@ def test_an_entry_that_matches_nothing_fails_a_clean_scan(
 
 
 def test_an_entry_wider_than_the_scan_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    wider = replace(ENTRY, cves=frozenset({*CVES, "CVE-2026-0003"}))
+    wider = replace(ENTRY, issues=frozenset({*CVES, "CVE-2026-0003"}))
     monkeypatch.setattr(audit, "OSV_ACCEPTED_TEST_ONLY", (wider,))
     report = audit.osv_report(accepted_scan(), 1, TODAY)
     assert report["status"] == "failed"
@@ -552,6 +575,95 @@ def test_an_accepted_scan_that_exits_clean_is_inconsistent(
     monkeypatch.setattr(audit, "OSV_ACCEPTED_TEST_ONLY", (ENTRY,))
     with pytest.raises(ValueError, match="status"):
         audit.osv_report(accepted_scan(), 0, TODAY)
+
+
+def test_an_issue_with_no_fix_is_accepted_apart_from_the_test_only_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", (UNFIXED,))
+    report = audit.osv_report(accepted_scan(path=UNFIXED.lockfile), 1, TODAY)
+    assert report["status"] == "passed_with_accepted"
+    assert report["findings"] == report["accepted_test_only"] == []
+    assert [row["issue"] for row in report["accepted_no_fix"]] == list(CVES)
+    blocked = audit.osv_report(
+        accepted_scan(record("GHSA-3", "CVE-2026-0003"), path=UNFIXED.lockfile), 1, TODAY
+    )
+    assert blocked["status"] == "failed"
+    assert [finding["advisory_id"] for finding in blocked["findings"]] == ["GHSA-3"]
+
+
+def test_only_the_named_old_fix_is_not_a_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bug that came back: its record still names the commit that once fixed it."""
+    entry = replace(UNFIXED, old_fixes=frozenset({"0ld"}))
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", (entry,))
+    returned = record("PYSEC-1", "CVE-2026-0002")
+    events = [{"introduced": "a"}, {"fixed": "0ld"}, {"introduced": "b"}]
+    returned["affected"][0]["ranges"].append({"type": "GIT", "events": events})
+    scan = accepted_scan(returned, path=entry.lockfile)
+    assert audit.osv_report(scan, 1, TODAY)["status"] == "passed_with_accepted"
+    events.append({"fixed": "new"})
+    report = audit.osv_report(accepted_scan(returned, path=entry.lockfile), 1, TODAY)
+    assert report["status"] == "failed"
+    assert reasons(report) == ["fixed_event"]
+
+
+def crate_scan(informational: str | None, *others: dict[str, Any]) -> str:
+    """A scan where the fixture crate has its accepted id, as this kind of advisory."""
+    report = fixture_report()
+    note = record("RUSTSEC-2099-0001", package="old-crate")
+    note["affected"][0]["database_specific"] = {"informational": informational}
+    for result in report["results"]:
+        if result["source"]["path"] == str((ROOT / "Cargo.lock").resolve()):
+            result["packages"] = [
+                {
+                    "package": {"name": "old-crate", "version": "0.4.0", "ecosystem": "crates.io"},
+                    "vulnerabilities": [note, *others],
+                    "groups": [{"ids": ["RUSTSEC-2099-0001"], "max_severity": ""}],
+                }
+            ]
+    return json.dumps(report)
+
+
+def test_an_unmaintained_crate_is_accepted_with_no_severity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", (NOTE,))
+    report = audit.osv_report(crate_scan("unmaintained"), 1, TODAY)
+    assert report["status"] == "passed_with_accepted"
+    (row,) = report["accepted_no_fix"]
+    assert (row["issue"], row["max_severity"]) == ("RUSTSEC-2099-0001", None)
+
+
+@pytest.mark.parametrize("informational", [None, "unsound", "notice"])
+def test_a_crate_with_more_than_an_unmaintained_note_blocks(
+    informational: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", (NOTE,))
+    report = audit.osv_report(crate_scan(informational), 1, TODAY)
+    assert report["status"] == "failed"
+    assert [finding["advisory_id"] for finding in report["findings"]] == ["RUSTSEC-2099-0001"]
+    assert reasons(report) == ["no_longer_matches"]
+
+
+def test_a_vulnerability_in_an_accepted_unmaintained_crate_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", (NOTE,))
+    hole = record("RUSTSEC-2099-0002", "CVE-2099-0001", package="old-crate")
+    report = audit.osv_report(crate_scan("unmaintained", hole), 1, TODAY)
+    assert report["status"] == "failed"
+    assert [finding["advisory_id"] for finding in report["findings"]] == ["RUSTSEC-2099-0002"]
+
+
+def test_an_issue_with_no_fix_blocks_after_its_review_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audit, "ACCEPTED_NO_FIX", (UNFIXED,))
+    scan = accepted_scan(path=UNFIXED.lockfile)
+    assert audit.osv_report(scan, 1, UNFIXED.review_by)["status"] == "passed_with_accepted"
+    late = audit.osv_report(scan, 1, UNFIXED.review_by + timedelta(days=1))
+    assert late["status"] == "failed"
+    assert reasons(late) == ["review_date_passed"]
 
 
 def test_every_tracked_lockfile_is_audited() -> None:
@@ -613,7 +725,68 @@ def test_an_accepted_entry_is_reviewed_within_three_months() -> None:
     for entry in ACCEPTED:
         assert timedelta(0) < entry.review_by - entry.reviewed <= timedelta(days=92)
         assert entry.requires_absent
-        assert all(cve.startswith("CVE-") for cve in entry.cves)
+        assert all(cve.startswith("CVE-") for cve in entry.issues)
+
+
+def worker_packages() -> set[str]:
+    """What an installed worker brings in: its locked dependencies, without groups."""
+    lock = tomllib.loads((ROOT / "python/uv.lock").read_text())
+    needs = {
+        package["name"]: {dependency["name"] for dependency in package.get("dependencies", [])}
+        for package in lock["package"]
+    }
+    found: set[str] = set()
+    waiting = ["orrery-worker"]
+    while waiting:
+        name = waiting.pop()
+        if name not in found:
+            found.add(name)
+            waiting.extend(needs[name])
+    return found
+
+
+def test_an_issue_with_no_fix_is_never_a_vulnerability_orrery_ships() -> None:
+    shipped = worker_packages()
+    assert "httpx" in shipped
+    for entry in NO_FIX:
+        assert audit.OSV_LOCKFILES[entry.lockfile] == entry.ecosystem
+        notes = {issue for issue in entry.issues if issue.startswith("RUSTSEC-")}
+        if entry.ecosystem == "crates.io":
+            assert entry.issues == notes
+        else:
+            assert entry.ecosystem == "PyPI"
+            assert not notes
+            assert entry.package not in shipped
+
+
+def test_an_issue_with_no_fix_is_reviewed_sooner_when_it_is_a_vulnerability() -> None:
+    for entry in NO_FIX:
+        longest = 92 if entry.ecosystem == "crates.io" else 31
+        assert timedelta(0) < entry.review_by - entry.reviewed <= timedelta(days=longest)
+
+
+def test_the_supply_chain_doc_lists_every_issue_with_no_fix() -> None:
+    document = " ".join((ROOT / "docs/supply-chain.md").read_text().split())
+    section = document.split("### Accepted for lack of a fix", 1)[1].split(" ### ", 1)[0]
+    rows = {
+        tuple(cell.strip() for cell in row.split("|"))
+        for row in re.findall(r"\| (`[^`]+` `[^`]+` \|[^|]+\|[^|]+\|[^|]+) \|", section)
+    }
+    expected: dict[tuple[str, str], tuple[set[str], set[str], date]] = {}
+    for entry in NO_FIX:
+        locks, issues, _ = expected.setdefault(
+            (entry.package, entry.version), (set(), set(), entry.review_by)
+        )
+        locks.add(entry.lockfile)
+        issues.update(entry.issues)
+    assert {row[0]: row[1:] for row in rows} == {
+        f"`{package}` `{version}`": (
+            ", ".join(f"`{lock}`" for lock in sorted(locks)),
+            ", ".join(sorted(issues)),
+            review_by.isoformat(),
+        )
+        for (package, version), (locks, issues, review_by) in expected.items()
+    }
 
 
 def test_the_committed_table_keeps_every_required_absent_package() -> None:
@@ -677,7 +850,7 @@ def test_real_scanner_output_is_accepted_by_alias_and_reports_its_severity(
         ENTRY,
         package="requests",
         version=package["version"],
-        cves=frozenset({"CVE-2099-0002"}),
+        issues=frozenset({"CVE-2099-0002"}),
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
     monkeypatch.setattr(audit, "OSV_ACCEPTED_TEST_ONLY", (entry,))
@@ -701,6 +874,6 @@ def test_real_scanner_output_is_accepted_by_alias_and_reports_its_severity(
     assert report["status"] == "passed_with_accepted"
     assert report["findings"] == []
     (row,) = report["accepted_test_only"]
-    assert row["cve"] == "CVE-2099-0002"
+    assert row["issue"] == "CVE-2099-0002"
     assert row["advisory_ids"] == ["PYSEC-2099-2"]
     assert float(row["max_severity"]) > 9

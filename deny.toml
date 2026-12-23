@@ -6,6 +6,7 @@ db-urls = ["https://github.com/RustSec/advisory-db"]
 yanked = "deny"
 unmaintained = "all"
 unsound = "all"
+# None here: the gate accepts single notes itself, with a date (ADR 0046).
 ignore = []
 
 [bans]

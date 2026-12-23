@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -36,9 +37,9 @@ OSV_NOT_AFFECTED = {("crates.io", "block-buffer", "0.10.4", "GHSA-qwgh-2vcv-g2f7
 REVIEW_WARNING = timedelta(days=30)
 
 
-@dataclass(frozen=True)
-class AcceptedTestOnly:
-    """Advisories tolerated in one test lock: the package is affected (ADR 0030).
+@dataclass(frozen=True, kw_only=True)
+class Accepted:
+    """Advisories tolerated on one locked package: it is affected.
 
     Everything here is checked against scanner data on each run, so an entry
     cannot outlive the facts that justified it.
@@ -48,11 +49,30 @@ class AcceptedTestOnly:
     ecosystem: str
     package: str
     version: str
-    cves: frozenset[str]
-    # Without these packages, the attack the advisories describe cannot run here.
-    requires_absent: frozenset[str]
+    # CVE ids, or the RUSTSEC ids of notes that have no CVE.
+    issues: frozenset[str]
     reviewed: date
     review_by: date
+
+
+@dataclass(frozen=True, kw_only=True)
+class AcceptedTestOnly(Accepted):
+    """In a test lock, where the described attack has nothing to run on (ADR 0030)."""
+
+    # Without these packages, the attack the advisories describe cannot run here.
+    requires_absent: frozenset[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class AcceptedNoFix(Accepted):
+    """For a short time, because no release fixes it (ADR 0046).
+
+    A vulnerability only in packages orrery does not ship; in Rust locks, which
+    it does ship, only the note that a crate is unmaintained.
+    """
+
+    # Fixes a record names from before the bug came back, so none for this version.
+    old_fixes: frozenset[str] = frozenset()
 
 
 OSV_ACCEPTED_TEST_ONLY: tuple[AcceptedTestOnly, ...] = (
@@ -61,7 +81,7 @@ OSV_ACCEPTED_TEST_ONLY: tuple[AcceptedTestOnly, ...] = (
         ecosystem="PyPI",
         package="chromadb",
         version="1.5.9",
-        cves=frozenset({"CVE-2026-45829", "CVE-2026-45830", "CVE-2026-45831", "CVE-2026-45833"}),
+        issues=frozenset({"CVE-2026-45829", "CVE-2026-45830", "CVE-2026-45831", "CVE-2026-45833"}),
         requires_absent=frozenset(
             {
                 "fastapi",
@@ -78,6 +98,63 @@ OSV_ACCEPTED_TEST_ONLY: tuple[AcceptedTestOnly, ...] = (
         review_by=date(2027, 2, 7),
     ),
 )
+ACCEPTED_NO_FIX: tuple[AcceptedNoFix, ...] = (
+    *(
+        AcceptedNoFix(
+            lockfile=lockfile,
+            ecosystem="PyPI",
+            package="orjson",
+            version="3.13.0",
+            issues=frozenset(
+                {"CVE-2026-111182", "CVE-2026-111186", "CVE-2026-111189", "CVE-2026-120506"}
+            ),
+            reviewed=date(2026, 12, 23),
+            review_by=date(2027, 1, 23),
+            # orjson's commit of 2023-04-09; c369ea44 of 2024-07-02 undid it.
+            old_fixes=frozenset({"506b3fa44aee9c6e2eb09255270a7d40a5fd5e45"}),
+        )
+        for lockfile in (
+            "python/uv.lock",
+            "python/lab/uv.lock",
+            "python/lab/envs/crewai/uv.lock",
+            "python/lab/envs/pydantic-ai/uv.lock",
+            "python/oracle/live/uv.lock",
+        )
+    ),
+    AcceptedNoFix(
+        lockfile="python/lab/uv.lock",
+        ecosystem="PyPI",
+        package="pillow",
+        version="13.0.0",
+        issues=frozenset({"CVE-2026-137940"}),
+        reviewed=date(2026, 12, 23),
+        review_by=date(2027, 1, 23),
+    ),
+    *(
+        AcceptedNoFix(
+            lockfile=lockfile,
+            ecosystem="crates.io",
+            package="chrono",
+            version="0.4.46",
+            issues=frozenset({"RUSTSEC-2026-0543"}),
+            reviewed=date(2026, 12, 23),
+            review_by=date(2027, 3, 23),
+        )
+        for lockfile in ("Cargo.lock", "harness/Cargo.lock", "fuzz/Cargo.lock")
+    ),
+    *(
+        AcceptedNoFix(
+            lockfile=lockfile,
+            ecosystem="crates.io",
+            package="humantime",
+            version="2.4.0",
+            issues=frozenset({"RUSTSEC-2026-0542"}),
+            reviewed=date(2026, 12, 23),
+            review_by=date(2027, 3, 23),
+        )
+        for lockfile in ("Cargo.lock", "fuzz/Cargo.lock")
+    ),
+)
 
 
 def count(value: object) -> int:
@@ -86,7 +163,35 @@ def count(value: object) -> int:
     return value
 
 
-def cargo_report(output: str, returncode: int) -> dict[str, Any]:
+def accepted_crates(
+    records: list[dict[str, Any]], entries: Iterable[AcceptedNoFix], today: date
+) -> list[str]:
+    """The errors that are an accepted, unexpired note on the exact crate it names."""
+    accepted = {
+        (f"{entry.package} {entry.version}", issue)
+        for entry in entries
+        if today <= entry.review_by
+        for issue in entry.issues
+    }
+    found = []
+    for record in records:
+        fields = record.get("fields", {})
+        if fields.get("severity") != "error" or fields.get("code") != "unmaintained":
+            continue
+        # cargo-deny names the crate as "name version source".
+        crates = {" ".join(label["span"].split(" ")[:2]) for label in fields["labels"]}
+        issue = fields["advisory"]["id"]
+        if len(crates) == 1 and (crates.pop(), issue) in accepted:
+            found.append(issue)
+    return sorted(found)
+
+
+def cargo_report(
+    output: str,
+    returncode: int,
+    entries: Iterable[AcceptedNoFix] = (),
+    today: date | None = None,
+) -> dict[str, Any]:
     """Keep counts and advisory IDs, never raw diagnostics or source snippets."""
     records = [json.loads(line) for line in output.splitlines() if line.strip()]
     if not all(isinstance(record, dict) for record in records):
@@ -102,9 +207,14 @@ def cargo_report(output: str, returncode: int) -> dict[str, Any]:
     errors = sum(check["errors"] for check in checks.values())
     if (returncode == 0) != (errors == 0):
         raise ValueError("cargo-deny status does not match its audit")
+    accepted = accepted_crates(records, entries, today or datetime.now(UTC).date())
+    if len(accepted) > checks["advisories"]["errors"]:
+        raise ValueError("cargo-deny findings do not match its counts")
+    status = "passed_with_accepted" if accepted else "passed"
     return {
-        "status": "failed" if errors else "passed",
+        "status": "failed" if errors > len(accepted) else status,
         "checks": checks,
+        "accepted_no_fix": accepted,
         "advisory_ids": sorted(set(re.findall(r"RUSTSEC-\d{4}-\d{4}", output))),
     }
 
@@ -156,30 +266,43 @@ def normalized(name: str) -> str:
 
 def accepted_entry(
     path: str, package: dict[str, str], vulnerability: dict[str, Any]
-) -> AcceptedTestOnly | None:
-    """The entry covering this record: the exact package, and only accepted CVEs."""
-    for entry in OSV_ACCEPTED_TEST_ONLY:
+) -> Accepted | None:
+    """The entry covering this record: the exact package, and only accepted issues."""
+    for entry in (*OSV_ACCEPTED_TEST_ONLY, *ACCEPTED_NO_FIX):
         if (entry.lockfile, entry.ecosystem, entry.package, entry.version) == (
             path,
             package["ecosystem"],
             package["name"],
             package["version"],
         ):
-            cves = record_cves(vulnerability)
-            if cves and cves <= entry.cves:
+            if entry.ecosystem == "crates.io" and not only_unmaintained(vulnerability):
+                return None
+            issues = record_issues(vulnerability)
+            if issues and issues <= entry.issues:
                 return entry
     return None
 
 
-def record_cves(vulnerability: dict[str, Any]) -> set[str]:
+def only_unmaintained(vulnerability: dict[str, Any]) -> bool:
+    """Whether RustSec only says that nobody maintains the crate."""
+    affected = vulnerability["affected"]
+    return bool(affected) and all(
+        (item.get("database_specific") or {}).get("informational") == "unmaintained"
+        for item in affected
+    )
+
+
+def record_issues(vulnerability: dict[str, Any]) -> set[str]:
     aliases = vulnerability.get("aliases", [])
     if not isinstance(aliases, list):
         raise ValueError("invalid OSV aliases")
     identifiers = {osv_text(vulnerability["id"]), *map(osv_text, aliases)}
-    return {identifier for identifier in identifiers if identifier.startswith("CVE-")}
+    return {identifier for identifier in identifiers if identifier.startswith(("CVE-", "RUSTSEC-"))}
 
 
-def has_fixed_event(vulnerability: dict[str, Any], package: str) -> bool:
+def has_fixed_event(
+    vulnerability: dict[str, Any], package: str, old_fixes: frozenset[str] = frozenset()
+) -> bool:
     """Whether a fix is known. A record that does not name the package cannot say no."""
     affected = [
         item
@@ -189,35 +312,36 @@ def has_fixed_event(vulnerability: dict[str, Any], package: str) -> bool:
     if not affected:
         raise ValueError("OSV record does not cover its package")
     return any(
-        "fixed" in event
+        "fixed" in event and event["fixed"] not in old_fixes
         for item in affected
         for affected_range in item.get("ranges", [])
         for event in affected_range["events"]
     )
 
 
-def max_severity(groups: list[dict[str, Any]], cve: str, advisories: set[str]) -> str | None:
-    """The scanner's highest score for a CVE, kept as the scanner wrote it."""
+def max_severity(groups: list[dict[str, Any]], issue: str, advisories: set[str]) -> str | None:
+    """The scanner's highest score for an issue, kept as the scanner wrote it."""
     scores = [
         osv_text(group["max_severity"])
         for group in groups
         if group.get("max_severity")
-        and ({cve, *advisories} & {*group.get("ids", []), *group.get("aliases", [])})
+        and ({issue, *advisories} & {*group.get("ids", []), *group.get("aliases", [])})
     ]
     return max(scores, key=float, default=None)
 
 
 def entry_violations(
-    entry: AcceptedTestOnly,
+    entry: Accepted,
     records: list[dict[str, Any]],
     packages: set[str],
     today: date,
 ) -> list[dict[str, Any]]:
     """Each reason this entry no longer holds, so its records block again."""
     subject = {"path": entry.lockfile, "package": entry.package, "version": entry.version}
-    unmatched = entry.cves - {cve for record in records for cve in record["cves"]}
+    unmatched = entry.issues - {issue for record in records for issue in record["issues"]}
     fixed = {record["advisory_id"] for record in records if record["fixed"]}
-    present = {normalized(name) for name in entry.requires_absent} & packages
+    absent = entry.requires_absent if isinstance(entry, AcceptedTestOnly) else frozenset()
+    present = {normalized(name) for name in absent} & packages
     violations = []
     if unmatched:
         violations.append({**subject, "reason": "no_longer_matches", "ids": sorted(unmatched)})
@@ -233,12 +357,12 @@ def entry_violations(
 
 
 def accepted_rows(
-    entry: AcceptedTestOnly, records: list[dict[str, Any]], today: date
+    entry: Accepted, records: list[dict[str, Any]], today: date
 ) -> list[dict[str, Any]]:
-    """One report row per CVE, however many records repeat it."""
+    """One report row per issue, however many records repeat it."""
     rows = []
-    for cve in sorted(entry.cves):
-        matching = [record for record in records if cve in record["cves"]]
+    for issue in sorted(entry.issues):
+        matching = [record for record in records if issue in record["issues"]]
         advisories = {record["advisory_id"] for record in matching}
         rows.append(
             {
@@ -246,9 +370,9 @@ def accepted_rows(
                 "ecosystem": entry.ecosystem,
                 "package": entry.package,
                 "version": entry.version,
-                "cve": cve,
+                "issue": issue,
                 "advisory_ids": sorted(advisories),
-                "max_severity": max_severity(matching[0]["groups"], cve, advisories),
+                "max_severity": max_severity(matching[0]["groups"], issue, advisories),
                 "review_by": entry.review_by.isoformat(),
                 "review_due_soon": today >= entry.review_by - REVIEW_WARNING,
             }
@@ -269,7 +393,7 @@ def osv_report(output: str, returncode: int, today: date | None = None) -> dict[
     sources = []
     findings = []
     not_affected = []
-    matched: dict[AcceptedTestOnly, list[dict[str, Any]]] = {}
+    matched: dict[Accepted, list[dict[str, Any]]] = {}
     lock_packages: dict[str, set[str]] = {}
     for result in results:
         source = result["source"]
@@ -311,8 +435,14 @@ def osv_report(output: str, returncode: int, today: date | None = None) -> dict[
                         {
                             "finding": finding,
                             "advisory_id": advisory_id,
-                            "cves": record_cves(vulnerability),
-                            "fixed": has_fixed_event(vulnerability, package_name),
+                            "issues": record_issues(vulnerability),
+                            "fixed": has_fixed_event(
+                                vulnerability,
+                                package_name,
+                                accepted.old_fixes
+                                if isinstance(accepted, AcceptedNoFix)
+                                else frozenset(),
+                            ),
                             "groups": entry.get("groups", []),
                         }
                     )
@@ -322,9 +452,10 @@ def osv_report(output: str, returncode: int, today: date | None = None) -> dict[
         raise ValueError("OSV omitted a required lockfile")
     if (returncode == 1) != bool(findings or not_affected or matched):
         raise ValueError("OSV status does not match its findings")
-    accepted_test_only = []
+    accepted_test_only: list[dict[str, Any]] = []
+    accepted_no_fix: list[dict[str, Any]] = []
     acceptance_violations = []
-    for accepted in OSV_ACCEPTED_TEST_ONLY:
+    for accepted in (*OSV_ACCEPTED_TEST_ONLY, *ACCEPTED_NO_FIX):
         records = matched.get(accepted, [])
         violations = entry_violations(
             accepted, records, lock_packages.get(accepted.lockfile, set()), today
@@ -333,14 +464,16 @@ def osv_report(output: str, returncode: int, today: date | None = None) -> dict[
             acceptance_violations.extend(violations)
             findings.extend(record["finding"] for record in records)
         else:
-            accepted_test_only.extend(accepted_rows(accepted, records, today))
-    status = "passed_with_accepted" if accepted_test_only else "passed"
+            rows = accepted_no_fix if isinstance(accepted, AcceptedNoFix) else accepted_test_only
+            rows.extend(accepted_rows(accepted, records, today))
+    status = "passed_with_accepted" if accepted_test_only or accepted_no_fix else "passed"
     return {
         "status": "failed" if findings or acceptance_violations else status,
         "sources": sources,
         "findings": findings,
         "not_affected": not_affected,
         "accepted_test_only": accepted_test_only,
+        "accepted_no_fix": accepted_no_fix,
         "acceptance_violations": acceptance_violations,
     }
 
@@ -416,7 +549,9 @@ def audit() -> int:
                 "index-cache-load-failure",
             ]
         )
-        report = cargo_report(result.stderr, result.returncode)
+        lockfile = manifest.replace("Cargo.toml", "Cargo.lock")
+        entries = [entry for entry in ACCEPTED_NO_FIX if entry.lockfile == lockfile]
+        report = cargo_report(result.stderr, result.returncode, entries)
         save(name, report)
         failed |= report["status"] == "failed"
     for name, directory in (("ui", "ui"), ("js-e2e", "js/e2e"), ("js-lab", "js/lab")):
