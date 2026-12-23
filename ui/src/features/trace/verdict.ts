@@ -53,3 +53,24 @@ export function verdictsOf(entries: Feedback[]): Map<string, Verdict> {
   }
   return verdicts;
 }
+
+/** What a list says of an answer: the reader's own word, else the newest score of another. */
+export type AnswerWord = { text: string; wanted: boolean; by: "reader" | "score" };
+
+export function answerWords(entries: Feedback[]): Map<string, AnswerWord> {
+  const words = new Map<string, AnswerWord>();
+  // Newest first, as the API lists them.
+  for (const { key, run_id: runId, score } of entries) {
+    if (key === VERDICT_KEY && runId && score !== null && score !== undefined) {
+      if (!words.has(runId)) {
+        const value = Number(score);
+        const text = `scored ${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+        words.set(runId, { text, wanted: value >= WANTED_FROM, by: "score" });
+      }
+    }
+  }
+  for (const [runId, { wanted }] of verdictsOf(entries)) {
+    words.set(runId, { text: wanted ? "wanted" : "not wanted", wanted, by: "reader" });
+  }
+  return words;
+}

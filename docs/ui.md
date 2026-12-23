@@ -236,8 +236,8 @@ particular.
   16.7 ms p50 and 33 ms p95; and appending a page costs 42 to 96 ms, because the row
   model is rebuilt. An earlier run at a load average of 22 had 8 of 598 frames over
   33 ms, a p95 of 50 ms when scrolling fast, and appends of 83 to 180 ms.
-- **Traces grid.** `minmax(180px, 2fr) 90px 100px 90px 80px 80px`, minimum width
-  640 px.
+- **Traces grid.** `minmax(180px, 2fr) 90px 90px 100px 90px 80px 80px`, minimum width
+  742 px.
 - **Steps grid.** `210px minmax(0, 1fr) 64px`, minimum width 540 px. Indent 16 px
   per depth, capped at 120 px so a deep name keeps room; `aria-level` keeps the true
   depth. Bars 10 px tall, radius 3 px, positioned in percent of the trace
@@ -726,15 +726,22 @@ errors only, filters, sort and `view=traces|runs`.
 - `queryRuns` with `root_only: true` when another column sorts the traces view, and
   `root_only: false` for the runs view.
 - `getProject` for the title and the empty state.
+- `listFeedback` with the head runs on the page, 50 at a time, and `key=correctness`, for
+  the Answer column.
 - `createExamplesFromRuns` with `listDatasets`, and `addAnnotationQueueItems` with
   `listAnnotationQueues`, for the bulk actions.
 
 The header row has a search box bound to `search`. Under it, the loaded count, an
-Errors only toggle (accent while pressed), an Every run toggle for the runs view, the
-Filters button and the range. Columns: Trace, Status, Started, Latency, Tokens, Cost,
-all but Status sorted by the server. A null `name` reads "unnamed" in `muted`. On
-`queryTraces` a filter and the search match a trace when any of its runs matches, so
-Errors only finds a failed child under a successful root; the Filters panel says so.
+Errors only toggle and a Not wanted toggle (accent while pressed), an Every run toggle for
+the runs view, the Filters button and the range. Columns: Trace, Status, Answer, Started,
+Latency, Tokens, Cost, all but Status and Answer sorted by the server. Answer is what a
+reader said of it on the trace's page, "wanted" or "not wanted", else the newest score
+anything else gave it under `correctness`, such as "scored 0.25", else `-`. It arrives
+after the rows, and when it cannot be read the rows stand without it. Not wanted keeps
+what has a `correctness` score below 0.5, whoever gave it. A null `name` reads "unnamed"
+in `muted`. On `queryTraces` a filter and the search match a trace when any of its runs
+matches, so Errors only finds a failed child under a successful root; the Filters panel
+says so.
 Sorted by anything but time, the list is `queryRuns` over root runs, which a filter
 reads alone, and the page says traces without a root are not in that sort. The
 count says "50 loaded", adds ", more to load" while `next_cursor` is set, and never
@@ -810,7 +817,8 @@ says so. The runs view reaches every run its list shows.
 ### 7.4 Trace detail
 
 **Purpose.** Follow one request: how it moved through the agent, what came out at which
-moment, and where it broke. This is the screen the design is centred on.
+moment, where it broke, and whether the answer is the one the reader wanted. This is the
+screen the design is centred on.
 
 **Route.** `/w/$workspaceId/traces/$traceId?step=<run id>`. It is not nested under a
 project: a trace can span projects, and a deleted project's traces stay readable by
@@ -826,7 +834,9 @@ id.
 - Feedback: `listFeedback` with `trace_id` once for the trace, `listFeedbackConfigs`,
   `createFeedback`, `updateFeedback`, `deleteFeedback`.
 - Actions: `createExamplesFromRuns`, `addAnnotationQueueItems`, on the selected step
-  once it has ended: while it runs there is no merged output to copy.
+  once it has ended: while it runs there is no merged output to copy. A step whose verdict
+  names a wanted answer becomes an example with that answer as its reference, through
+  `getExample` and `updateExample`.
 
 **Header.** "All traces", `/`, the name of the head (`head_run_id`), and an attention word such as
 "1 step failed" in accent, counted from `runs`. When `run_count` exceeds the real runs returned
@@ -863,7 +873,7 @@ panel and the URL; while it plays no step is read. Show all returns to the whole
 
 **Step detail** is the panel of section 2.5. Duration from `latency_ms`. Tokens are
 the rolled-up `total_tokens`, and the run's own usage (`usage_details`) is in More.
-Model from `model`. Then the error block, Input, Output, and Feedback with an
+Model from `model`. Then the error block, Input, Output, the verdict, and Feedback with an
 add form. A failed step that only passes on what broke inside it links to where it broke,
 and a place called several times has Previous and Next.
 
@@ -872,6 +882,12 @@ their tool calls, or the one text the payload holds, in the shapes OpenAI, Anthr
 and LangChain send, and those OpenTelemetry spans are stored in. JSON, beside the heading, shows the payload itself, and
 it is what shows when none of these shapes fits.
 
+The verdict asks "Is this the answer you wanted?", or "output" on a step inside. Yes and No
+are written at once, as one feedback entry with the key `correctness`, a score of 1 or 0
+and the source `app`; No then asks what was wanted instead, kept as `correction`, and why,
+kept as `comment`. Changing one's mind updates that entry, and Clear deletes it. The verdict
+shows on the step's card and in the list of traces. An evaluator's entry under the same key
+is its own opinion, and stays in Feedback.
 A More disclosure holds tags, metadata (from `extra.metadata`, since the
 flattened `metadata` is cut at 1,024 bytes), events, attributes, `serialized`, span
 links, attachments, first token time, and ids including `otel_trace_id` and
@@ -1531,10 +1547,10 @@ administrative ones with no screen: `getRedactionPolicy`, `setRedactionPolicy`,
 | Traces | `getTrace`, `queryTraces` | 7.4, 7.3 |
 | Threads | `queryThreads`, `getThread` | 7.5 |
 | Stats | `getProjectStats` | 7.6 |
-| Feedback | `listFeedback`, `createFeedback`, `getFeedback`, `updateFeedback`, `deleteFeedback` | 7.4, 7.7 |
+| Feedback | `listFeedback`, `createFeedback`, `getFeedback`, `updateFeedback`, `deleteFeedback` | 7.3, 7.4, 7.7 |
 | Feedback configs | `listFeedbackConfigs`, `putFeedbackConfig`, `deleteFeedbackConfig` | 7.8 |
 | Datasets | `listDatasets`, `createDataset`, `getDataset`, `updateDataset`, `deleteDataset`, `listDatasetVersions`, `putDatasetTag`, `deleteDatasetTag` | 7.9 |
-| Examples | `listExamples`, `createExamples`, `createExamplesFromRuns`, `getExample`, `updateExample`, `deleteExample`, `getExampleAttachment` | 7.3, 7.9 |
+| Examples | `listExamples`, `createExamples`, `createExamplesFromRuns`, `getExample`, `updateExample`, `deleteExample`, `getExampleAttachment` | 7.3, 7.4, 7.9 |
 | Experiments | `listExperiments`, `createExperiment`, `getExperiment`, `cancelExperiment`, `retryExperiment`, `compareExperiments` | 7.12, 7.13 |
 | Evaluators | `listEvaluators`, `createEvaluator`, `testEvaluator`, `getEvaluator`, `replaceEvaluator`, `deleteEvaluator`, `getEvaluatorRevision` | 7.10 |
 | Evaluator rules | `listEvaluatorRules`, `createEvaluatorRule`, `getEvaluatorRule`, `replaceEvaluatorRule`, `deleteEvaluatorRule`, `backfillEvaluatorRule`, `getEvaluatorRuleStats` | 7.11 |

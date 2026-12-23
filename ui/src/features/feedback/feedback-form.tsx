@@ -29,7 +29,7 @@ type ConfigBody = FeedbackConfig["config"];
 export type FeedbackTarget = Pick<FeedbackBody, "run_id" | "trace_id" | "project_id" | "thread_id">;
 
 /** A version 4 UUID: crypto.randomUUID is missing on a plain-HTTP origin that is not loopback. */
-function newEntryId(): string {
+export function newEntryId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = ((bytes[6] as number) & 0x0f) | 0x40;
   bytes[8] = ((bytes[8] as number) & 0x3f) | 0x80;

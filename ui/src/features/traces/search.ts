@@ -6,6 +6,7 @@ import {
   isRangeChoice,
   windowOf,
 } from "../../design/time-range.tsx";
+import { VERDICT_KEY, WANTED_FROM } from "../trace/verdict.ts";
 
 export type RunFilter = components["schemas"]["RunFilter"];
 export type SortField = components["schemas"]["RunSort"]["field"];
@@ -36,6 +37,8 @@ export type TracesSearch = FilterFields & {
   view?: "runs";
   q?: string;
   errors?: true;
+  /** Answers someone said were not what they wanted, or an evaluator scored as wrong. */
+  unwanted?: true;
   range?: RangeChoice;
   from?: string;
   to?: string;
@@ -93,6 +96,7 @@ export function parseTracesSearch(raw: Record<string, unknown>): TracesSearch {
     view: raw.view === "runs" ? ("runs" as const) : undefined,
     q: text(raw.q),
     errors: raw.errors === true || raw.errors === "true" ? (true as const) : undefined,
+    unwanted: raw.unwanted === true || raw.unwanted === "true" ? (true as const) : undefined,
     range,
     from: range === "custom" ? text(raw.from) : undefined,
     to: range === "custom" ? text(raw.to) : undefined,
@@ -118,6 +122,9 @@ export function buildFilter(search: TracesSearch): RunFilter | null {
   const filters: RunFilter[] = [];
   if (search.errors) {
     filters.push({ op: "eq", field: "status", value: "error" });
+  }
+  if (search.unwanted) {
+    filters.push({ op: "feedback", key: VERDICT_KEY, score_op: "lt", score: WANTED_FROM });
   }
   if (search.status) {
     filters.push({ op: "eq", field: "status", value: search.status });

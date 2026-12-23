@@ -22,6 +22,7 @@ import { renderApp } from "../../test/render-app.tsx";
 
 type RunQuery = components["schemas"]["RunQuery"];
 type RunPage = components["schemas"]["RunPage"];
+type RunSummary = components["schemas"]["RunSummary"];
 
 const TRACES = `/w/${WORKSPACE_ID}/p/${PROJECT_ID}/traces`;
 
@@ -253,7 +254,7 @@ describe("a row", () => {
       .map((cell) => cell.textContent);
     expect(cells[0]).toBe("answer_ticket #48213");
     expect(cells[1]).toBe("error 1 failed");
-    expect(cells.slice(3)).toEqual(["8.42 s", "3,118", "$0.0021"]);
+    expect(cells.slice(4)).toEqual(["8.42 s", "3,118", "$0.0021"]);
   });
 
   it("is a real link to its trace", async () => {
@@ -316,7 +317,65 @@ describe("a row", () => {
       .getAllByRole("cell")
       .map((cell) => cell.textContent);
     expect(cells[1]).toBe("running");
-    expect(cells.slice(3)).toEqual(["-", "-", "-"]);
+    expect(cells.slice(4)).toEqual(["-", "-", "-"]);
+  });
+
+  it("says whether the answer was wanted, and an evaluator's score when nobody said", async () => {
+    const [liked, disliked, judged, silent] = ["liked", "disliked", "judged", "silent"].map(
+      (name) => run({ name }),
+    ) as [RunSummary, RunSummary, RunSummary, RunSummary];
+    const said = (runId: string, score: number, source_type: "app" | "model") => ({
+      id: crypto.randomUUID(),
+      target: "run" as const,
+      run_id: runId,
+      key: "correctness",
+      score,
+      source_type,
+      created_at: "2026-11-07T11:59:00.000000Z",
+      modified_at: "2026-11-07T11:59:00.000000Z",
+    });
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([liked, disliked, judged, silent]), {
+        "GET /feedback": () => ({
+          items: [
+            // Newer than the reader's word, and still not the reader's.
+            said(liked.id, 0.1, "model"),
+            said(liked.id, 1, "app"),
+            said(disliked.id, 0, "app"),
+            said(judged.id, 0.25, "model"),
+          ],
+          next_cursor: null,
+        }),
+      }),
+    );
+    await table();
+    await screen.findByText("wanted");
+    const answerOf = (name: string) => {
+      const row = screen.getByRole("link", { name }).closest('[role="row"]') as HTMLElement;
+      return within(row).getAllByRole("cell")[2]?.textContent;
+    };
+    expect(["liked", "disliked", "judged", "silent"].map(answerOf)).toEqual([
+      "wanted",
+      "not wanted",
+      "scored 0.25",
+      "-",
+    ]);
+    const { query } = api.requestsTo("GET /feedback")[0] as { query: URLSearchParams };
+    expect(query.getAll("run_id")).toHaveLength(4);
+    expect(query.getAll("key")).toEqual(["correctness"]);
+  });
+
+  it("keeps the rows when what was said of them cannot be read", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run({ name: "answer" })]), {
+        "GET /feedback": () => new ApiFailure(500, "internal", "down"),
+      }),
+    );
+    await table();
+    expect(screen.getByRole("link", { name: "answer" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("appears once when pages overlap", async () => {
@@ -364,7 +423,7 @@ describe("what queryTraces says of a trace", () => {
     const cells = await cellsOf("a child");
     expect(cells[0]).toBe("a child root not received yet");
     expect(cells[1]).toBe("unknown");
-    expect(cells[3]).toBe("unknown");
+    expect(cells[4]).toBe("unknown");
     const word = screen.getByText("root not received yet");
     expect(word.className.split(" ")).toContain("text-muted");
     expect(word.className.split(" ")).not.toContain("text-accent");
@@ -401,8 +460,8 @@ describe("what queryTraces says of a trace", () => {
 
     const cells = await cellsOf("open");
     expect(cells[1]).toBe("unknown");
-    expect(cells[3]).toBe("unknown");
-    expect(cells[3]).not.toBe("-");
+    expect(cells[4]).toBe("unknown");
+    expect(cells[4]).not.toBe("-");
     expect(screen.queryByText("ok")).toBeNull();
   });
 
@@ -421,7 +480,7 @@ describe("what queryTraces says of a trace", () => {
     await screen.findByRole("link", { name: "orphan" });
 
     const cells = await cellsOf("orphan");
-    expect(cells[3]).toBe("unknown");
+    expect(cells[4]).toBe("unknown");
   });
 
   it("reads failed runs in accent beside unknown", async () => {
@@ -460,7 +519,7 @@ describe("what queryTraces says of a trace", () => {
     expect(screen.queryByText("root not received yet")).toBeNull();
     expect(screen.queryByText("no root received")).toBeNull();
     expect(screen.queryByText(/failed/)).toBeNull();
-    expect((await cellsOf("rooted"))[3]).toBe("3.10 s");
+    expect((await cellsOf("rooted"))[4]).toBe("3.10 s");
   });
 
   it("links a rootless row to its trace, not the head", async () => {
@@ -805,6 +864,28 @@ describe("search and filters", () => {
     const box = await screen.findByRole<HTMLInputElement>("searchbox");
 
     expect(box.value).toBe("refund");
+  });
+
+  it("narrows to the answers that were not wanted, and back", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    const toggle = await screen.findByRole("button", { name: "Not wanted" });
+    await table();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(lastQuery(api)?.filter).toEqual({
+        op: "feedback",
+        key: "correctness",
+        score_op: "lt",
+        score: 0.5,
+      }),
+    );
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(router.state.location.search).toEqual({ unwanted: true });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 
   it("toggles Errors only, in accent while pressed", async () => {

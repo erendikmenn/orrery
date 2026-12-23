@@ -6,6 +6,8 @@ import { workspaceKey } from "../../api/query-client.ts";
 import { Button } from "../../design/button.tsx";
 import { FIELD, Field } from "../../design/field.tsx";
 import { StateView } from "../../design/state-view.tsx";
+import { useTraceFeedback } from "./use-trace.ts";
+import { verdictsOf } from "./verdict.ts";
 import { Refusal, Sending } from "./write-state.tsx";
 
 const LIST_LIMIT = 200;
@@ -23,8 +25,21 @@ export type Picker = {
 };
 
 type Choice = Picker & {
-  send: (workspaceId: string, targetId: string, traceId: string, runId: string) => Promise<unknown>;
+  send: (
+    workspaceId: string,
+    targetId: string,
+    traceId: string,
+    runId: string,
+    expected: string | null,
+  ) => Promise<unknown>;
 };
+
+/** The expected answer in the shape of what the step gave back, when that is one named text. */
+function referenceOf(outputs: unknown, expected: string): Record<string, unknown> {
+  const names = outputs !== null && typeof outputs === "object" ? Object.keys(outputs) : [];
+  const [only] = names;
+  return { [names.length === 1 && only !== undefined ? only : "output"]: expected };
+}
 
 const DATASET: Choice = {
   label: "Add to dataset",
@@ -38,11 +53,25 @@ const DATASET: Choice = {
     });
     return page.items.map((item) => ({ id: item.id, name: item.name }));
   },
-  send: (workspaceId, datasetId, traceId, runId) =>
-    inWorkspace(workspaceId).post("/datasets/{dataset_id}/examples/from-runs", {
+  send: async (workspaceId, datasetId, traceId, runId, expected) => {
+    const api = inWorkspace(workspaceId);
+    const added = await api.post("/datasets/{dataset_id}/examples/from-runs", {
       path: { dataset_id: datasetId },
       body: { runs: [{ run_id: runId, trace_id: traceId }], use_outputs_as_reference: true },
-    }),
+    });
+    const [exampleId] = added.example_ids;
+    if (expected === null || exampleId === undefined) {
+      return;
+    }
+    // What the step gave back was not wanted, so what was wanted is the reference.
+    const path = { dataset_id: datasetId, example_id: exampleId };
+    const example = await api.get("/datasets/{dataset_id}/examples/{example_id}", { path });
+    await api.patch("/datasets/{dataset_id}/examples/{example_id}", {
+      path,
+      body: { outputs: referenceOf(example.outputs, expected) },
+      contentType: "application/merge-patch+json",
+    });
+  },
 };
 
 export const REVIEW_QUEUES: Picker = {
@@ -73,11 +102,14 @@ export function ActionForm({
   choice,
   workspaceId,
   send,
+  note,
   onDone,
 }: {
   choice: Picker;
   workspaceId: string;
   send: (targetId: string) => Promise<unknown>;
+  /** What sending does beyond its label. */
+  note?: string | null;
   onDone: (added: string) => void;
 }) {
   const [target, setTarget] = useState("");
@@ -152,6 +184,7 @@ export function ActionForm({
             ))}
           </select>
         </Field>
+        {note ? <p className="text-muted">{note}</p> : null}
         {add.isError ? (
           <Refusal
             error={add.error}
@@ -184,6 +217,9 @@ export function ActionForm({
 
 /** docs/ui.md section 7.4: copy this step into a dataset, or queue it for review. */
 export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
+  const feedback = useTraceFeedback(workspaceId, traceId);
+  const verdict = verdictsOf(feedback.data?.pages.flatMap((page) => page.items) ?? []).get(runId);
+  const expected = verdict && !verdict.wanted ? verdict.expected : null;
   const [open, setOpen] = useState<Choice | null>(null);
   const [added, setAdded] = useState<string | null>(null);
   const datasetButton = useRef<HTMLButtonElement>(null);
@@ -211,7 +247,12 @@ export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
         <ActionForm
           choice={open}
           workspaceId={workspaceId}
-          send={(targetId) => open.send(workspaceId, targetId, traceId, runId)}
+          send={(targetId) => open.send(workspaceId, targetId, traceId, runId, expected)}
+          note={
+            open === DATASET && expected !== null
+              ? "The answer you wanted becomes the reference output of the example."
+              : null
+          }
           onDone={finish}
         />
       ) : (

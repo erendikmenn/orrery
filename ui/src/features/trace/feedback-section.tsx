@@ -4,6 +4,7 @@ import { Button } from "../../design/button.tsx";
 import { StateView } from "../../design/state-view.tsx";
 import { FeedbackEntry, FeedbackForm } from "../feedback/feedback-form.tsx";
 import { feedbackKey, useFeedbackConfigs, useTraceFeedback } from "./use-trace.ts";
+import { verdictsOf } from "./verdict.ts";
 
 type SectionProps = { workspaceId: string; traceId: string; runId: string };
 
@@ -25,9 +26,10 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
     focusAddAfterForm.current = true;
     setAdding(false);
   };
-  const entries = (feedback.data?.pages.flatMap((page) => page.items) ?? []).filter(
-    (entry) => entry.run_id === runId,
-  );
+  const all = feedback.data?.pages.flatMap((page) => page.items) ?? [];
+  // The reader's verdict has its own place above.
+  const verdictId = verdictsOf(all).get(runId)?.entry.id;
+  const entries = all.filter((entry) => entry.run_id === runId && entry.id !== verdictId);
 
   return (
     <section className="flex flex-col gap-2">
@@ -40,7 +42,9 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
         <span className="text-muted">
           {feedback.hasNextPage
             ? "None on this step in what has been read so far."
-            : "No feedback on this step."}
+            : verdictId === undefined
+              ? "No feedback on this step."
+              : "No other feedback on this step."}
         </span>
       ) : null}
       {entries.length > 0 ? (

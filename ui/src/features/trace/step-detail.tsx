@@ -16,6 +16,7 @@ import { ReadableView } from "./readable-view.tsx";
 import { StepActions } from "./step-actions.tsx";
 import type { StepRow } from "./trace-model.ts";
 import { useFullPayload, useRun } from "./use-trace.ts";
+import { VerdictSection } from "./verdict-section.tsx";
 import { Refusal } from "./write-state.tsx";
 
 const SECTION_HEAD = "text-label font-medium text-muted";
@@ -368,11 +369,13 @@ function More({
 function PanelBody({
   run,
   readAt,
+  isAnswer,
   workspaceId,
   traceId,
 }: {
   run: DecodedRun;
   readAt: number;
+  isAnswer: boolean;
   workspaceId: string;
   traceId: string;
 }) {
@@ -417,6 +420,8 @@ function PanelBody({
           {...owner}
         />
       </Section>
+      {/* A verdict is of what came out, so a step still running has none to give. */}
+      {running ? null : <VerdictSection key={run.id} isAnswer={isAnswer} {...owner} />}
       <FeedbackSection workspaceId={workspaceId} traceId={traceId} runId={run.id} />
       {/* A running step has no merged output to copy, so its actions wait until it ends. */}
       {running ? null : <StepActions workspaceId={workspaceId} traceId={traceId} runId={run.id} />}
@@ -430,12 +435,15 @@ export function StepDetail({
   traceId,
   stepId,
   row,
+  isAnswer = false,
   treeLoaded,
 }: {
   workspaceId: string;
   traceId: string;
   stepId: string | null;
   row: StepRow | null;
+  /** It is the root: what it gave back is the answer of the trace. */
+  isAnswer?: boolean;
   treeLoaded: boolean;
 }) {
   const isPlaceholder = row?.placeholder === true;
@@ -472,6 +480,7 @@ export function StepDetail({
         <PanelBody
           run={data.run}
           readAt={data.readAt}
+          isAnswer={isAnswer}
           workspaceId={workspaceId}
           traceId={traceId}
         />

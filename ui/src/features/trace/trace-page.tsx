@@ -281,6 +281,7 @@ export function TracePage() {
               traceId={traceId}
               stepId={selectedId}
               row={selectedRow}
+              isAnswer={graph?.root === 0 && trace?.rows[0]?.id === selectedId}
               treeLoaded={trace !== undefined}
             />
           </aside>

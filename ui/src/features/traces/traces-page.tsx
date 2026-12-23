@@ -33,10 +33,12 @@ import {
   withoutFilters,
 } from "./search.ts";
 import { type TraceRow, isRootless, rootStateWord, rowHasAttention } from "./trace-row.ts";
+import type { AnswerWord } from "../trace/verdict.ts";
+import { useAnswers } from "./use-answers.ts";
 import { projectKey, useRuns } from "./use-runs.ts";
 
-const GRID = "minmax(180px, 2fr) 90px 100px 90px 80px 80px";
-const MIN_WIDTH = 640;
+const GRID = "minmax(180px, 2fr) 90px 90px 100px 90px 80px 80px";
+const MIN_WIDTH = 742;
 
 const FROM = "/w/$workspaceId/p/$projectId/traces";
 
@@ -46,6 +48,18 @@ const FROM = "/w/$workspaceId/p/$projectId/traces";
  * links and drop the keyboard focus.
  */
 const ReadAt = createContext(0);
+
+/** What was said of each answer, by head run: it arrives after the rows, and like ReadAt. */
+const Answers = createContext<ReadonlyMap<string, AnswerWord>>(new Map());
+
+function Answer({ runId }: { runId: string }) {
+  const word = useContext(Answers).get(runId);
+  return word ? (
+    <span className={word.wanted ? "text-mark" : "font-medium text-accent"}>{word.text}</span>
+  ) : (
+    <span className="text-muted">-</span>
+  );
+}
 
 function Started({ value }: { value: string }) {
   return (
@@ -102,6 +116,7 @@ function columnsFor(
       ),
     },
     { id: "status", header: "Status", cell: (row) => <Outcome row={row} /> },
+    { id: "answer", header: "Answer", cell: (row) => <Answer runId={row.runId} /> },
     {
       id: "started",
       header: "Started",
@@ -318,6 +333,7 @@ export function TracesPage() {
       ...withoutFilters(current),
       q: current.q,
       errors: current.errors,
+      unwanted: current.unwanted,
       ...fields,
     }));
 
@@ -334,6 +350,8 @@ export function TracesPage() {
   };
   const activeFilters = panelFilterCount(search);
   const pagesLoaded = runs.data?.pages.length ?? 0;
+  const live = pagesLoaded === 1 && endsAtNow(search) && !selecting;
+  const answers = useAnswers(workspaceId, rows, live);
   const hasRows = rows.length > 0;
   // The run query answers an empty page for an unknown project and refuses an id that is
   // not a UUID, where getProject answers 404: only that read tells.
@@ -369,6 +387,15 @@ export function TracesPage() {
           className="aria-pressed:bg-soft aria-pressed:text-accent aria-pressed:underline"
         >
           Errors only
+        </Button>
+        <Button
+          aria-pressed={search.unwanted === true}
+          onClick={() =>
+            change((current) => ({ ...current, unwanted: current.unwanted ? undefined : true }))
+          }
+          className="aria-pressed:bg-soft aria-pressed:text-accent aria-pressed:underline"
+        >
+          Not wanted
         </Button>
         <Button
           aria-pressed={runsView}
@@ -439,24 +466,26 @@ export function TracesPage() {
       ) : null}
       {hasRows ? (
         <ReadAt value={readAt}>
-          <TicksProvider value={ticks}>
-            <DataTable
-              label={runsView ? "Runs" : "Traces"}
-              columns={columns}
-              data={rows}
-              getRowId={getRowId}
-              template={selecting ? `${SELECT_TEMPLATE} ${GRID}` : GRID}
-              minWidth={selecting ? MIN_WIDTH + SELECT_WIDTH : MIN_WIDTH}
-              sort={sort}
-              onSort={onSort}
-              rowHasAttention={rowHasAttention}
-              hasMore={runs.hasNextPage}
-              loadingMore={runs.isFetchingNextPage}
-              onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
-              listKey={listKey}
-              tableRef={tableElement}
-            />
-          </TicksProvider>
+          <Answers value={answers}>
+            <TicksProvider value={ticks}>
+              <DataTable
+                label={runsView ? "Runs" : "Traces"}
+                columns={columns}
+                data={rows}
+                getRowId={getRowId}
+                template={selecting ? `${SELECT_TEMPLATE} ${GRID}` : GRID}
+                minWidth={selecting ? MIN_WIDTH + SELECT_WIDTH : MIN_WIDTH}
+                sort={sort}
+                onSort={onSort}
+                rowHasAttention={rowHasAttention}
+                hasMore={runs.hasNextPage}
+                loadingMore={runs.isFetchingNextPage}
+                onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
+                listKey={listKey}
+                tableRef={tableElement}
+              />
+            </TicksProvider>
+          </Answers>
         </ReadAt>
       ) : projectGone ? (
         <StateView kind="error" error={project.error} />
