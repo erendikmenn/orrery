@@ -139,6 +139,7 @@ the SDKs reach it, end-to-end tests.
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
 | `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker, and one chat completion a person asks for) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
 | Edited steps that an agent is replayed from (`/api/v1/replays`: create, list by trace, read, delete; [ADR 0045](adr/0045-replay-an-agent-from-an-edited-step.md)); orrery keeps the edit and runs nothing | Built |
+| `orrery-replay` ([`python/replay`](../python/replay/README.md)): runs an agent again from such a step, answering the steps before it from the trace | Built for `@traceable` functions and OpenAI chat completions |
 | Evaluators (`/api/v1/evaluators`: LLM-as-judge and code, checked when written, versioned revisions, the dry run of `POST /evaluators/test`) and evaluator rules (`/api/v1/evaluator-rules`: project, dataset and experiment rules, sampling, grace periods, backfills, statistics; [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)) | Built |
 | Annotation queues: native CRUD, run/thread membership and run filters, expiring reservations, rubric reviews, skip and progress; both SDKs' queue management and run membership | Built |
 | LangSmith feedback-config create/list/update/delete and JavaScript `feedbackConfig` on feedback creates | Built |
@@ -225,6 +226,7 @@ flowchart LR
 | `crates/orrery-eval` | Evaluation orchestration ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)): the `evaluate_run` jobs of rules, dry runs and experiments (payload, grants, rate limits), the rule scheduler and native experiment orchestration; it issues no SQL of its own |
 | `crates/orrery-server` | The `orrery` binary: CLI, configuration, role selection, wiring, shutdown |
 | `python/worker` | `orrery-worker`: leases jobs, executes experiment chat targets, runs LLM-as-judge and code evaluators, writes feedback and traces through the orrery API |
+| `python/replay` | `orrery-replay`: runs an agent again from an edited step of its trace, in the agent's own process ([ADR 0045](adr/0045-replay-an-agent-from-an-edited-step.md)); wraps the `langsmith` SDK |
 | `python/e2e` | End-to-end tests with the real `langsmith` and OpenTelemetry SDKs |
 | `ui/` | React SPA |
 

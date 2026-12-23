@@ -13,6 +13,7 @@ members = [
     "orrery-e2e",
     "orrery-oracle",
     "orrery-reality",
+    "orrery-replay",
     "orrery-worker",
 ]
 
@@ -1506,6 +1507,23 @@ requires-dist = [
     { name = "orrery-oracle", editable = "oracle" },
     { name = "orrery-oracle-live", editable = "oracle/live" },
     { name = "zstandard", specifier = ">=0.25.0" },
+]
+
+[[package]]
+name = "orrery-replay"
+version = "0.1.0"
+source = { editable = "replay" }
+dependencies = [
+    { name = "httpx" },
+    { name = "langsmith" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28.1,<1" },
+    { name = "langsmith", specifier = ">=0.14.13,<0.15" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
 ]
 
 [[package]]

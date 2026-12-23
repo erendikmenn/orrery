@@ -136,9 +136,9 @@ answer. Until a trace arrives it shows the command and waits.
   a run, it stays when the original is deleted, and is deleted as a trace of its
   own.
 - The helper leans on public names of the SDK (`traceable`, `RunTree`,
-  `get_current_run_tree`, `tracing_context`) and on every step building a
-  `RunTree`. Its tests run against the pinned version, so an upgrade that breaks
-  it fails there.
+  `get_current_run_tree`, `tracing_context`), on its JSON encoder, which is
+  private, and on every step building a `RunTree`. Its tests run against the
+  pinned version, so an upgrade that breaks it fails there.
 - One process replays one trace at a time.
 
 ## Alternatives considered

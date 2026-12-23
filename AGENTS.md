@@ -64,6 +64,7 @@ python/
   e2e/              end-to-end tests driving real SDKs against orrery
   lab/              framework lab: real agent apps, gateway, block observers
   reality/          real CLI traffic through orrery: mock vs real, campaign, corpus
+  replay/           `orrery-replay`: runs an agent again from an edited step
   tools/            repository tooling (OpenAPI lint, license check)
 api/                openapi.yaml: the orrery API contract (/api/v1)
 js/                 Node end-to-end tests (e2e/) and the Vercel lab app (lab/)

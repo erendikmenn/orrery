@@ -98,7 +98,9 @@ def project(endpoint: str, project_id: uuid.UUID | str) -> Any:
     return get(endpoint, f"/projects/{project_id}")
 
 
-def query_runs(endpoint: str, project_id: uuid.UUID | str, **extra: Any) -> list[Any]:
+def query_runs(
+    endpoint: str, project_id: uuid.UUID | str, *, key: str | None = None, **extra: Any
+) -> list[Any]:
     """Every run of a project started in the last two days, newest first
     (``POST /runs/query``, every page)."""
     now = datetime.datetime.now(datetime.UTC)
@@ -113,7 +115,7 @@ def query_runs(endpoint: str, project_id: uuid.UUID | str, **extra: Any) -> list
     }
     runs: list[Any] = []
     while True:
-        page = post(endpoint, "/runs/query", body)
+        page = post(endpoint, "/runs/query", body, key=key)
         runs.extend(page["items"])
         if page["next_cursor"] is None:
             return runs

@@ -1,0 +1,22 @@
+[project]
+name = "orrery-replay"
+version = "0.1.0"
+description = "Run an agent again from an edited step of its orrery trace"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    # It wraps the SDK's own entry points (ADR 0045), so a new minor version is
+    # taken only after the tests ran against it.
+    "langsmith>=0.14.13,<0.15",
+    # Both are dependencies of the SDK already: the reads of orrery, and the
+    # values rebuilt from a function's annotations.
+    "httpx>=0.28.1,<1",
+    "pydantic>=2.12,<3",
+]
+
+[project.scripts]
+orrery-replay = "orrery_replay.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.10.9,<0.11"]
+build-backend = "uv_build"
