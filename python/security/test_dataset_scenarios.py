@@ -534,26 +534,32 @@ def test_qy01_a_number_beyond_range_names_the_field(
 
 
 @pytest.mark.parametrize(
-    "run_filter",
+    ("run_filter", "named"),
     [
-        filter_of("eq", "model", {"$serde_json::private::RawValue": '"canary"'}),
-        filter_of("eq", "model", {"$serde_json::private::RawValue": "canary"}),
-        filter_of("eq", "model", {"$serde_json::private::Number": "canary"}),
-        {
-            "op": "in",
-            "field": "model",
-            "values": {"$serde_json::private::RawValue": '["canary"]'},
-        },
+        # serde_json refuses its own marker in raw text before the filter is read
+        # (RUSTSEC-2026-0650), so only the field of the request is known.
+        (filter_of("eq", "model", {"$serde_json::private::RawValue": '"canary"'}), "filter"),
+        (filter_of("eq", "model", {"$serde_json::private::RawValue": "canary"}), "filter"),
+        (filter_of("eq", "model", {"$serde_json::private::Number": "canary"}), "model"),
+        (
+            {
+                "op": "in",
+                "field": "model",
+                "values": {"$serde_json::private::RawValue": '["canary"]'},
+            },
+            "filter",
+        ),
     ],
     ids=["raw-text", "raw-junk", "number-junk", "raw-values"],
 )
 def test_qy01_an_object_spelling_a_private_serde_key_names_the_field(
-    stack: Stack, run_filter: dict[str, object]
+    stack: Stack, run_filter: dict[str, object], named: str
 ) -> None:
     answer = query(stack, stack.tenants[0], run_filter)
     assert answer.status_code == 400
     assert "canary" not in answer.text
-    assert names(answer, "model"), answer.text[:200]
+    assert names(answer, named), answer.text[:200]
+    assert answer.json()["error"]["details"]["field"] == "filter"
 
 
 def test_qy01_an_object_spelling_the_private_number_key_is_refused(stack: Stack) -> None:

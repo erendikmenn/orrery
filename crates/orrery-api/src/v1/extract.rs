@@ -86,6 +86,10 @@ fn is_json(headers: &HeaderMap) -> bool {
         || (essence.starts_with("application/") && essence.ends_with("+json"))
 }
 
+/// The key `serde_json` marks raw text with. It refuses the same key in the
+/// text, and its own ends the path of every error found there.
+const RAW_TEXT_KEY: &str = "$serde_json::private::RawValue";
+
 /// A deserialization message without the rejected value: serde's
 /// `invalid type: string "x", expected u32` becomes
 /// `invalid type, expected u32`.
@@ -93,6 +97,9 @@ fn without_value(message: &str) -> String {
     let message = message
         .rfind(" at line ")
         .map_or(message, |end| message.get(..end).unwrap_or(message));
+    if message == "unsupported nesting of RawValue" {
+        return format!("must not contain the key {RAW_TEXT_KEY}");
+    }
     for prefix in ["invalid type", "invalid value", "unknown variant"] {
         if message.starts_with(prefix) {
             return match message.split_once(", expected ") {
@@ -108,10 +115,12 @@ fn without_value(message: &str) -> String {
 /// document).
 fn field_of(path: &serde_path_to_error::Path, root: &str) -> String {
     let path = path.to_string();
-    if path == "." || path.is_empty() {
+    let field = path.strip_suffix(RAW_TEXT_KEY).unwrap_or(&path);
+    let field = field.strip_suffix('.').unwrap_or(field);
+    if field.is_empty() {
         root.to_owned()
     } else {
-        path
+        field.to_owned()
     }
 }
 
@@ -231,6 +240,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::HeaderValue;
     use serde::Deserialize;
+    use serde_json::json;
 
     use super::*;
 
@@ -253,6 +263,33 @@ mod tests {
         ApiJson::<Body1>::from_request(request(content_type, body), &())
             .await
             .map(|ApiJson(value)| value)
+    }
+
+    /// `serde_json` finds the key while it takes the text, before anything of
+    /// ours can say which field of a filter held it (RUSTSEC-2026-0650).
+    #[test]
+    fn the_key_of_raw_text_is_refused_by_the_field_of_the_request() {
+        #[derive(Debug, Deserialize)]
+        struct Raw {
+            #[serde(rename = "filter")]
+            _filter: Box<serde_json::value::RawValue>,
+        }
+        let refused = |body: &str| {
+            let error = decode_json::<Raw>(body.as_bytes()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            error.message
+        };
+        let body = json!({"filter": {"value": [{RAW_TEXT_KEY: "canary"}]}}).to_string();
+        assert_eq!(
+            refused(&body),
+            format!("filter: must not contain the key {RAW_TEXT_KEY}")
+        );
+        let whole = json!({RAW_TEXT_KEY: "canary"}).to_string();
+        let error = decode_json::<Box<serde_json::value::RawValue>>(whole.as_bytes()).unwrap_err();
+        assert_eq!(
+            error.message,
+            format!("body: must not contain the key {RAW_TEXT_KEY}")
+        );
     }
 
     #[tokio::test]
