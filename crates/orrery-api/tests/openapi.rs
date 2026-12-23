@@ -1386,6 +1386,22 @@ async fn credentials(f: &Fixture, r: &Recorder) {
         )
         .await;
     assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
+    let chat = "/provider-credentials/{credential_id}/chat";
+    let asked = json!({"messages": [{"role": "user", "content": "OK"}], "max_tokens": 16});
+    let answered = r
+        .ok(post.clone(), chat, &format!("{uri}/chat"), Some(&asked))
+        .await;
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert_eq!(
+        r.status(
+            post.clone(),
+            chat,
+            &format!("{uri}/chat"),
+            Some(&json!({"messages": []}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
 
     // The proxy, with the check's job key.
     let token = f.pg.meta.worker_tokens().create("proxy").await.unwrap();

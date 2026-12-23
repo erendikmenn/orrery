@@ -45,7 +45,8 @@ const MAX_MODEL_LEN: usize = 256;
 /// The prompt of connection tests.
 const TEST_PROMPT: &str = "Reply with the word OK.";
 
-fn invalid(field: &str, message: &str) -> ApiError {
+/// A 400 naming the field.
+pub fn invalid(field: &str, message: &str) -> ApiError {
     ApiError::invalid(&ValidationError::new(field, message))
 }
 
@@ -84,7 +85,8 @@ pub fn undecryptable() -> ApiError {
     )
 }
 
-fn stored(error: MetaError) -> ApiError {
+/// A store error of the credentials, in the API's words.
+pub fn stored(error: MetaError) -> ApiError {
     if error.violates(CREDENTIAL_NAME_CONSTRAINT) {
         ApiError::new(
             ErrorCode::Conflict,
@@ -134,7 +136,8 @@ fn check_secret(secret: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_model(field: &str, model: &str) -> Result<(), ApiError> {
+/// A model name of 1 to [`MAX_MODEL_LEN`] bytes.
+pub fn check_model(field: &str, model: &str) -> Result<(), ApiError> {
     if model.is_empty() || model.len() > MAX_MODEL_LEN || model.chars().any(char::is_control) {
         return Err(invalid(
             field,
@@ -232,7 +235,7 @@ pub async fn create(
 }
 
 /// The credential of the path, or 404.
-async fn credential(
+pub async fn credential(
     state: &AppState,
     scope: &WorkspaceScope,
     id: &str,

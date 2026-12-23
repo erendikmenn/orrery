@@ -2460,6 +2460,47 @@ paths:
           $ref: '#/components/responses/ConfigurationUnavailable'
         '422':
           $ref: '#/components/responses/CredentialUnusable'
+  /provider-credentials/{credential_id}/chat:
+    parameters:
+      - $ref: '#/components/parameters/CredentialIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Provider credentials]
+      operationId: chatWithProviderCredential
+      summary: Run one chat completion with a provider credential
+      description: |
+        Sends the given messages to the credential's provider once and
+        answers with the first choice's message: how a person runs a model
+        call of a trace again, changed (docs/adr/0044). The call takes the
+        same egress path as the LLM proxy and is not retried. orrery stores
+        and logs neither the messages nor the answer, and the call records
+        no run. It does not count against the credential's rate limits,
+        which pace jobs. Missing ORRERY_MASTER_KEY returns 503 unavailable
+        without Retry-After; an existing credential that cannot be
+        decrypted returns 422; both before any call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialChat'
+      responses:
+        '200':
+          description: The outcome (a failed call is a 200 with `ok` false).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialChatResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
   /api-keys:
     get:
       tags: [API keys]
@@ -5771,6 +5812,79 @@ components:
         provider_status:
           type: [integer, 'null']
           description: The provider's HTTP status, when it answered.
+    CredentialChat:
+      type: object
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: Chat completion messages, sent to the provider as given.
+          items:
+            type: object
+            required: [role]
+            properties:
+              role:
+                type: string
+            additionalProperties: true
+        model:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Defaults to the credential's default model (400 when it has none).
+        tools:
+          type: array
+          maxItems: 256
+          description: The tools the model may ask for, sent as given. orrery runs none of them.
+          items:
+            $ref: '#/components/schemas/JsonObject'
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: Left to the provider when absent.
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 32768
+          default: 1024
+          description: The completion's token limit.
+    CredentialChatResult:
+      type: object
+      required: [ok, model, latency_ms, error, provider_status, message, finish_reason, usage]
+      properties:
+        ok:
+          type: boolean
+        model:
+          type: string
+          description: The model that was asked.
+        latency_ms:
+          type: number
+        error:
+          type: [string, 'null']
+          description: What failed (a category and the provider's status), never the provider's message or a secret.
+        provider_status:
+          type: [integer, 'null']
+          description: The provider's HTTP status, when it answered.
+        message:
+          description: The first choice's message, as the provider sent it.
+          anyOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        finish_reason:
+          type: [string, 'null']
+        usage:
+          description: The tokens the provider reported.
+          anyOf:
+            - type: object
+              required: [prompt_tokens, completion_tokens]
+              properties:
+                prompt_tokens:
+                  type: integer
+                completion_tokens:
+                  type: integer
+            - type: 'null'
 
     RedactionPolicy:
       type: object

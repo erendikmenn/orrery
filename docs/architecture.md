@@ -137,7 +137,7 @@ the SDKs reach it, end-to-end tests.
 | orrery's experiment runner (`POST /api/v1/experiments`, cancel and retry): pinned versions and evaluator revisions, repetitions, bounded target concurrency, progress | Built |
 | The orrery-side LLM judge of contract test 6 (a dataset rule whose judge scores the runs of an SDK `evaluate()` experiment) | Built |
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
-| `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
+| `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker, and one chat completion a person asks for) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
 | Evaluators (`/api/v1/evaluators`: LLM-as-judge and code, checked when written, versioned revisions, the dry run of `POST /evaluators/test`) and evaluator rules (`/api/v1/evaluator-rules`: project, dataset and experiment rules, sampling, grace periods, backfills, statistics; [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)) | Built |
 | Annotation queues: native CRUD, run/thread membership and run filters, expiring reservations, rubric reviews, skip and progress; both SDKs' queue management and run membership | Built |
 | LangSmith feedback-config create/list/update/delete and JavaScript `feedbackConfig` on feedback creates | Built |
@@ -1407,8 +1407,10 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
 
 - Decryption happens only in the `api` role, only in the **LLM proxy**
   ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md))
-  for a job whose lease is current and whose grants name that credential
-  (or for an explicit "test connection" action). The plaintext key never
+  for a job whose lease is current and whose grants name that credential,
+  for an explicit "test connection" action, or for one chat completion a
+  person asks for (`POST /provider-credentials/{id}/chat`,
+  [ADR 0044](adr/0044-a-person-can-run-one-model-call-again.md)). The plaintext key never
   leaves the Rust process: the worker calls
   `POST /api/v1/worker/llm/chat/completions` with its job key, and orrery
   adds the provider's `Authorization` header itself. Plaintext is held in
@@ -2060,7 +2062,7 @@ plus blob lifecycle rules).
     time of this process's last `ok` run; its age, with `error` runs, carries
     the alert when Postgres is down);
   - outbound LLM calls: `llm_calls_total{caller, outcome}` (`caller`
-    `proxy` or `credential_test`; `outcome` `ok`,
+    `proxy`, `credential_test` or `chat`; `outcome` `ok`,
     `provider_rate_limited`, `provider_error`, `provider_rejected`,
     `redirected`, `rate_limited`, `credential_unusable`, or the client's
     error: `egress_denied`, `connect_failed`, `timeout`, `too_large`,

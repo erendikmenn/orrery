@@ -1446,6 +1446,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/provider-credentials/{credential_id}/chat": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path: {
+                /** @description Provider credential id. */
+                credential_id: components["parameters"]["CredentialIdPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run one chat completion with a provider credential
+         * @description Sends the given messages to the credential's provider once and
+         *     answers with the first choice's message: how a person runs a model
+         *     call of a trace again, changed (docs/adr/0044). The call takes the
+         *     same egress path as the LLM proxy and is not retried. orrery stores
+         *     and logs neither the messages nor the answer, and the call records
+         *     no run. It does not count against the credential's rate limits,
+         *     which pace jobs. Missing ORRERY_MASTER_KEY returns 503 unavailable
+         *     without Retry-After; an existing credential that cannot be
+         *     decrypted returns 422; both before any call.
+         */
+        post: operations["chatWithProviderCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api-keys": {
         parameters: {
             query?: never;
@@ -3226,6 +3260,43 @@ export interface components {
             error?: string | null;
             /** @description The provider's HTTP status, when it answered. */
             provider_status?: number | null;
+        };
+        CredentialChat: {
+            /** @description Chat completion messages, sent to the provider as given. */
+            messages: ({
+                role: string;
+            } & {
+                [key: string]: unknown;
+            })[];
+            /** @description Defaults to the credential's default model (400 when it has none). */
+            model?: string;
+            /** @description The tools the model may ask for, sent as given. orrery runs none of them. */
+            tools?: components["schemas"]["JsonObject"][];
+            /** @description Left to the provider when absent. */
+            temperature?: number;
+            /**
+             * @description The completion's token limit.
+             * @default 1024
+             */
+            max_tokens: number;
+        };
+        CredentialChatResult: {
+            ok: boolean;
+            /** @description The model that was asked. */
+            model: string;
+            latency_ms: number;
+            /** @description What failed (a category and the provider's status), never the provider's message or a secret. */
+            error: string | null;
+            /** @description The provider's HTTP status, when it answered. */
+            provider_status: number | null;
+            /** @description The first choice's message, as the provider sent it. */
+            message: components["schemas"]["JsonObject"] | null;
+            finish_reason: string | null;
+            /** @description The tokens the provider reported. */
+            usage: {
+                prompt_tokens: number;
+                completion_tokens: number;
+            } | null;
         };
         RedactionPolicy: {
             /** @description 0 when the workspace never set a policy. */
@@ -6168,6 +6239,41 @@ export interface operations {
             404: components["responses"]["NotFound"];
             422: components["responses"]["CredentialUnusable"];
             429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ConfigurationUnavailable"];
+        };
+    };
+    chatWithProviderCredential: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400. */
+                "X-Workspace-Id"?: components["parameters"]["WorkspaceHeader"];
+            };
+            path: {
+                /** @description Provider credential id. */
+                credential_id: components["parameters"]["CredentialIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialChat"];
+            };
+        };
+        responses: {
+            /** @description The outcome (a failed call is a 200 with `ok` false). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CredentialChatResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["CredentialUnusable"];
             503: components["responses"]["ConfigurationUnavailable"];
         };
     };

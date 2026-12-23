@@ -604,10 +604,24 @@ async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
     )
     .await;
 
+    // A person's own call keeps the same secrets, and its messages too.
+    let id = ok["id"].as_str().unwrap();
+    let asked = call(
+        &router,
+        Method::POST,
+        &format!("/api/v1/provider-credentials/{id}/chat"),
+        &f.key,
+        Some(json!({"messages": [{"role": "user", "content": "PRIVATE-QUESTION"}]})),
+    )
+    .await;
+    assert_eq!(asked.body["ok"], true, "{}", asked.body);
+
     // The key is nowhere: not in log lines, metrics, jobs or files.
     let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("LLM call proxied"), "nothing was logged");
     assert!(!logs.contains(KEY), "the key was logged");
+    assert!(logs.contains("a chat completion was asked for"));
+    assert!(!logs.contains("PRIVATE-QUESTION"), "a message was logged");
     assert!(!orrery_core::metrics::encode().contains(KEY));
     let listed = queue
         .list(&f.scope, &orrery_queue::JobFilter::default(), 200, None)
@@ -673,6 +687,7 @@ async fn missing_master_key_is_unavailable_without_retry_or_side_effects() {
     let id = stored["id"].as_str().unwrap();
     let uri = format!("/api/v1/provider-credentials/{id}");
     let test_uri = format!("{uri}/test");
+    let chat_uri = format!("{uri}/chat");
     for (method, path, body) in [
         (
             Method::POST,
@@ -685,6 +700,11 @@ async fn missing_master_key_is_unavailable_without_retry_or_side_effects() {
             json!({"name":"not-renamed","api_key":"fake-rejected"}),
         ),
         (Method::POST, test_uri.as_str(), json!({})),
+        (
+            Method::POST,
+            chat_uri.as_str(),
+            json!({"messages": [{"role": "user", "content": "hi"}]}),
+        ),
         (
             Method::POST,
             test_uri.as_str(),
@@ -755,6 +775,15 @@ async fn missing_master_key_is_unavailable_without_retry_or_side_effects() {
         assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(!answer.headers.contains_key("retry-after"));
     }
+    let answer = call(
+        &wrong,
+        Method::POST,
+        &chat_uri,
+        &f.key,
+        Some(json!({"messages": [{"role": "user", "content": "hi"}]})),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
     f.pg.meta
         .provider_credentials()
         .shred(&f.scope)
@@ -906,5 +935,81 @@ async fn a_leased_job_outliving_its_credential_gets_422_naming_no_provider() {
         answer.body
     );
     assert!(seen.0.lock().unwrap().is_empty());
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_person_runs_one_model_call_and_only_its_outcome_comes_back() {
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    let addr = provider(seen.clone()).await;
+    let router = app(&f, true);
+    let ask = async |path: &str, body: Value| {
+        let stored = credential(&f, &router, addr, path, None).await;
+        let uri = format!(
+            "/api/v1/provider-credentials/{}/chat",
+            stored["id"].as_str().unwrap()
+        );
+        call(&router, Method::POST, &uri, &f.key, Some(body)).await
+    };
+    let messages = json!([
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "PRIVATE-QUESTION"},
+    ]);
+
+    let answer = ask("ok", json!({"messages": messages, "model": "fake/other"})).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.headers["cache-control"], "no-store");
+    assert_eq!(answer.body["ok"], true);
+    assert_eq!(answer.body["model"], "fake/other");
+    assert_eq!(
+        answer.body["message"],
+        json!({"role": "assistant", "content": "OK"})
+    );
+    assert_eq!(
+        answer.body["usage"],
+        json!({"prompt_tokens": 12, "completion_tokens": 2})
+    );
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [format!("Bearer {KEY}")],
+        "one call, with the stored secret"
+    );
+
+    // The provider's failures are outcomes, without its words: it repeats
+    // the key in them.
+    for (path, status) in [
+        ("limited", json!(429)),
+        ("broken", json!(502)),
+        ("refused", json!(401)),
+        ("slow", Value::Null),
+    ] {
+        let answer = ask(path, json!({"messages": messages})).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+        assert_eq!(answer.body["ok"], false, "{path}");
+        assert_eq!(answer.body["message"], Value::Null, "{path}");
+        assert_eq!(answer.body["provider_status"], status, "{path}");
+        assert!(answer.body["error"].is_string(), "{path}");
+        assert!(!answer.body.to_string().contains(KEY), "{path}");
+    }
+
+    // A refused body calls nobody.
+    let calls = seen.0.lock().unwrap().len();
+    for (field, body) in [
+        ("messages", json!({"messages": []})),
+        ("messages[0].role", json!({"messages": [{"content": "x"}]})),
+        ("model", json!({"messages": messages, "model": ""})),
+        ("max_tokens", json!({"messages": messages, "max_tokens": 0})),
+    ] {
+        let answer = ask("ok", body).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+        assert_eq!(answer.body["error"]["details"]["field"], field);
+    }
+    assert_eq!(seen.0.lock().unwrap().len(), calls);
+
+    // It leaves no job behind.
+    let jobs = call(&router, Method::GET, "/api/v1/jobs", &f.key, None).await;
+    assert!(jobs.body["items"].as_array().unwrap().is_empty());
     f.drop().await;
 }

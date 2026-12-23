@@ -58,6 +58,7 @@ current design as a whole is described in
 | [0041](0041-runs-whose-parent-never-arrived.md) | Runs whose parent never arrived | Accepted; supersedes points 2 and 6 of 0031 |
 | [0042](0042-parallel-batched-archive-replay.md) | Parallel, batched archive replay | Accepted |
 | [0043](0043-network-isolation-for-code-evaluators.md) | Network isolation for code evaluators | Accepted |
+| [0044](0044-a-person-can-run-one-model-call-again.md) | A person can run one model call again | Accepted |
 
 ## Writing a new ADR
 

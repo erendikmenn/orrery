@@ -7,6 +7,7 @@
 
 pub(crate) mod annotations;
 pub mod api_keys;
+pub mod credential_chat;
 pub mod credentials;
 pub mod datasets;
 pub mod evaluators;
@@ -286,6 +287,11 @@ fn credential_routes(routes: Routes) -> Routes {
             post,
             "/provider-credentials/{credential_id}/test",
             credentials::test,
+        )
+        .serve(
+            post,
+            "/provider-credentials/{credential_id}/chat",
+            credential_chat::chat,
         )
 }
 

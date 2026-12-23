@@ -18,6 +18,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse as _, Response};
 use bytes::Bytes;
 use orrery_core::error::{ErrorCode, ValidationError};
+use orrery_core::ids::{CredentialId, WorkspaceScope};
 use orrery_core::metrics::{CallerLabels, LlmCallLabels, metrics};
 use orrery_core::time::Timestamp;
 use orrery_llm::{CallError, ChatCall, ProviderAnswer, reported_usage};
@@ -203,7 +204,7 @@ pub async fn chat_completions(
         .await;
     let credential = usable.credential.id;
     drop(usable);
-    touch(&state, &actor, credential);
+    touch(&state, *actor.scope(), credential);
     match answer {
         Ok(answer) => answered(&state, &job, &reservation, answer).await,
         Err(error) => Err(failed(&state, &job, &reservation, &error).await),
@@ -224,9 +225,8 @@ async fn settle(
 }
 
 /// Records that the credential was used, in the background.
-fn touch(state: &AppState, actor: &Actor, credential: orrery_core::ids::CredentialId) {
+pub fn touch(state: &AppState, scope: WorkspaceScope, credential: CredentialId) {
     let meta = state.meta().clone();
-    let scope = *actor.scope();
     tokio::spawn(async move {
         if let Err(error) = meta
             .provider_credentials()

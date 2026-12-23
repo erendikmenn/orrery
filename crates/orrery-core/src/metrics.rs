@@ -146,7 +146,8 @@ pub struct JobStateLabels {
 /// The labels of an outbound LLM call.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct LlmCallLabels {
-    /// `proxy` (a leased job's call) or `credential_test`.
+    /// `proxy` (a leased job's call), `credential_test` or `chat` (a
+    /// completion a person asked for).
     pub caller: &'static str,
     /// `ok`, `provider_rate_limited`, `provider_error` (5xx),
     /// `provider_rejected` (other 4xx), `redirected`, `rate_limited` (a
@@ -159,7 +160,7 @@ pub struct LlmCallLabels {
 /// A caller label alone.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct CallerLabels {
-    /// `proxy` or `credential_test`.
+    /// `proxy` or `chat`.
     pub caller: &'static str,
 }
 

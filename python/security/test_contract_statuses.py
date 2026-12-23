@@ -133,6 +133,11 @@ RESIDUAL = {
     (f"POST {CREDENTIAL}/{{credential_id}}/test", "422"): "needs an egress refusal",
     (f"POST {CREDENTIAL}/{{credential_id}}/test", "429"): "needs a full provider budget",
     (f"POST {CREDENTIAL}/{{credential_id}}/test", "503"): NO_MASTER_KEY,
+    (
+        f"POST {CREDENTIAL}/{{credential_id}}/chat",
+        "422",
+    ): "needs another master key: credentials.rs",
+    (f"POST {CREDENTIAL}/{{credential_id}}/chat", "503"): NO_MASTER_KEY + ": credentials.rs",
     ("POST /api/v1/runs/query", "429"): "needs a full read budget",
     (PROXY, "400"): JOB_KEY,
     (PROXY, "404"): JOB_KEY,

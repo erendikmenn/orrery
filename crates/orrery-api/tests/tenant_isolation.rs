@@ -240,6 +240,11 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
             Some(json!({"through_worker":through_worker})),
         ));
     }
+    cases.push((
+        Method::POST,
+        format!("/api/v1/provider-credentials/{credential}/chat"),
+        Some(json!({"messages": [{"role": "user", "content": "hi"}]})),
+    ));
     cases.extend([
         (Method::PATCH, format!("/api/v1/provider-credentials/{credential}"), Some(json!({"name":"changed"}))),
         (Method::PUT, format!("/api/v1/evaluators/{evaluator}"), Some(definition.clone())),
@@ -307,7 +312,7 @@ async fn milestone_routes_hide_foreign_ids_and_do_not_mutate_the_owner() {
         "foreign requests changed owner-visible state"
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(cases.len(), 44, "keep the generated route matrix complete");
+    assert_eq!(cases.len(), 45, "keep the generated route matrix complete");
 }
 
 /// A workspace of the deletion cases (data model 12.1, "tenant isolation per
