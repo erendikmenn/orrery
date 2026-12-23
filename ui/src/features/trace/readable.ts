@@ -48,7 +48,7 @@ export function member(node: JsonNode | undefined, key: string): JsonNode | unde
   return node?.type === "object" ? node.entries.find(([name]) => name === key)?.[1] : undefined;
 }
 
-const textOf = (node: JsonNode | undefined): string | null =>
+export const textOf = (node: JsonNode | undefined): string | null =>
   node?.type === "string" ? node.value : null;
 
 /** One line of JSON, with every number as it was sent (ADR 0024). */
@@ -70,13 +70,13 @@ export function compactJson(node: JsonNode): string {
 }
 
 /** What a message holds: OpenInference lists `contents`, and OpenTelemetry's GenAI `parts`. */
-const contentOf = (message: JsonNode): JsonNode | undefined =>
+export const contentOf = (message: JsonNode): JsonNode | undefined =>
   member(message, "content") ?? member(message, "contents") ?? member(message, "parts");
 
-const CALL_KINDS: unknown[] = ["tool_use", "tool_call"];
+export const CALL_KINDS: unknown[] = ["tool_use", "tool_call"];
 
 /** The text of a message's content: a string, or the text blocks of a list. */
-function contentText(node: JsonNode | undefined): string {
+export function contentText(node: JsonNode | undefined): string {
   if (node === undefined || node.type === "null") {
     return "";
   }
@@ -112,38 +112,75 @@ function argsText(node: JsonNode | undefined): string {
   return node === undefined ? "" : (textOf(node) ?? compactJson(node));
 }
 
-function toolCallsOf(message: JsonNode): ToolCall[] {
+/** The tool calls of a message as they were sent: listed beside its content, or in it. */
+export function rawCallsOf(message: JsonNode): JsonNode[] {
   const listed =
     member(message, "tool_calls") ?? member(member(message, "additional_kwargs"), "tool_calls");
-  const calls = listed?.type === "array" ? listed.items : [];
+  if (listed?.type === "array" && listed.items.length > 0) {
+    return listed.items;
+  }
   const content = contentOf(message);
-  const blocks =
-    content?.type === "array" && calls.length === 0
-      ? content.items.filter((item) => CALL_KINDS.includes(textOf(member(item, "type"))))
-      : [];
-  return [...calls, ...blocks].flatMap((call) => {
-    const target = member(call, "function") ?? call;
-    const name = textOf(member(target, "name"));
-    return name === null
-      ? []
-      : [
-          {
-            name,
-            args: argsText(
-              member(target, "arguments") ?? member(target, "args") ?? member(target, "input"),
-            ),
-          },
-        ];
-  });
+  return content?.type === "array"
+    ? content.items.filter((item) => CALL_KINDS.includes(textOf(member(item, "type"))))
+    : [];
+}
+
+/** The name and arguments of a call, or null when it names no tool. */
+export function toolCallOf(call: JsonNode): ToolCall | null {
+  const target = member(call, "function") ?? call;
+  const name = textOf(member(target, "name"));
+  return name === null
+    ? null
+    : {
+        name,
+        args: argsText(
+          member(target, "arguments") ?? member(target, "args") ?? member(target, "input"),
+        ),
+      };
+}
+
+const toolCallsOf = (message: JsonNode): ToolCall[] =>
+  rawCallsOf(message)
+    .map(toolCallOf)
+    .filter((call) => call !== null);
+
+/** A message as it was sent, out of the wrapping its SDK put around it. */
+export type RawMessage = { role: string; body: JsonNode };
+
+/** An item of OpenAI's Responses API, where a tool call and its result stand on their own. */
+function responseItemOf(node: JsonNode): RawMessage | null {
+  const kind = textOf(member(node, "type"));
+  const callId = member(node, "call_id");
+  const id: [string, JsonNode][] = callId === undefined ? [] : [["id", callId]];
+  if (kind === "function_call" && node.type === "object") {
+    const rest = node.entries.filter(([key]) => key !== "id");
+    const call: JsonNode = { type: "object", entries: [...id, ...rest] };
+    const calls: JsonNode = { type: "array", items: [call] };
+    return { role: "assistant", body: { type: "object", entries: [["tool_calls", calls]] } };
+  }
+  const output = member(node, "output");
+  return kind === "function_call_output" && output !== undefined
+    ? {
+        role: "tool",
+        body: {
+          type: "object",
+          entries: [["content", output], ...(callId ? [["tool_call_id", callId] as const] : [])],
+        } as JsonNode,
+      }
+    : null;
 }
 
 /** One chat message in any of the shapes the SDKs send, or null when it is something else. */
-function messageOf(node: JsonNode): Message | null {
+function rawMessageOf(node: JsonNode): RawMessage | null {
+  const item = responseItemOf(node);
+  if (item !== null) {
+    return item;
+  }
   if (node.type === "array") {
     const [role, content] = node.items;
     const known = ROLES.get(textOf(role)?.toLowerCase() ?? "");
-    return node.items.length === 2 && known !== undefined
-      ? { role: known, text: contentText(content), toolCalls: [] }
+    return node.items.length === 2 && known !== undefined && content !== undefined
+      ? { role: known, body: { type: "object", entries: [["content", content]] } }
       : null;
   }
   const kwargs = member(node, "kwargs");
@@ -162,19 +199,17 @@ function messageOf(node: JsonNode): Message | null {
     return null;
   }
   const role = said.toLowerCase();
-  return {
-    role: ROLES.get(role) ?? role,
-    text: contentText(contentOf(body)),
-    toolCalls: toolCallsOf(body),
-  };
+  return { role: ROLES.get(role) ?? role, body };
 }
 
-function messagesOf(node: JsonNode | undefined): Message[] | null {
+function messagesOf(node: JsonNode | undefined): RawMessage[] | null {
   if (node?.type !== "array" || node.items.length === 0) {
     return null;
   }
-  const messages = node.items.map(messageOf);
-  if (messages.every((message) => message !== null)) {
+  // What a model thought before it spoke is an item of its own in the Responses API.
+  const said = node.items.filter((item) => textOf(member(item, "type")) !== "reasoning");
+  const messages = said.map(rawMessageOf);
+  if (messages.length > 0 && messages.every((message) => message !== null)) {
     return messages;
   }
   // A batch of conversations, as LangChain sends its model calls: one is the usual case.
@@ -182,16 +217,32 @@ function messagesOf(node: JsonNode | undefined): Message[] | null {
   return node.items.length === 1 && only?.type === "array" ? messagesOf(only) : null;
 }
 
+/** The Responses API also takes one text as its input, beside the model it is for. */
+function askedOf(node: JsonNode): RawMessage[] | null {
+  const input = member(node, "input");
+  return input?.type === "string" && (member(node, "model") ?? member(node, "instructions"))
+    ? [{ role: "user", body: { type: "object", entries: [["content", input]] } }]
+    : null;
+}
+
 /** The messages in a step's input or output, if that is what it holds. */
-function conversationOf(node: JsonNode): Message[] | null {
-  const listed = messagesOf(node) ?? messagesOf(member(node, "messages"));
+export function conversationOf(node: JsonNode): RawMessage[] | null {
+  const listed =
+    messagesOf(node) ??
+    messagesOf(member(node, "messages")) ??
+    messagesOf(member(node, "input")) ??
+    askedOf(node);
   if (listed) {
-    const system = member(node, "system");
-    const text = contentText(system);
-    return text === "" ? listed : [{ role: "system", text, toolCalls: [] }, ...listed];
+    // Anthropic keeps the system prompt beside its messages, and so does the Responses API.
+    const system = member(node, "system") ?? member(node, "instructions");
+    return system === undefined || contentText(system) === ""
+      ? listed
+      : [{ role: "system", body: { type: "object", entries: [["content", system]] } }, ...listed];
   }
   const alone =
-    node.type === "object" ? (messageOf(node) ?? messageOf(member(node, "message") ?? node)) : null;
+    node.type === "object"
+      ? (rawMessageOf(node) ?? rawMessageOf(member(node, "message") ?? node))
+      : null;
   if (alone) {
     return [alone];
   }
@@ -213,10 +264,16 @@ function conversationOf(node: JsonNode): Message[] | null {
     });
   }
   const output = member(node, "output");
-  return output === undefined ? null : (messagesOf(output) ?? asList(messageOf(output)));
+  return output === undefined ? null : (messagesOf(output) ?? asList(rawMessageOf(output)));
 }
 
-const asList = (message: Message | null): Message[] | null => (message ? [message] : null);
+const asList = (message: RawMessage | null): RawMessage[] | null => (message ? [message] : null);
+
+const messageOf = ({ role, body }: RawMessage): Message => ({
+  role,
+  text: contentText(contentOf(body)),
+  toolCalls: toolCallsOf(body),
+});
 
 /** How a payload reads, or "none" when only its JSON does. */
 export function readable(node: JsonNode): Readable {
@@ -228,7 +285,7 @@ export function readable(node: JsonNode): Readable {
   }
   const messages = conversationOf(node);
   if (messages) {
-    return { kind: "messages", messages };
+    return { kind: "messages", messages: messages.map(messageOf) };
   }
   // One text under one name says it all; more than one is a record, which JSON shows better.
   const only = node.type === "object" && node.entries.length === 1 ? node.entries[0] : undefined;

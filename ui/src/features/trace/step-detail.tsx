@@ -13,6 +13,7 @@ import type { DecodedRun, PayloadField, PayloadSource } from "../../workers/deco
 import { errorText } from "../../workers/decoders.ts";
 import { FeedbackSection } from "./feedback-section.tsx";
 import { ReadableView } from "./readable-view.tsx";
+import { RerunSection } from "./rerun-section.tsx";
 import { StepActions } from "./step-actions.tsx";
 import type { StepRow } from "./trace-model.ts";
 import { useFullPayload, useRun } from "./use-trace.ts";
@@ -422,6 +423,7 @@ function PanelBody({
       </Section>
       {/* A verdict is of what came out, so a step still running has none to give. */}
       {running ? null : <VerdictSection key={run.id} isAnswer={isAnswer} {...owner} />}
+      {running ? null : <RerunSection key={`again-${run.id}`} run={run} {...owner} />}
       <FeedbackSection workspaceId={workspaceId} traceId={traceId} runId={run.id} />
       {/* A running step has no merged output to copy, so its actions wait until it ends. */}
       {running ? null : <StepActions workspaceId={workspaceId} traceId={traceId} runId={run.id} />}

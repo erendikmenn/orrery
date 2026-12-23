@@ -178,3 +178,33 @@ describe("compactJson", () => {
     expect(compactJson(parseJson(text))).toBe(text);
   });
 });
+
+describe("the Responses API", () => {
+  it("reads what was asked and what came back, without the model's notes to itself", () => {
+    expect(
+      read({ instructions: "Be brief", input: [{ role: "user", content: "Why?" }] }),
+    ).toMatchObject({ messages: [{ role: "system", text: "Be brief" }, { text: "Why?" }] });
+    expect(read({ model: "m", input: "Why?" })).toMatchObject({
+      messages: [{ role: "user", text: "Why?" }],
+    });
+    expect(
+      read({
+        output: [
+          { type: "reasoning", summary: [] },
+          { type: "function_call", call_id: "c1", name: "search", arguments: "{}" },
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "Because" }],
+          },
+        ],
+      }),
+    ).toEqual({
+      kind: "messages",
+      messages: [
+        { role: "assistant", text: "", toolCalls: [{ name: "search", args: "{}" }] },
+        { role: "assistant", text: "Because", toolCalls: [] },
+      ],
+    });
+  });
+});

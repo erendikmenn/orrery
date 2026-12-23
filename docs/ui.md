@@ -878,8 +878,9 @@ add form. A failed step that only passes on what broke inside it links to where 
 and a place called several times has Previous and Next.
 
 Input and Output read as a person would say them: the messages of a conversation with
-their tool calls, or the one text the payload holds, in the shapes OpenAI, Anthropic
-and LangChain send, and those OpenTelemetry spans are stored in. JSON, beside the heading, shows the payload itself, and
+their tool calls, or the one text the payload holds, in the shapes OpenAI (chat
+completions and responses), Anthropic and LangChain send, and those OpenTelemetry spans are
+stored in. JSON, beside the heading, shows the payload itself, and
 it is what shows when none of these shapes fits.
 
 The verdict asks "Is this the answer you wanted?", or "output" on a step inside. Yes and No
@@ -888,6 +889,19 @@ and the source `app`; No then asks what was wanted instead, kept as `correction`
 kept as `comment`. Changing one's mind updates that entry, and Clear deletes it. The verdict
 shows on the step's card and in the list of traces. An evaluator's entry under the same key
 is its own opinion, and stays in Feedback.
+
+Edit and run again, on an ended `llm` step whose input reads as a conversation or one text,
+opens a form in the panel: a provider credential, the model, and every message to change. A
+system message can be added where there is none. It sends them with the step's own settings
+and tools through `chatWithProviderCredential`
+([ADR 0044](adr/0044-a-person-can-run-one-model-call-again.md)), and names what a chat
+completion has no place for, such as an image. The new answer stands under the first one,
+Before and Now, each with its model, time and tokens. Keep as the answer I wanted writes it
+into the verdict as the `correction`, and Copy the messages takes what was sent back to the
+agent's code. Only that step runs: the steps after it, and the trace, stay as they were. An
+input stored apart is read when the form opens. With no credential in the workspace, only
+the way to Settings shows.
+
 A More disclosure holds tags, metadata (from `extra.metadata`, since the
 flattened `metadata` is cut at 1,024 bytes), events, attributes, `serialized`, span
 links, attachments, first token time, and ids including `otel_trace_id` and
@@ -1555,7 +1569,7 @@ administrative ones with no screen: `getRedactionPolicy`, `setRedactionPolicy`,
 | Evaluators | `listEvaluators`, `createEvaluator`, `testEvaluator`, `getEvaluator`, `replaceEvaluator`, `deleteEvaluator`, `getEvaluatorRevision` | 7.10 |
 | Evaluator rules | `listEvaluatorRules`, `createEvaluatorRule`, `getEvaluatorRule`, `replaceEvaluatorRule`, `deleteEvaluatorRule`, `backfillEvaluatorRule`, `getEvaluatorRuleStats` | 7.11 |
 | Annotation queues | `listAnnotationQueues`, `createAnnotationQueue`, `getAnnotationQueue`, `replaceAnnotationQueue`, `deleteAnnotationQueue`, `listAnnotationQueueItems`, `addAnnotationQueueItems`, `reserveNextAnnotationQueueItem`, `removeAnnotationQueueItem`, `submitAnnotationQueueItem` | 7.14 |
-| Provider credentials | `listProviderCredentials`, `createProviderCredential`, `getProviderCredential`, `updateProviderCredential`, `deleteProviderCredential`, `testProviderCredential` | 7.8 |
+| Provider credentials | `listProviderCredentials`, `createProviderCredential`, `getProviderCredential`, `updateProviderCredential`, `deleteProviderCredential`, `testProviderCredential`, `chatWithProviderCredential` | 7.8, 7.4 |
 | API keys | `listApiKeys`, `createApiKey`, `revokeApiKey` | 7.8 |
 | Model prices | `listModelPrices`, `createModelPrice` | 7.8 |
 | Jobs | `listJobs`, `getJob`, `retryJob`, `cancelJob` | 7.8 |

@@ -12,10 +12,13 @@ import { VERDICT_KEY, type Verdict, verdictsOf } from "./verdict.ts";
 import { Refusal, Sending } from "./write-state.tsx";
 
 type FeedbackUpdate = components["schemas"]["FeedbackUpdate"];
-type Owner = { workspaceId: string; traceId: string; runId: string };
+export type Owner = { workspaceId: string; traceId: string; runId: string };
 
 /** Writes and takes back what a person says of a step, in one entry that is kept up to date. */
-function useVerdictWrites({ workspaceId, traceId, runId }: Owner, verdict: Verdict | undefined) {
+export function useVerdictWrites(
+  { workspaceId, traceId, runId }: Owner,
+  verdict: Verdict | undefined,
+) {
   const queryClient = useQueryClient();
   // One id for a first entry, so a second press before the list is read cannot add another.
   const [firstId, setFirstId] = useState(newEntryId);
@@ -122,7 +125,7 @@ function WantedForm({
   );
 }
 
-const CHOICE = "bg-panel text-center aria-pressed:underline";
+const CHOICE = "bg-panel aria-pressed:underline";
 
 /**
  * Whether this is what the reader wanted, and what they wanted instead. One entry of
@@ -162,7 +165,7 @@ export function VerdictSection({ isAnswer, ...owner }: Owner & { isAnswer: boole
             say.mutate({ score: 1, correction: null, comment: null });
           }}
         >
-          Yes
+          <span className="block text-center">Yes</span>
         </Button>
         <Button
           ref={noButton}
@@ -176,7 +179,7 @@ export function VerdictSection({ isAnswer, ...owner }: Owner & { isAnswer: boole
             }
           }}
         >
-          No
+          <span className="block text-center">No</span>
         </Button>
       </div>
       {writing ? (
