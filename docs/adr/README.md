@@ -59,6 +59,7 @@ current design as a whole is described in
 | [0042](0042-parallel-batched-archive-replay.md) | Parallel, batched archive replay | Accepted |
 | [0043](0043-network-isolation-for-code-evaluators.md) | Network isolation for code evaluators | Accepted |
 | [0044](0044-a-person-can-run-one-model-call-again.md) | A person can run one model call again | Accepted |
+| [0046](0046-accept-an-advisory-with-no-fix-for-a-limited-time.md) | Accept an advisory with no fix, for a limited time | Accepted |
 
 ## Writing a new ADR
 

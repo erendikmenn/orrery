@@ -99,7 +99,8 @@ advisories, yanked releases, forbidden crates and wildcard dependencies.
 Local path dependencies may omit versions. Duplicate crate versions warn:
 multiple semver generations are expected in independent upstream dependency
 graphs, and duplication by itself does not establish a security defect.
-Cargo-deny has no advisory ignores. Tool/download/query failures, malformed reports,
+Cargo-deny has no advisory ignores; the gate itself accepts the unmaintained notes
+listed [below](#accepted-for-lack-of-a-fix). Tool/download/query failures, malformed reports,
 missing summaries and inconsistent exit statuses fail the gate.
 
 The existing MIT-licensed pnpm 12.15.0, pinned in all three `packageManager`
@@ -136,10 +137,12 @@ download is needed in CI. The fixed `osv-scanner.toml` overrides directory-local
 configs and contains no suppressions or package overrides.
 
 All OSV vulnerabilities block regardless of severity or fix availability,
-matching cargo-deny's vulnerability policy. The one exception is the exact
-accepted test-only advisories below, which
+matching cargo-deny's vulnerability policy. The exceptions are the exact accepted
+advisories below: the test-only ones, which
 [ADR 0030](adr/0030-gate-every-lockfile-and-accept-test-only-advisories.md)
-limits to isolated lab locks. Exit codes other than 0/1, malformed
+limits to isolated lab locks, and those with no fix, which
+[ADR 0046](adr/0046-accept-an-advisory-with-no-fix-for-a-limited-time.md) limits in
+time. Exit codes other than 0/1, malformed
 output, missing/duplicate/unexpected lockfile results, empty package sets and
 inconsistent result/exit statuses also block. `--all-packages` provides positive
 evidence that every required input was scanned; each report lists its package
@@ -178,8 +181,8 @@ or alias, so a second record for the same CVE stays accepted and is reported.
 The gate fails on another lockfile, version or CVE; on a `fixed` event on an
 accepted record; when a required-absent package enters the lock; when an entry,
 or one of its CVEs, matches nothing; and after the review date. Reports flag an
-entry 30 days before that date. Product locks cannot have entries, and there are
-no severity exceptions.
+entry 30 days before that date. Product locks cannot have these entries, and there
+are no severity exceptions.
 
 The current entry was reviewed 2026-11-07, with review by 2027-02-07:
 `python/lab/envs/crewai/uv.lock / PyPI / chromadb / 1.5.9 / CVE-2026-45829,
@@ -191,6 +194,25 @@ configuration cannot load remote model code. No lab code imports Chroma, and a
 CrewAI lab run fails if a Chroma client API was loaded. These are limits on this
 environment, not a claim that the code is safe: `chromadb` stays installed, and
 nothing in the repository starts its `chroma` command.
+
+### Accepted for lack of a fix
+
+[ADR 0046](adr/0046-accept-an-advisory-with-no-fix-for-a-limited-time.md) lets the
+gate accept an advisory for a limited time when no release fixes it. In the Rust
+locks, which orrery ships, that is only a note that a crate is unmaintained. In the
+Python locks it can be a vulnerability, in a package the installed worker does not
+bring in, for at most a month. The gate fails on the same changes as for the
+test-only entries. Reviewed 2026-12-23:
+
+| Package | Lockfiles | Issues | Review by |
+| --- | --- | --- | --- |
+| `chrono` `0.4.46` | `Cargo.lock`, `fuzz/Cargo.lock`, `harness/Cargo.lock` | RUSTSEC-2026-0543 | 2027-03-23 |
+| `humantime` `2.4.0` | `Cargo.lock`, `fuzz/Cargo.lock` | RUSTSEC-2026-0542 | 2027-03-23 |
+| `orjson` `3.13.0` | `python/lab/envs/crewai/uv.lock`, `python/lab/envs/pydantic-ai/uv.lock`, `python/lab/uv.lock`, `python/oracle/live/uv.lock`, `python/uv.lock` | CVE-2026-111182, CVE-2026-111186, CVE-2026-111189, CVE-2026-120506 | 2027-01-23 |
+| `pillow` `13.0.0` | `python/lab/uv.lock` | CVE-2026-137940 | 2027-01-23 |
+
+To review an entry, look for a newer release first: GitHub's records do not always
+say that one fixes the issue.
 
 ### Gate tests and reports
 
@@ -207,7 +229,7 @@ Reduced machine-readable reports are rewritten under ignored
 `target/security-reports/` and printed in CI: check counts, advisory IDs,
 package names and severities, without raw source snippets or registry errors.
 OSV's `osv.json` also records scanned sources, the exact false-positive
-classification, and each accepted test-only issue with its CVE, advisory IDs,
+classification, and each accepted issue with its CVE or RUSTSEC id, advisory IDs,
 highest severity and review date. A run that uses an accepted issue reports
 `passed_with_accepted`, never `passed`. Prior reports (including the retired blocked Python record)
 are deleted before each invocation. No additional CI artifact Action or
