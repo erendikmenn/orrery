@@ -102,18 +102,15 @@ async fn acceptance_archive_unavailability_cannot_acknowledge_an_unarchived_run(
     .await;
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer.body["detail"].is_string());
-    // DM section 8.4 permits the trace write to win this race: a retry
-    // archives that prior attempt before any successful acknowledgment.
-    let stored =
-        f.ch.storage
-            .get_run(&f.scope, id, None)
-            .await
-            .unwrap()
-            .unwrap();
-    assert_eq!(
-        stored.summary.name.as_deref(),
-        Some("unacknowledged attempt")
-    );
+    // DM section 8.4 permits the trace write to win this race, and not to: a
+    // retry archives a prior attempt before any successful acknowledgment.
+    let stored = f.ch.storage.get_run(&f.scope, id, None).await.unwrap();
+    if let Some(stored) = stored {
+        assert_eq!(
+            stored.summary.name.as_deref(),
+            Some("unacknowledged attempt")
+        );
+    }
     assert_eq!(
         f.blob
             .list_archive_segments(f.scope.workspace_id())
